@@ -11,6 +11,8 @@ pub enum Kind {
     Grbl11,
     /// Never says what it is (no banner, `$I` answers only `ok`).
     Silent,
+    /// A grblHAL board with two spindles (PWM and a Modbus VFD).
+    HalTwoSpindles,
 }
 
 pub struct FakeGrbl {
@@ -53,6 +55,8 @@ pub async fn start(kind: Kind) -> FakeGrbl {
                             rec.lock().unwrap().push(line.clone());
                             let reply: String = match line.as_str() {
                                 "$I" if kind == Kind::Grbl11 => "[VER:1.1h.20190825:]\r\n[OPT:V,15,128]\r\nok\r\n".into(),
+                                "$I" if kind == Kind::HalTwoSpindles => "[VER:1.1f.20250101:]\r\n[OPT:VNML+,100,1024,3,0]\r\n[FIRMWARE:grblHAL]\r\nok\r\n".into(),
+                                "$spindles" if kind == Kind::HalTwoSpindles => "0 - PWM, active as spindle 0\r\n1 - Huanyang VFD\r\nok\r\n".into(),
                                 "$$" => "$0=10\r\n$1=25\r\n$22=0\r\n$100=250.000\r\n$101=250.000\r\n$102=250.000\r\n$110=500.000\r\n$130=200.000\r\n$131=200.000\r\n$132=200.000\r\nok\r\n".into(),
                                 "$#" => "[G54:0.000,0.000,0.000]\r\n[G92:0.000,0.000,0.000]\r\n[TLO:0.000]\r\n[PRB:0.000,0.000,0.000:0]\r\nok\r\n".into(),
                                 "$G" => "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]\r\nok\r\n".into(),

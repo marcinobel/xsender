@@ -183,6 +183,11 @@ pub struct LaserTestArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct NumberArgs {
+    pub number: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct EnabledArgs {
     pub enabled: bool,
 }
@@ -393,7 +398,9 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("spindle", SpindleArgs, Motion, true, "Spindle on (cw/ccw) at rpm, or off."),
         op!("coolant", CoolantArgs, Motion, true, "Flood/mist coolant on or off."),
         op!("laser_test", LaserTestArgs, Motion, true, "Fire the laser at low power for a few seconds (laser mode)."),
-        op!("laser_mode", EnabledArgs, Settings, true, "Switch laser mode ($32) on or off."),
+        op!("laser_mode", EnabledArgs, Settings, true, "Switch laser mode ($32) on or off. Swaps the $30/$31 range between the spindle and laser ranges and applies the laser offset."),
+        op!("spindles_list", NoArgs, Safe, true, "Spindles the controller offers (grblHAL $spindles)."),
+        op!("spindle_select", NumberArgs, Settings, true, "Make another spindle active (grblHAL M104 Qn)."),
         op!("file_load", PathArgs, Safe, true, "Load a G-code file from disk and analyse it."),
         op!("file_load_text", TextFileArgs, Safe, true, "Load G-code given as text."),
         op!("file_info", NoArgs, Safe, true, "Loaded file summary: size, bounds, time, tools, warnings."),
@@ -1423,6 +1430,37 @@ impl Service {
                     _ => bail!("state must be cw, ccw or off"),
                 };
                 self.send(&line).await?;
+                let mut sent = vec![line.clone()];
+                let cfg = self.config();
+                let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
+                if line != "M5" && cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0 {
+                    let d = format!("G4 P{}", fmt_num(cfg.spindle_delay_s));
+                    self.send(&d).await?;
+                    sent.push(d);
+                }
+                Ok(json!({ "sent": line, "lines": sent }))
+            }
+            "spindles_list" => {
+                let r = ctl.send_line("$spindles", T30).await?;
+                // grblHAL: "0 - name" lines; the current one may carry a "*".
+                let list: Vec<Value> = r
+                    .lines
+                    .iter()
+                    .filter_map(|l| {
+                        let (n, rest) = l.split_once(" - ")?;
+                        let cur = n.contains('*') || rest.contains('*') || rest.contains("active");
+                        let n: u32 = n.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
+                        let name = rest.split(',').next().unwrap_or(rest).trim().trim_end_matches('*').trim();
+                        Some(json!({ "number": n, "name": name, "current": cur }))
+                    })
+                    .collect();
+                Ok(json!(list))
+            }
+            "spindle_select" => {
+                let x: NumberArgs = args(a)?;
+                self.require_connected()?;
+                let line = format!("M104 Q{}", x.number);
+                self.send(&line).await?;
                 Ok(json!({ "sent": line }))
             }
             "coolant" => {
@@ -1453,8 +1491,22 @@ impl Service {
             "laser_mode" => {
                 let x: EnabledArgs = args(a)?;
                 self.require_connected()?;
+                let was = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
                 let line = format!("$32={}", if x.enabled { 1 } else { 0 });
                 self.send(&line).await?;
+                // Keep separate speed ranges: save the old mode's $30/$31, load the new one's.
+                if was != x.enabled {
+                    let st = ctl.state();
+                    let cur = [st.setting_f64(31).unwrap_or(0.0), st.setting_f64(30).unwrap_or(0.0)];
+                    let new = {
+                        let mut cfg = self.inner.cfg.lock().unwrap();
+                        if was { cfg.laser_range = cur } else { cfg.spindle_range = cur }
+                        cfg.save()?;
+                        if x.enabled { cfg.laser_range } else { cfg.spindle_range }
+                    };
+                    self.send(&format!("$31={}", fmt_num(new[0]))).await?;
+                    self.send(&format!("$30={}", fmt_num(new[1]))).await?;
+                }
                 let off = self.config().laser_offset;
                 if off != [0.0, 0.0] {
                     // Shift the work zero so the laser lands where the spindle was zeroed.
@@ -1576,7 +1628,9 @@ impl Service {
                         self.send(&l).await?;
                     }
                 }
-                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.tool_change.clone() }).await?;
+                let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
+                let spindle_dwell = (cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0).then_some(cfg.spindle_delay_s);
+                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.tool_change.clone(), spindle_dwell }).await?;
                 Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
             }
             "job_pause" => {
@@ -2156,7 +2210,7 @@ impl Service {
             bail!("machine must be Idle for a check-mode run");
         }
         let cfg = self.config();
-        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.tool_change }).await?;
+        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.tool_change, spindle_dwell: None }).await?;
         let s = ctl
             .wait_for(Duration::from_secs(3600), |s| matches!(s.job.state, JobState::Completed | JobState::Failed | JobState::Stopped))
             .await?;

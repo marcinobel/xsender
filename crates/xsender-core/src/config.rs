@@ -169,6 +169,18 @@ pub struct Config {
     pub park: Option<[f64; 3]>,
     /// Seconds to wait after a spindle start in start-from-line.
     pub spindle_delay_s: f64,
+    /// Wait `spindle_delay_s` after every spindle start (M3/M4) in jobs and
+    /// from the spindle buttons, so the spindle reaches speed before cutting.
+    pub spindle_dwell: bool,
+    /// Spindle speed range (rpm) written to $30/$31 when leaving laser mode.
+    pub spindle_range: [f64; 2],
+    /// Laser power range (S values) written to $30/$31 when entering laser mode.
+    pub laser_range: [f64; 2],
+    /// Show the spindle/laser and coolant panels on the Control tab.
+    pub show_spindle: bool,
+    /// Spindle speed as a slider instead of a number box.
+    pub spindle_slider: bool,
+    pub show_coolant: bool,
     /// "mm" or "inch" for display.
     pub units: String,
     pub dro_decimals: u8,
@@ -212,6 +224,12 @@ impl Default for Config {
             automations: Automations::default(),
             park: None,
             spindle_delay_s: 3.0,
+            spindle_dwell: false,
+            spindle_range: [0.0, 24000.0],
+            laser_range: [0.0, 1000.0],
+            show_spindle: true,
+            spindle_slider: false,
+            show_coolant: true,
             units: "mm".into(),
             dro_decimals: 3,
             theme: "dark".into(),
@@ -270,6 +288,12 @@ pub fn default_shortcuts() -> BTreeMap<String, String> {
         ("status_report", "Backtick"),
         ("feed_hold", ""),
         ("cycle_start", ""),
+        ("spindle_cw", ""),
+        ("spindle_ccw", ""),
+        ("spindle_off", ""),
+        ("coolant_mist", ""),
+        ("coolant_flood", ""),
+        ("coolant_off", ""),
         ("probe_start", ""),
         ("probe_confirm", ""),
         // Job and file.

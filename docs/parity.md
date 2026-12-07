@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 115 · open 134 · out of scope 49**
+**Total 298 · done 131 · open 118 · out of scope 49**
 
 ## 1. Connection
 
@@ -188,20 +188,20 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| spindle-cw-ccw-stop | Spindle CW (M3), CCW (M4), stop (M5) buttons and shortcuts | open |  |
-| spindle-speed-set | Set spindle speed with slider or typed number (input type configurable) | open |  |
-| spindle-min-max | Min/max spindle speed (synced to `$30/$31`) | open |  |
-| spindle-dwell | Insert dwell after spindle start commands | open |  |
-| spindle-tab-toggle | Show/hide Spindle/Laser tab | open |  |
-| spindle-select | Select active spindle from firmware's spindle list (`M104 Q`, `$spindles`) | open |  |
+| spindle-cw-ccw-stop | Spindle CW (M3), CCW (M4), stop (M5) buttons and shortcuts | done | crates/xsender-core/tests/parity_spindle.rs::spindle_buttons_and_jobs_wait_for_spindle_speed;apps/xsender-ui/tests/ui_spindle.rs::spindle_speed_direction_stop_and_range;apps/xsender-ui/tests/ui_spindle.rs::spindle_and_coolant_shortcuts |
+| spindle-speed-set | Set spindle speed with slider or typed number (input type configurable) | done | apps/xsender-ui/tests/ui_spindle.rs::spindle_speed_direction_stop_and_range;apps/xsender-ui/tests/ui_spindle.rs::speed_slider_option |
+| spindle-min-max | Min/max spindle speed (synced to `$30/$31`) | done | apps/xsender-ui/tests/ui_spindle.rs::spindle_speed_direction_stop_and_range;crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires |
+| spindle-dwell | Insert dwell after spindle start commands | done | crates/xsender-core/tests/parity_spindle.rs::spindle_buttons_and_jobs_wait_for_spindle_speed;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
+| spindle-tab-toggle | Show/hide Spindle/Laser tab | done | apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
+| spindle-select | Select active spindle from firmware's spindle list (`M104 Q`, `$spindles`) | done | crates/xsender-core/tests/parity_spindle.rs::spindles_are_listed_and_selected;apps/xsender-ui/tests/ui_spindle.rs::active_spindle_choice_on_grblhal |
 | spindle-test-wizard | Spindle test buttons in Config (M3/M4/M5) | open |  |
 | spindle-pwm-settings | Spindle PWM settings in Config (`$9`, `$16`, `$33-$36`, `$709`) | open |  |
 | spindle-modbus-settings | Modbus/VFD spindle settings in Config (`$340`, `$374`, `$375`, `$462-$479`) | open |  |
-| laser-mode-toggle | Switch between spindle and laser mode (toggles `$32`, swaps min/max, applies laser offset) | open |  |
-| laser-power | Set laser power and turn laser on/off | open |  |
-| laser-test-fire | Laser test fire at chosen power for a set duration | open |  |
-| laser-offset | Laser X/Y offset from spindle, applied to WCS on mode switch | open |  |
-| laser-min-max-power | Laser min/max power settings | open |  |
+| laser-mode-toggle | Switch between spindle and laser mode (toggles `$32`, swaps min/max, applies laser offset) | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
+| laser-power | Set laser power and turn laser on/off | done | apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
+| laser-test-fire | Laser test fire at chosen power for a set duration | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
+| laser-offset | Laser X/Y offset from spindle, applied to WCS on mode switch | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
+| laser-min-max-power | Laser min/max power settings | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-outline-on | Keep laser on (low power) during outline | open |  |
 | laser-config-test | Laser test button in Config | open |  |
 
@@ -209,11 +209,11 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| coolant-mist | Mist coolant on (M7) button and shortcut | open |  |
-| coolant-flood | Flood coolant on (M8) button and shortcut | open |  |
-| coolant-off | Coolant off (M9) | open |  |
-| coolant-state | Show active coolant state from modal | open |  |
-| coolant-tab-toggle | Show/hide Coolant tab | open |  |
+| coolant-mist | Mist coolant on (M7) button and shortcut | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state |
+| coolant-flood | Flood coolant on (M8) button and shortcut | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state;apps/xsender-ui/tests/ui_spindle.rs::spindle_and_coolant_shortcuts |
+| coolant-off | Coolant off (M9) | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state |
+| coolant-state | Show active coolant state from modal | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state |
+| coolant-tab-toggle | Show/hide Coolant tab | done | apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | aux-output-test | Test accessory outputs (M7/M8/M9) from Config | open |  |
 | aux-output-settings | Aux output/pin mapping settings (`$456-$459`, `$673`, `$754-$769`) | open |  |
 

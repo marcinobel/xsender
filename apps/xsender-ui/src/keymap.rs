@@ -32,6 +32,8 @@ actions! {
     "Machine" => [
         ("home", "Home"), ("unlock", "Unlock"), ("soft_reset", "Soft reset"), ("status_report", "Full status report"),
         ("feed_hold", "Feed hold"), ("cycle_start", "Cycle start"),
+        ("spindle_cw", "Spindle on CW"), ("spindle_ccw", "Spindle on CCW"), ("spindle_off", "Spindle off"),
+        ("coolant_mist", "Mist on"), ("coolant_flood", "Flood on"), ("coolant_off", "Coolant off"),
         ("probe_start", "Probe: open and get ready"), ("probe_confirm", "Probe: start (after the checklist)"),
     ],
     "Job" => [

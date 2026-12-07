@@ -13,6 +13,7 @@ use xsender_gcode::{analyze, AnalyzeOptions, Segment};
 mod control;
 mod info;
 mod job;
+mod spindle;
 mod keys;
 mod prefs;
 mod probe;
@@ -102,6 +103,10 @@ pub struct App {
     probe_plan_key: String,
     auto_edit: std::collections::HashMap<String, String>,
     typing: bool,
+    laser_power: f64,
+    laser_secs: f64,
+    spindles_asked: bool,
+    range_edit: std::collections::HashMap<u32, f64>,
     ovr_drag: std::collections::HashMap<&'static str, f64>,
     editor: Option<job::Editor>,
     dry_rev: Option<u64>,
@@ -176,6 +181,10 @@ impl App {
             probe_plan_key: String::new(),
             auto_edit: Default::default(),
             typing: false,
+            laser_power: 10.0,
+            laser_secs: 1.0,
+            spindles_asked: false,
+            range_edit: Default::default(),
             ovr_drag: Default::default(),
             editor: None,
             dry_rev: None,

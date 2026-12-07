@@ -67,6 +67,8 @@ pub struct RunOptions {
     /// Run in controller check mode ($C): parse only, no motion.
     pub check_mode: bool,
     pub tool_change: ToolChangeMode,
+    /// Seconds to dwell after each spindle start (M3/M4); none = no dwell.
+    pub spindle_dwell: Option<f64>,
 }
 
 /// Reply to a line command: the lines the controller sent before `ok`.
@@ -704,7 +706,12 @@ impl Actor {
             if clean.len() + 1 > self.rx_limit {
                 bail!("line {line_no} is longer than the controller buffer ({} bytes)", self.rx_limit);
             }
+            let starts_spindle = b.has_code('M', 3.0) || b.has_code('M', 4.0);
             queue.push((line_no, clean));
+            // Let the spindle reach speed (not in laser mode: M3/M4 there is beam power).
+            if let (true, Some(d)) = (starts_spindle && !opts.check_mode, opts.spindle_dwell) {
+                queue.push((line_no, format!("G4 P{}", xsender_gcode::fmt_num(d))));
+            }
         }
         if opts.check_mode {
             queue.push((0, "$C".into()));

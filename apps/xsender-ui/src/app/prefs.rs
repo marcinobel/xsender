@@ -63,6 +63,40 @@ impl App {
             self.cfg_set(json!({ "trace_log": trace }));
         }
 
+        section(ui, "Spindle, laser and coolant");
+        for (k, label) in [("show_spindle", "Show the spindle or laser panel"), ("show_coolant", "Show the coolant panel"), ("spindle_slider", "Set spindle speed with a slider")] {
+            let mut v = c[k].as_bool().unwrap_or(k != "spindle_slider");
+            if ui.checkbox(&mut v, label).changed() {
+                self.cfg_set(json!({ k: v }));
+            }
+        }
+        ui.horizontal(|ui| {
+            let mut d = c["spindle_dwell"].as_bool().unwrap_or(false);
+            if ui.checkbox(&mut d, "Wait after spindle start").on_hover_text("Adds a pause (G4) after M3/M4 so the spindle reaches speed").changed() {
+                self.cfg_set(json!({ "spindle_dwell": d }));
+            }
+            let mut s = c["spindle_delay_s"].as_f64().unwrap_or(3.0);
+            let r = ui.add(egui::DragValue::new(&mut s).range(0.0..=60.0).speed(0.1).suffix(" s"));
+            r.widget_info(|| egui::WidgetInfo::slider(true, s, "Spindle wait seconds"));
+            if r.changed() {
+                self.cfg_set(json!({ "spindle_delay_s": s }));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Laser offset from the spindle");
+            for (i, ax) in ["X", "Y"].iter().enumerate() {
+                let off = c["laser_offset"].as_array().cloned().unwrap_or_default();
+                let mut v = off.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let r = ui.add(egui::DragValue::new(&mut v).range(-500.0..=500.0).speed(0.1).suffix(" mm"));
+                r.widget_info(|| egui::WidgetInfo::slider(true, v, format!("Laser offset {ax}")));
+                if r.changed() {
+                    let mut o = [off.first().and_then(|v| v.as_f64()).unwrap_or(0.0), off.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0)];
+                    o[i] = v;
+                    self.cfg_set(json!({ "laser_offset": o }));
+                }
+            }
+        });
+
         section(ui, "Files and jobs");
         let mut col = c["check_on_load"].as_bool().unwrap_or(false);
         if ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed() {

@@ -400,29 +400,7 @@ impl App {
             }
         });
 
-        // Spindle and coolant.
-        section(ui, "Spindle and coolant");
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.rpm).range(0.0..=60000.0).speed(100).suffix(" rpm"));
-            let a = &m.status.accessories;
-            if ui.add_enabled(connected, egui::Button::new("CW").selected(a.spindle_cw)).clicked() {
-                self.be.call("spindle", json!({ "state": "cw", "rpm": self.rpm }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("CCW").selected(a.spindle_ccw)).clicked() {
-                self.be.call("spindle", json!({ "state": "ccw", "rpm": self.rpm }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("Off")).clicked() {
-                self.be.call("spindle", json!({ "state": "off" }));
-            }
-        });
-        ui.horizontal(|ui| {
-            let a = &m.status.accessories;
-            if ui.add_enabled(connected, egui::Button::new("Flood").selected(a.flood)).clicked() {
-                self.be.call("coolant", json!({ "flood": !a.flood }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("Mist").selected(a.mist)).clicked() {
-                self.be.call("coolant", json!({ "mist": !a.mist }));
-            }
-        });
+        self.spindle_panel(ui, m);
+        self.coolant_panel(ui, m);
     }
 }

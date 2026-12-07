@@ -128,6 +128,12 @@ impl App {
                 call(self, if paused { "job_resume" } else { "job_pause" }, json!({}));
             }
             "job_stop" => call(self, "job_stop", json!({})),
+            "spindle_cw" => call(self, "spindle", json!({ "state": "cw", "rpm": self.rpm })),
+            "spindle_ccw" => call(self, "spindle", json!({ "state": "ccw", "rpm": self.rpm })),
+            "spindle_off" => call(self, "spindle", json!({ "state": "off" })),
+            "coolant_mist" => call(self, "coolant", json!({ "mist": true })),
+            "coolant_flood" => call(self, "coolant", json!({ "flood": true })),
+            "coolant_off" => call(self, "coolant", json!({ "flood": false, "mist": false })),
             "hold_toggle" => {
                 // One key for hold and go on, for jobs, jogs and manual moves.
                 let st = m.as_ref().map(|m| (m.status.state.clone(), m.job.state));
