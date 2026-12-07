@@ -1,0 +1,2160 @@
+{
+ "Byte-135 test.nc": {
+  "total": 11,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -0.2032,
+    "a": 0
+   },
+   "max": {
+    "x": 75.438,
+    "y": 112.67439999999999,
+    "z": 12.7,
+    "a": 0
+   },
+   "delta": {
+    "x": 75.438,
+    "y": 112.67439999999999,
+    "z": 12.9032,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "Circle_Diamond_Square_Calibration.gcode": {
+  "total": 988,
+  "bbox": {
+   "min": {
+    "x": -25,
+    "y": -25,
+    "z": -10,
+    "a": 0
+   },
+   "max": {
+    "x": 25,
+    "y": 25,
+    "z": 1,
+    "a": 0
+   },
+   "delta": {
+    "x": 50,
+    "y": 50,
+    "z": 11,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-1.5 test.nc": {
+  "total": 124,
+  "bbox": {
+   "min": {
+    "x": -15.675,
+    "y": -12.175,
+    "z": -20,
+    "a": 0
+   },
+   "max": {
+    "x": 15.675,
+    "y": 12.175,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 31.35,
+    "y": 24.35,
+    "z": 22,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-17 test.gcode": {
+  "total": 868,
+  "bbox": {
+   "min": {
+    "x": -155.575,
+    "y": -244.15495999999996,
+    "z": -3.556,
+    "a": 0
+   },
+   "max": {
+    "x": 155.575,
+    "y": 244.15495999999996,
+    "z": 19.999959999999998,
+    "a": 0
+   },
+   "delta": {
+    "x": 311.15,
+    "y": 488.3099199999999,
+    "z": 23.55596,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-219 test.gcode": {
+  "total": 7490,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -263.216,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 237.686,
+    "y": 0,
+    "z": 50,
+    "a": 0
+   },
+   "delta": {
+    "x": 237.686,
+    "y": 263.216,
+    "z": 50,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-22 test.gcode": {
+  "total": 1231,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -1.5875,
+    "a": 0
+   },
+   "max": {
+    "x": 180.975,
+    "y": 146.04999999999998,
+    "z": 5.334,
+    "a": 0
+   },
+   "delta": {
+    "x": 180.975,
+    "y": 146.04999999999998,
+    "z": 6.9215,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-35 test.nc": {
+  "total": 1809,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -3.206,
+    "a": 0
+   },
+   "max": {
+    "x": 120.392,
+    "y": 20.784,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 120.392,
+    "y": 20.784,
+    "z": 8.206,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-362 test.gcode": {
+  "total": 12176,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -238.539,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 331.746,
+    "y": 0,
+    "z": 50,
+    "a": 0
+   },
+   "delta": {
+    "x": 331.746,
+    "y": 238.539,
+    "z": 50,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-4 test.nc": {
+  "total": 153,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -12.100052,
+    "a": 0
+   },
+   "max": {
+    "x": 54.261004,
+    "y": 56.039258,
+    "z": 3.8099999999999996,
+    "a": 0
+   },
+   "delta": {
+    "x": 54.261004,
+    "y": 56.039258,
+    "z": 15.910052,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-435 test.gcode": {
+  "total": 14535,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -265.784,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 279.596,
+    "y": 0,
+    "z": 50,
+    "a": 0
+   },
+   "delta": {
+    "x": 279.596,
+    "y": 265.784,
+    "z": 50,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-63 test.nc": {
+  "total": 3037,
+  "bbox": {
+   "min": {
+    "x": -116.82,
+    "y": -19.523,
+    "z": -4.502,
+    "a": 0
+   },
+   "max": {
+    "x": 134.532,
+    "y": 128.189,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 251.352,
+    "y": 147.712,
+    "z": 4.502,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-850 test.nc": {
+  "total": 41800,
+  "bbox": {
+   "min": {
+    "x": -182.465,
+    "y": -98.9533,
+    "z": -9,
+    "a": 0
+   },
+   "max": {
+    "x": 96.0934,
+    "y": 147.165,
+    "z": 28.075,
+    "a": 0
+   },
+   "delta": {
+    "x": 278.5584,
+    "y": 246.11829999999998,
+    "z": 37.075,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "KB-98 test.nc": {
+  "total": 5402,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -3.206,
+    "a": 0
+   },
+   "max": {
+    "x": 120.392,
+    "y": 20.784,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 120.392,
+    "y": 20.784,
+    "z": 8.206,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-14.5 test.nc": {
+  "total": 806272,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -8.9481,
+    "a": 0
+   },
+   "max": {
+    "x": 229.05,
+    "y": 185.25,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 229.05,
+    "y": 185.25,
+    "z": 10.9481,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-2.3 test.nc": {
+  "total": 112445,
+  "bbox": {
+   "min": {
+    "x": -123.0258,
+    "y": -34.6641,
+    "z": -19.0951,
+    "a": 0
+   },
+   "max": {
+    "x": 122.9742,
+    "y": 34.5509,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 246,
+    "y": 69.215,
+    "z": 21.0951,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-28 test.gcode": {
+  "total": 1532814,
+  "bbox": {
+   "min": {
+    "x": -160.07842,
+    "y": -180.36793999999998,
+    "z": -28.575,
+    "a": 0
+   },
+   "max": {
+    "x": 159.90315999999999,
+    "y": 180.11648,
+    "z": 20.32,
+    "a": 0
+   },
+   "delta": {
+    "x": 319.98158,
+    "y": 360.48442,
+    "z": 48.894999999999996,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-3.1 test.nc": {
+  "total": 150500,
+  "bbox": {
+   "min": {
+    "x": -123.0258,
+    "y": -34.6641,
+    "z": -19.0953,
+    "a": 0
+   },
+   "max": {
+    "x": 122.9742,
+    "y": 34.3921,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 246,
+    "y": 69.05619999999999,
+    "z": 21.0953,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-4.6 test.nc": {
+  "total": 256234,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -8.7919,
+    "a": 0
+   },
+   "max": {
+    "x": 229.05,
+    "y": 185.2612,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 229.05,
+    "y": 185.2612,
+    "z": 10.7919,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "MB-6 test.nc": {
+  "total": 406297,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -0.5,
+    "a": 0
+   },
+   "max": {
+    "x": 229.177,
+    "y": 121.948,
+    "z": 10,
+    "a": 0
+   },
+   "delta": {
+    "x": 229.177,
+    "y": 121.948,
+    "z": 10.5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 1,
+  "invalid": 0
+ },
+ "SheepTile-v2.nc": {
+  "total": 10110,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -19.8,
+    "a": 0
+   },
+   "max": {
+    "x": 86.776,
+    "y": 83.071,
+    "z": 15,
+    "a": 0
+   },
+   "delta": {
+    "x": 86.776,
+    "y": 83.071,
+    "z": 34.8,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 1,
+  "invalid": 0
+ },
+ "Spacing_test_-_non-alternating1.nc": {
+  "total": 26,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -12.7,
+    "z": -0.76,
+    "a": 0
+   },
+   "max": {
+    "x": 129.38,
+    "y": 88.9,
+    "z": 12.7,
+    "a": 0
+   },
+   "delta": {
+    "x": 129.38,
+    "y": 101.60000000000001,
+    "z": 13.459999999999999,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "arc-ijk.gcode": {
+  "total": 4,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 20,
+    "y": 20,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 20,
+    "y": 20,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "arc-xy-plane.gcode": {
+  "total": 4,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 20,
+    "y": 20,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 20,
+    "y": 20,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "arc-xz-plane.gcode": {
+  "total": 4,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 20,
+    "y": 0,
+    "z": 20,
+    "a": 0
+   },
+   "delta": {
+    "x": 20,
+    "y": 0,
+    "z": 20,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "arc-yz-plane.gcode": {
+  "total": 4,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 0,
+    "y": 20,
+    "z": 20,
+    "a": 0
+   },
+   "delta": {
+    "x": 0,
+    "y": 20,
+    "z": 20,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "big_circle.nc": {
+  "total": 25,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 75,
+    "y": 0,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 75,
+    "y": 0,
+    "z": 6,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "big_circle_offset.nc": {
+  "total": 25,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 150,
+    "y": 75,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 150,
+    "y": 75,
+    "z": 6,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "circle-inch.gcode": {
+  "total": 11,
+  "bbox": {
+   "min": {
+    "x": -12.7,
+    "y": -12.7,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 12.7,
+    "y": 12.7,
+    "z": 6.35,
+    "a": 0
+   },
+   "delta": {
+    "x": 25.4,
+    "y": 25.4,
+    "z": 6.35,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "circle-mm.gcode": {
+  "total": 11,
+  "bbox": {
+   "min": {
+    "x": -0.5,
+    "y": -0.5,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 0.5,
+    "y": 0.5,
+    "z": 0.25,
+    "a": 0
+   },
+   "delta": {
+    "x": 1,
+    "y": 1,
+    "z": 0.25,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "circle.gcode": {
+  "total": 9,
+  "bbox": {
+   "min": {
+    "x": -5,
+    "y": -5,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 5,
+    "y": 5,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 10,
+    "y": 10,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "circle_with_a_very_long_name_to_check_text_wrapping.gcode": {
+  "total": 9,
+  "bbox": {
+   "min": {
+    "x": -5,
+    "y": -5,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 5,
+    "y": 5,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 10,
+    "y": 10,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "full-circle-without-xyz.gcode": {
+  "total": 18,
+  "bbox": {
+   "min": {
+    "x": -4.75,
+    "y": -3.4,
+    "z": -0.5,
+    "a": 0
+   },
+   "max": {
+    "x": 0.75,
+    "y": 0.75,
+    "z": 0.2,
+    "a": 0
+   },
+   "delta": {
+    "x": 5.5,
+    "y": 4.15,
+    "z": 0.7,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "g2-arc.gcode": {
+  "total": 11,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 50,
+    "y": 50,
+    "z": 50,
+    "a": 0
+   },
+   "delta": {
+    "x": 50,
+    "y": 50,
+    "z": 50,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "github.gcode": {
+  "total": 187754,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -280.6167,
+    "z": -3.175,
+    "a": 0
+   },
+   "max": {
+    "x": 280.6167,
+    "y": 0,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 280.6167,
+    "y": 280.6167,
+    "z": 8.175,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "helical-thread-milling.gcode": {
+  "total": 20,
+  "bbox": {
+   "min": {
+    "x": -3.07848,
+    "y": -3.0962599999999996,
+    "z": -16.593819999999997,
+    "a": 0
+   },
+   "max": {
+    "x": 3.09626,
+    "y": 3.0505400000000003,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 6.17474,
+    "y": 6.1468,
+    "z": 16.593819999999997,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 1
+ },
+ "indented_circle.nc": {
+  "total": 12,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 191.4214,
+    "y": 191.4214,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 191.4214,
+    "y": 191.4214,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "inline-comment.gcode": {
+  "total": 7,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 74.5043,
+    "y": 77.9976,
+    "z": 10,
+    "a": 0
+   },
+   "delta": {
+    "x": 74.5043,
+    "y": 77.9976,
+    "z": 10,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "jsdc-laser.gcode": {
+  "total": 2419,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -58.1149,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 102.3526,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 102.3526,
+    "y": 58.1149,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "jsdc.gcode": {
+  "total": 2431,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -58.1149,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 102.3526,
+    "y": 0,
+    "z": 1,
+    "a": 0
+   },
+   "delta": {
+    "x": 102.3526,
+    "y": 58.1149,
+    "z": 2,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "jsdc_end_comment.gcode": {
+  "total": 2431,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -58.1149,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 102.3526,
+    "y": 0,
+    "z": 1,
+    "a": 0
+   },
+   "delta": {
+    "x": 102.3526,
+    "y": 58.1149,
+    "z": 2,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "jsdc_m6.gcode": {
+  "total": 2436,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -58.1149,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 102.3526,
+    "y": 0,
+    "z": 1,
+    "a": 0
+   },
+   "delta": {
+    "x": 102.3526,
+    "y": 58.1149,
+    "z": 2,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 2,
+  "invalid": 0
+ },
+ "jsdc_with_error.gcode": {
+  "total": 2430,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -58.1149,
+    "z": -1,
+    "a": 0
+   },
+   "max": {
+    "x": 102.3526,
+    "y": 0,
+    "z": 1,
+    "a": 0
+   },
+   "delta": {
+    "x": 102.3526,
+    "y": 58.1149,
+    "z": 2,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "laser/6mm_test.nc": {
+  "total": 110241,
+  "bbox": {
+   "min": {
+    "x": -6.345965419818356e-14,
+    "y": -112.91000000000068,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 135.39000000000004,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 135.3900000000001,
+    "y": 112.91000000000068,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "laser/best_cnc.nc": {
+  "total": 110248,
+  "bbox": {
+   "min": {
+    "x": -0.040000000000841585,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 80.75999999999948,
+    "y": 76.25999999999954,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 80.80000000000032,
+    "y": 76.25999999999954,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "laser/g2_lens.nc": {
+  "total": 36591,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -98.12000000000091,
+    "z": -5,
+    "a": 0
+   },
+   "max": {
+    "x": 65.14000000000019,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 65.14000000000019,
+    "y": 98.12000000000091,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "laser/laser_love.nc": {
+  "total": 56096,
+  "bbox": {
+   "min": {
+    "x": -5.684341886080802e-14,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 95.00000000000034,
+    "y": 44.90000000000037,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 95.0000000000004,
+    "y": 44.90000000000037,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "laser_circle.gcode": {
+  "total": 11,
+  "bbox": {
+   "min": {
+    "x": -5,
+    "y": -5,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 5,
+    "y": 5,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 10,
+    "y": 10,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 2
+ },
+ "linearmove.nc": {
+  "total": 3,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 1000,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 1000,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "longmill-line_M0.nc": {
+  "total": 212,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 133
+ },
+ "longmill-line_invalid_gcode.nc": {
+  "total": 214,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 3000
+   },
+   "delta": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 3000
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 135
+ },
+ "m0_sample.gcode": {
+  "total": 15,
+  "bbox": {
+   "min": {
+    "x": -5,
+    "y": -5,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 10,
+    "y": 10,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 15,
+    "y": 15,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "mb_83.nc": {
+  "total": 5453303,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 564.4007,
+    "y": 736.5999999999999,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 564.4007,
+    "y": 736.5999999999999,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "part.gcode": {
+  "total": 44305,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 122.5362,
+    "y": 122.511,
+    "z": 19.75,
+    "a": 0
+   },
+   "delta": {
+    "x": 122.5362,
+    "y": 122.511,
+    "z": 19.75,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 42994
+ },
+ "rotary/3D_Finish_1_1.gcode": {
+  "total": 337810,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 294,
+    "y": 0,
+    "z": 65.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 294,
+    "y": 0,
+    "z": 65.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/4006.nc": {
+  "total": 16671,
+  "bbox": {
+   "min": {
+    "x": -3,
+    "y": -18,
+    "z": -3,
+    "a": 0
+   },
+   "max": {
+    "x": 197,
+    "y": 18,
+    "z": 40,
+    "a": 1735.735
+   },
+   "delta": {
+    "x": 200,
+    "y": 36,
+    "z": 43,
+    "a": 1735.735
+   }
+  },
+  "units": "G21",
+  "toolchanges": 1,
+  "invalid": 0
+ },
+ "rotary/40mm_Cube_0deg_raster.gcode": {
+  "total": 552,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/40mm_Cube_45deg_raster.gcode": {
+  "total": 3320,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/40mm_Cube_90deg_raster.gcode": {
+  "total": 4228,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/40mm_Cylinder_0deg_raster.gcode": {
+  "total": 494,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/40mm_Cylinder_45deg_raster.gcode": {
+  "total": 431,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/40mm_Cylinder_90deg_raster.gcode": {
+  "total": 120,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 40,
+    "y": 0,
+    "z": 30.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/FourAxisSurface_finishPass.nc": {
+  "total": 4317,
+  "bbox": {
+   "min": {
+    "x": -127.6477,
+    "y": 0,
+    "z": 0,
+    "a": -78.001
+   },
+   "max": {
+    "x": 122.51943999999999,
+    "y": 111.39931999999999,
+    "z": 107.94746,
+    "a": 0
+   },
+   "delta": {
+    "x": 250.16714,
+    "y": 111.39931999999999,
+    "z": 107.94746,
+    "a": 78.001
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/eighth_inch_six_holes_for_30_track.nc": {
+  "total": 725,
+  "bbox": {
+   "min": {
+    "x": -4.412,
+    "y": -2.09,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 724.412,
+    "y": 82.213,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 728.8240000000001,
+    "y": 84.303,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/eighth_inch_ten_holes_for_30_track_with_extension.nc": {
+  "total": 1201,
+  "bbox": {
+   "min": {
+    "x": -4.412,
+    "y": -2.09,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 1184.412,
+    "y": 82.213,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 1188.824,
+    "y": 84.303,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/eighth_inch_two_holes_for_custom_mounting_solution.nc": {
+  "total": 251,
+  "bbox": {
+   "min": {
+    "x": -4.412,
+    "y": -2.09,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 4.412,
+    "y": 81.728,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 8.824,
+    "y": 83.818,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/quarter_inch_six_holes_for_30_track.nc": {
+  "total": 861,
+  "bbox": {
+   "min": {
+    "x": -1.371,
+    "y": -2.825,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 721.371,
+    "y": 82.825,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 722.742,
+    "y": 85.65,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/quarter_inch_ten_holes_for_30_track_with_extension.nc": {
+  "total": 1425,
+  "bbox": {
+   "min": {
+    "x": -1.371,
+    "y": -2.825,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 1181.371,
+    "y": 82.825,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 1182.7420000000002,
+    "y": 85.65,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Rotary Setup Files/quarter_inch_two_holes_for_custom_mounting_solution.nc": {
+  "total": 297,
+  "bbox": {
+   "min": {
+    "x": -1.371,
+    "y": -2.825,
+    "z": -15.24,
+    "a": 0
+   },
+   "max": {
+    "x": 1.371,
+    "y": 82.825,
+    "z": 11,
+    "a": 0
+   },
+   "delta": {
+    "x": 2.742,
+    "y": 85.65,
+    "z": 26.240000000000002,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Skull_Finishing.gcode": {
+  "total": 220733,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 110,
+    "y": 0,
+    "z": 47.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 110,
+    "y": 0,
+    "z": 47.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/Skull_Roughing.gcode": {
+  "total": 76694,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 110,
+    "y": 0,
+    "z": 49.2,
+    "a": 360
+   },
+   "delta": {
+    "x": 110,
+    "y": 0,
+    "z": 49.2,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/TrainDriveShaft_GRBL.nc": {
+  "total": 3531,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -0.00254,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 65.27799999999999,
+    "y": 5.08,
+    "z": 28.575,
+    "a": 1076
+   },
+   "delta": {
+    "x": 65.27799999999999,
+    "y": 5.08254,
+    "z": 28.575,
+    "a": 1076
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/TrainDriveShaft_Sectional.nc": {
+  "total": 186,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 65.27799999999999,
+    "y": 0,
+    "z": 28.575,
+    "a": 46
+   },
+   "delta": {
+    "x": 65.27799999999999,
+    "y": 0,
+    "z": 28.575,
+    "a": 46
+   }
+  },
+  "units": "G20",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/a-test.gcode": {
+  "total": 3,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 10,
+    "y": 0,
+    "z": 5,
+    "a": 90
+   },
+   "delta": {
+    "x": 10,
+    "y": 0,
+    "z": 5,
+    "a": 90
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "rotary/rotation.nc": {
+  "total": 51551,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": -360
+   },
+   "max": {
+    "x": 81,
+    "y": 0,
+    "z": 49.9845,
+    "a": 0
+   },
+   "delta": {
+    "x": 81,
+    "y": 0,
+    "z": 49.9845,
+    "a": 360
+   }
+  },
+  "units": "G21",
+  "toolchanges": 1,
+  "invalid": 0
+ },
+ "simple-line.gcode": {
+  "total": 4,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 20,
+    "y": 30,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 20,
+    "y": 30,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "square_indented.nc": {
+  "total": 16,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 300,
+    "y": 300,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 300,
+    "y": 300,
+    "z": 5,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tball/tball-engrave-laser.gcode": {
+  "total": 3456,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -139.0431,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 139.0417,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 139.0417,
+    "y": 139.0431,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tball/tball-engrave.gcode": {
+  "total": 3459,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -139.0431,
+    "z": -3.175,
+    "a": 0
+   },
+   "max": {
+    "x": 139.0417,
+    "y": 0,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 139.0417,
+    "y": 139.0431,
+    "z": 8.175,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tball/tball-pocket-laser.gcode": {
+  "total": 40300,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -135.8681,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 135.8667,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 135.8667,
+    "y": 135.8681,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tball/tball-pocket.gcode": {
+  "total": 40307,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -135.8681,
+    "z": -3.175,
+    "a": 0
+   },
+   "max": {
+    "x": 135.8667,
+    "y": 0,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 135.8667,
+    "y": 135.8681,
+    "z": 8.175,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tball/tball.gcode": {
+  "total": 2708,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": -179.5361,
+    "z": -2,
+    "a": 0
+   },
+   "max": {
+    "x": 179.7492,
+    "y": 0,
+    "z": 5,
+    "a": 0
+   },
+   "delta": {
+    "x": 179.7492,
+    "y": 179.5361,
+    "z": 7,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "tc_stress.gcode": {
+  "total": 1,
+  "bbox": {
+   "min": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "max": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   },
+   "delta": {
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 0,
+  "invalid": 0
+ },
+ "toolchange.nc": {
+  "total": 127,
+  "bbox": {
+   "min": {
+    "x": -15.675,
+    "y": -12.175,
+    "z": -20,
+    "a": 0
+   },
+   "max": {
+    "x": 15.675,
+    "y": 12.175,
+    "z": 2,
+    "a": 0
+   },
+   "delta": {
+    "x": 31.35,
+    "y": 24.35,
+    "z": 22,
+    "a": 0
+   }
+  },
+  "units": "G21",
+  "toolchanges": 2,
+  "invalid": 0
+ }
+}

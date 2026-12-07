@@ -238,6 +238,9 @@ pub struct Effect {
     pub pause: bool,
     pub end: bool,
     pub machine_move: Option<String>,
+    /// Where gSender's reader would put a G53 move: it ignores G53 and reads the
+    /// axis words as a normal move. Used only for `gsender_bbox`.
+    pub gsender_point: Option<V3>,
     pub unsupported: Option<String>,
     pub dwell: f64,
     pub seconds: f64,
@@ -369,6 +372,15 @@ impl Interpreter {
                 53 => {
                     // Machine-coordinate move: we cannot know the target in work
                     // coordinates here; the position afterwards is unknown. Keep it.
+                    if has_axis {
+                        let mut p = self.work_pos();
+                        for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
+                            if let Some(v) = ax(b, *l) {
+                                p[i] = if self.modal.absolute { self.to_mm(v) } else { p[i] + self.to_mm(v) };
+                            }
+                        }
+                        eff.gsender_point = Some(p);
+                    }
                 }
                 _ => {}
             }
@@ -593,6 +605,8 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
         }
         if eff.moved {
             info.gsender_bbox.add(it.work_pos());
+        } else if let Some(p) = eff.gsender_point {
+            info.gsender_bbox.add(p);
         }
         if matches!(it.modal.spindle, SpindleDir::Cw | SpindleDir::Ccw) {
             info.spindle_used = true;

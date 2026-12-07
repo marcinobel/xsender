@@ -7,14 +7,23 @@ import { join } from 'node:path';
 
 const dir = process.argv[2];
 const out: Record<string, unknown> = {};
-for (const name of readdirSync(dir).sort()) {
-    if (!/\.(nc|gcode|ngc|tap|txt|cnc)$/i.test(name)) continue;
+const files: string[] = [];
+const walk = (rel: string) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(r);
+        else if (/\.(nc|gcode|ngc|tap|txt|cnc)$/i.test(e.name)) files.push(r);
+    }
+};
+walk('');
+for (const name of files.sort()) {
     const content = readFileSync(join(dir, name), 'utf8');
     const vm = new (GCodeVirtualizer as any)({
         addLine: () => {},
         addCurve: () => {},
         addArcCurve: () => {},
         callback: () => {},
+        collate: true,
     });
     for (const line of content.split(/\r?\n/)) vm.virtualize(line);
     const s = vm.generateFileStats();
