@@ -112,6 +112,15 @@ pub struct GotoArgs {
     pub machine: bool,
     /// Feed in mm/min; omitted = rapid.
     pub feed: Option<f64>,
+    /// Coordinates are distances from the current work position.
+    #[serde(default)]
+    pub relative: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CornerArgs {
+    /// back_left, back_right, front_left or front_right (seen from the front of the machine).
+    pub corner: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -345,6 +354,10 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("feed_hold", NoArgs, Safe, true, "Feed hold: decelerate and pause motion."),
         op!("cycle_start", NoArgs, Motion, true, "Cycle start: resume from a hold."),
         op!("sleep", NoArgs, Safe, true, "Put the controller to sleep ($SLP)."),
+        op!("status_full", NoArgs, Safe, true, "Ask for a complete status report now (grblHAL 0x87; '?' on grbl)."),
+        op!("reboot", NoArgs, Settings, true, "Reboot a grblHAL controller ($REBOOT)."),
+        op!("steppers_lock", EnabledArgs, Settings, true, "Keep stepper motors powered when idle ($1=255), or restore the previous idle delay."),
+        op!("firmware_info", NoArgs, Safe, true, "Firmware type (detected or assumed), version, options, and grblHAL setting groups."),
         op!("console_send", LineArgs, Safe, true, "Send one line to the controller and return its reply. Motion lines need approval for agents."),
         op!("console_log", LimitArgs, Safe, true, "Recent console traffic (sent and received)."),
         op!("jog", JogArgs, Motion, true, "Jog by a relative distance (mm). Clamped to machine travel."),
@@ -353,6 +366,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("jog_stop", NoArgs, Safe, true, "Cancel any jog now."),
         op!("goto", GotoArgs, Motion, true, "Move to a position. Lifts to safe height first, then XY, then Z."),
         op!("goto_zero", AxesArgs, Motion, true, "Move to work zero on the given axes (default XY), safe height first."),
+        op!("goto_corner", CornerArgs, Motion, true, "Rapid to a machine corner (back_left, back_right, front_left, front_right) at safe height."),
         op!("park", NoArgs, Motion, true, "Move to the saved park position."),
         op!("park_set", NoArgs, Safe, true, "Save the current machine position as the park position."),
         op!("zero", AxesArgs, Safe, true, "Set work zero at the current position for the given axes (default all)."),
@@ -467,11 +481,18 @@ struct Inner {
     next_id: AtomicU64,
     jog_deadline: Mutex<Option<Instant>>,
     file_rev: AtomicU64,
+    fw: Mutex<crate::fwinfo::FwInfo>,
+    idle_delay_restore: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
 pub struct Service {
     inner: Arc<Inner>,
+}
+
+/// Active work offset (G54..G59.3) from the last `$G`.
+pub fn active_wcs(st: &MachineState) -> Option<String> {
+    st.modal.as_deref()?.split_whitespace().find(|w| w.starts_with("G5") && w.len() >= 3 && w != &"G53").map(String::from)
 }
 
 fn now_ms() -> u64 {
@@ -497,6 +518,8 @@ impl Service {
             next_id: AtomicU64::new(1),
             jog_deadline: Mutex::new(None),
             file_rev: AtomicU64::new(0),
+            fw: Mutex::new(Default::default()),
+            idle_delay_restore: Mutex::new(None),
         });
         let svc = Service { inner };
         svc.spawn_watchers();
@@ -522,6 +545,7 @@ impl Service {
         let mut ev = self.inner.ctl.subscribe();
         tokio::spawn(async move {
             let mut job_started: Option<(Instant, String)> = None;
+            let mut start_wcs: Option<String> = None;
             loop {
                 let e = match ev.recv().await {
                     Ok(e) => e,
@@ -548,6 +572,7 @@ impl Service {
                     }
                     Event::Job { state, .. } => match state {
                         JobState::Running if job_started.is_none() => {
+                            start_wcs = active_wcs(&me.inner.ctl.state());
                             let name = me.inner.ctl.state().job.name.unwrap_or_default();
                             job_started = Some((Instant::now(), name));
                         }
@@ -572,6 +597,19 @@ impl Service {
                                     t.hours_since_reset += secs / 3600.0;
                                 }
                                 let _ = config::save_maintenance(&m);
+                            }
+                            // M2/M30 switch grbl back to G54. Unless the person wants that,
+                            // put back the work offset the job started in.
+                            let keep = start_wcs.take().filter(|w| w != "G54" && !me.config().revert_wcs_at_end);
+                            if let (Some(w), true) = (keep, st.connection.state == ConnState::Connected) {
+                                let m2 = me.clone();
+                                tokio::spawn(async move {
+                                    let _ = m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await;
+                                    if m2.inner.ctl.send_line("$G", T30).await.is_ok() && active_wcs(&m2.inner.ctl.state()).as_deref() != Some(w.as_str()) {
+                                        let _ = m2.inner.ctl.send_line(w.clone(), T30).await;
+                                        let _ = m2.inner.ctl.send_line("$G", T30).await;
+                                    }
+                                });
                             }
                             let stop = me.config().automations.on_stop;
                             if !stop.trim().is_empty() && st.connection.state == ConnState::Connected {
@@ -613,6 +651,26 @@ impl Service {
                 }
             }
         });
+    }
+
+    /// Reads grblHAL's own setting, alarm and error descriptions once per connection.
+    async fn ensure_fwinfo(&self) {
+        let st = self.inner.ctl.state();
+        if st.connection.firmware != Some(crate::protocol::Firmware::GrblHal) || st.connection.firmware_assumed || st.job_active() {
+            return;
+        }
+        if !self.inner.fw.lock().unwrap().is_empty() {
+            return;
+        }
+        let mut info = crate::fwinfo::FwInfo::default();
+        for cmd in ["$ES", "$EG", "$EA", "$EE"] {
+            if let Ok(r) = self.inner.ctl.send_line(cmd, Duration::from_secs(10)).await {
+                for l in &r.lines {
+                    info.absorb(l);
+                }
+            }
+        }
+        *self.inner.fw.lock().unwrap() = info;
     }
 
     fn machine_key(&self) -> String {
@@ -913,7 +971,14 @@ impl Service {
                 } else {
                     self.config().last_target.ok_or_else(|| anyhow!("give `port` or `tcp` (no previous connection saved)"))?
                 };
+                *self.inner.fw.lock().unwrap() = Default::default();
                 ctl.connect(target.clone()).await?;
+                let cfg = self.config();
+                ctl.set_firmware_if_unknown(cfg.fallback_firmware).await?;
+                if cfg.trace_log {
+                    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    ctl.trace(Some(config::home_dir().join("logs").join(format!("trace-{secs}.log")))).await?;
+                }
                 {
                     let mut c = self.inner.cfg.lock().unwrap();
                     c.last_target = Some(target);
@@ -964,9 +1029,18 @@ impl Service {
                 Ok(json!({ "homed": true, "mpos": st.status.mpos }))
             }
             "unlock" => {
-                self.require_connected()?;
+                let st = self.require_connected()?;
+                // Hard limit, soft limit and homing-fail alarms want a reset first
+                // ("Reset to continue"); the controller ignores $X until then.
+                let mut reset = false;
+                if st.status.state == "Alarm" && st.alarm.as_ref().is_some_and(|a| matches!(a.code, 1 | 2 | 10)) {
+                    ctl.realtime(rt::RESET)?;
+                    let seq = ctl.state().status.seq;
+                    let _ = ctl.wait_for(Duration::from_secs(5), |s| s.status.seq > seq + 1).await;
+                    reset = true;
+                }
                 let r = self.send("$X").await?;
-                Ok(json!({ "reply": r.lines }))
+                Ok(json!({ "reply": r.lines, "reset_first": reset }))
             }
             "soft_reset" => {
                 ctl.realtime(rt::RESET)?;
@@ -988,8 +1062,11 @@ impl Service {
                 Ok(json!({ "sent": "cycle start" }))
             }
             "sleep" => {
-                self.send("$SLP").await?;
-                Ok(json!({ "sleeping": true }))
+                self.require_connected()?;
+                match self.send("$SLP").await {
+                    Ok(_) => Ok(json!({ "sent": "$SLP", "ok": true })),
+                    Err(e) => Ok(json!({ "sent": "$SLP", "ok": false, "reply": format!("{e:#}") })),
+                }
             }
             "console_send" => {
                 let x: LineArgs = args(a)?;
@@ -1088,8 +1165,16 @@ impl Service {
                 Ok(json!({ "sent": "jog cancel" }))
             }
             "goto" => {
-                let x: GotoArgs = args(a)?;
+                let mut x: GotoArgs = args(a)?;
                 let st = self.require_connected()?;
+                if x.relative {
+                    if x.machine {
+                        bail!("relative and machine cannot be combined");
+                    }
+                    x.x = x.x.map(|v| st.status.wpos[0] + v);
+                    x.y = x.y.map(|v| st.status.wpos[1] + v);
+                    x.z = x.z.map(|v| st.status.wpos[2] + v);
+                }
                 if origin == Origin::Agent {
                     self.require_spindle_off(&st, "move")?;
                 }
@@ -1132,6 +1217,23 @@ impl Service {
                     match c { 'X' => g["x"] = json!(0.0), 'Y' => g["y"] = json!(0.0), 'Z' => g["z"] = json!(0.0), _ => {} }
                 }
                 Box::pin(self.dispatch("goto", g, origin)).await
+            }
+            "goto_corner" => {
+                let x: CornerArgs = args(a)?;
+                let st = self.require_connected()?;
+                let l = self.limits(&st).ok_or_else(|| anyhow!("machine travel is unknown: home first and set $130/$131"))?;
+                // 2 mm inside the travel so the move never trips a soft limit.
+                let inset = 2.0;
+                let (xl, xr) = (l.min[0] + inset, l.max[0] - inset);
+                let (yf, yb) = (l.min[1] + inset, l.max[1] - inset);
+                let (cx, cy) = match x.corner.as_str() {
+                    "back_left" => (xl, yb),
+                    "back_right" => (xr, yb),
+                    "front_left" => (xl, yf),
+                    "front_right" => (xr, yf),
+                    c => bail!("unknown corner `{c}`: back_left, back_right, front_left, front_right"),
+                };
+                Box::pin(self.dispatch("goto", json!({ "x": cx, "y": cy, "machine": true }), origin)).await
             }
             "park" => {
                 let p = self.config().park.ok_or_else(|| anyhow!("no park position saved (use park_set)"))?;
@@ -1513,6 +1615,8 @@ impl Service {
                 if !st.job_active() {
                     self.send("$$").await?;
                 }
+                self.ensure_fwinfo().await;
+                let fw = self.inner.fw.lock().unwrap().clone();
                 let st = ctl.state();
                 let f = x.filter.map(|s| s.to_lowercase());
                 let v: Vec<Value> = st
@@ -1520,7 +1624,19 @@ impl Service {
                     .iter()
                     .filter_map(|(k, v)| {
                         let h = codes::setting(*k);
-                        let row = json!({ "key": k, "value": v, "name": h.as_ref().map(|h| h.name), "unit": h.as_ref().map(|h| h.unit), "help": h.as_ref().map(|h| h.help) });
+                        let fs = fw.settings.get(k);
+                        let row = json!({
+                            "key": k,
+                            "value": v,
+                            "name": fs.map(|f| f.name.clone()).or(h.as_ref().map(|h| h.name.to_string())),
+                            "unit": fs.map(|f| f.unit.clone()).or(h.as_ref().map(|h| h.unit.to_string())),
+                            "help": h.as_ref().map(|h| h.help),
+                            "group": fs.and_then(|f| fw.groups.get(&f.group).cloned()),
+                            "kind": fs.map(|f| f.kind),
+                            "options": fs.map(|f| f.options()).unwrap_or_default(),
+                            "min": fs.and_then(|f| f.min.clone()),
+                            "max": fs.and_then(|f| f.max.clone()),
+                        });
                         match &f {
                             Some(f) if !row.to_string().to_lowercase().contains(f.as_str()) => None,
                             _ => Some(row),
@@ -1641,13 +1757,72 @@ impl Service {
                     "advice": if diff.abs() < 0.5 { "Within 0.5 mm: square enough for most work." } else if diff > 0.0 { "Diagonal A is longer: advance the right side of the gantry by the offset shown, or adjust dual-motor homing offset." } else { "Diagonal B is longer: advance the left side of the gantry by the offset shown." },
                 }))
             }
-            "alarm_help" => {
+            "alarm_help" | "error_help" => {
                 let x: CodeArgs = args(a)?;
-                Ok(match x.code { Some(c) => json!(codes::alarm(c)), None => json!(codes::all_alarms()) })
+                if ctl.state().connection.state == crate::state::ConnState::Connected {
+                    self.ensure_fwinfo().await;
+                }
+                let fw = self.inner.fw.lock().unwrap().clone();
+                let (texts, one, all): (&std::collections::BTreeMap<u32, String>, fn(u32) -> codes::CodeHelp, fn() -> Vec<codes::CodeHelp>) =
+                    if name == "alarm_help" { (&fw.alarms, codes::alarm, codes::all_alarms) } else { (&fw.errors, codes::error, codes::all_errors) };
+                let row = |h: codes::CodeHelp| json!({ "code": h.code, "title": h.title, "help": h.help, "firmware_text": texts.get(&h.code) });
+                Ok(match x.code { Some(c) => row(one(c)), None => json!(all().into_iter().map(row).collect::<Vec<_>>()) })
             }
-            "error_help" => {
-                let x: CodeArgs = args(a)?;
-                Ok(match x.code { Some(c) => json!(codes::error(c)), None => json!(codes::all_errors()) })
+            "firmware_info" => {
+                self.require_connected()?;
+                self.ensure_fwinfo().await;
+                let st = ctl.state();
+                let fw = self.inner.fw.lock().unwrap().clone();
+                Ok(json!({
+                    "firmware": st.connection.firmware,
+                    "assumed": st.connection.firmware_assumed,
+                    "version": st.connection.version,
+                    "options": st.connection.options,
+                    "axes": st.connection.axes,
+                    "rx_buffer": st.connection.rx_buffer,
+                    "planner_blocks": st.connection.planner_blocks,
+                    "setting_groups": fw.groups,
+                    "described_settings": fw.settings.len(),
+                    "alarm_texts": fw.alarms.len(),
+                    "error_texts": fw.errors.len(),
+                }))
+            }
+            "steppers_lock" => {
+                let x: EnabledArgs = args(a)?;
+                let st = self.require_connected()?;
+                if x.enabled {
+                    let cur = st.settings.get(&1).cloned().unwrap_or_else(|| "25".into());
+                    if cur != "255" {
+                        *self.inner.idle_delay_restore.lock().unwrap() = Some(cur);
+                    }
+                    self.send("$1=255").await?;
+                } else {
+                    let back = self.inner.idle_delay_restore.lock().unwrap().take().unwrap_or_else(|| "25".into());
+                    self.send(&format!("$1={back}")).await?;
+                }
+                self.send("$$").await?;
+                Ok(json!({ "locked": x.enabled, "step_idle_delay": ctl.state().settings.get(&1) }))
+            }
+            "status_full" => {
+                let st = self.require_connected()?;
+                let seq = st.status.seq;
+                let b = if st.connection.firmware == Some(crate::protocol::Firmware::GrblHal) { rt::STATUS_FULL } else { rt::STATUS };
+                ctl.realtime(b)?;
+                let st = ctl.wait_for(Duration::from_secs(3), |s| s.status.seq > seq).await?;
+                Ok(json!(st.status))
+            }
+            "reboot" => {
+                let st = self.require_connected()?;
+                if st.connection.firmware != Some(crate::protocol::Firmware::GrblHal) {
+                    bail!("reboot needs grblHAL ($REBOOT); use soft_reset on grbl");
+                }
+                if st.job_active() {
+                    bail!("stop the job before rebooting the controller");
+                }
+                match self.send("$REBOOT").await {
+                    Ok(r) => Ok(json!({ "sent": "$REBOOT", "ok": true, "reply": r.lines })),
+                    Err(e) => Ok(json!({ "sent": "$REBOOT", "ok": false, "reply": format!("{e:#}") })),
+                }
             }
             "stats" => {
                 let h = config::read_history();

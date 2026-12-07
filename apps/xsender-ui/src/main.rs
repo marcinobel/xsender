@@ -6,10 +6,7 @@
 //! xsender-ui --screenshot out.png --after 4 --tab probe --size 1600x1000
 //! ```
 
-mod app;
-mod backend;
-mod theme;
-mod viewport;
+use xsender_ui::app;
 
 use std::sync::{Arc, Mutex};
 

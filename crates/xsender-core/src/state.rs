@@ -29,6 +29,10 @@ pub struct Connection {
     /// Axis letters reported by grblHAL `[AXS:]`.
     pub axes: Option<String>,
     pub last_error: Option<String>,
+    /// True when the controller never identified itself and the firmware type
+    /// is the configured fallback.
+    #[serde(default)]
+    pub firmware_assumed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]

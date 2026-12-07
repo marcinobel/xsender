@@ -1,0 +1,6 @@
+//! xsender desktop window as a library, so tests can drive it headless.
+
+pub mod app;
+pub mod backend;
+pub mod theme;
+pub mod viewport;

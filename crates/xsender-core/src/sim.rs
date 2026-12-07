@@ -12,6 +12,7 @@ pub struct Sim {
     child: Child,
     pub port: u16,
     _dir: PathBuf,
+    _slot: slots::Slot,
 }
 
 impl Sim {
@@ -34,6 +35,8 @@ impl Sim {
     /// Starts a simulator. `time_factor` 1.0 is real time, 0 is as fast as possible.
     /// `probe_box` is `xmin,xmax,ymin,ymax,ztop` in machine mm.
     pub fn start(time_factor: f64, probe_box: Option<&str>) -> Result<Sim> {
+        // Real-time simulators starve each other when many run at once.
+        let slot = slots::take();
         let bin = Self::binary().context("grblHAL simulator not found; run scripts/fetch-refs.sh sim")?;
         let port = free_port()?;
         let dir = std::env::temp_dir().join(format!("xsender-sim-{}-{port}", std::process::id()));
@@ -61,7 +64,7 @@ impl Sim {
         // The probe connection above may be taken as the client; give the sim a moment
         // to notice it closed before the real client connects.
         std::thread::sleep(Duration::from_millis(300));
-        Ok(Sim { child, port, _dir: dir })
+        Ok(Sim { child, port, _dir: dir, _slot: slot })
     }
 
     pub fn address(&self) -> String {
@@ -85,4 +88,38 @@ impl Drop for Sim {
 fn free_port() -> Result<u16> {
     let l = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(l.local_addr()?.port())
+}
+
+/// Caps simulators running in one process (`XSENDER_MAX_SIMS`, default 4).
+mod slots {
+    use std::sync::{Condvar, Mutex};
+    static USED: Mutex<usize> = Mutex::new(0);
+    static FREED: Condvar = Condvar::new();
+
+    fn max() -> usize {
+        std::env::var("XSENDER_MAX_SIMS").ok().and_then(|v| v.parse().ok()).unwrap_or(4)
+    }
+
+    /// Held by a running simulator; frees the slot when dropped.
+    pub struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            give();
+        }
+    }
+
+    pub fn take() -> Slot {
+        let mut n = USED.lock().unwrap();
+        while *n >= max() {
+            n = FREED.wait(n).unwrap();
+        }
+        *n += 1;
+        Slot
+    }
+
+    fn give() {
+        let mut n = USED.lock().unwrap();
+        *n = n.saturating_sub(1);
+        FREED.notify_one();
+    }
 }

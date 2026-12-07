@@ -85,6 +85,10 @@ enum Cmd {
     Pause(oneshot::Sender<Result<()>>),
     Resume(oneshot::Sender<Result<()>>),
     Stop(oneshot::Sender<Result<()>>),
+    /// Firmware type to assume when the controller never said which it is.
+    SetFirmware(Firmware, oneshot::Sender<()>),
+    /// Start (Some) or stop (None) writing all traffic to a file.
+    Trace(Option<std::path::PathBuf>, oneshot::Sender<Result<()>>),
 }
 
 enum Rx {
@@ -168,6 +172,16 @@ impl Controller {
         self.ask(Cmd::Resume).await?
     }
     /// Stops a job: feed hold, wait for the machine to stop, soft reset.
+    /// Sets the firmware type if the controller did not identify itself.
+    pub async fn set_firmware_if_unknown(&self, f: Firmware) -> Result<()> {
+        self.ask(|tx| Cmd::SetFirmware(f, tx)).await
+    }
+
+    /// Writes every line sent and received (with times) to `path`; `None` stops.
+    pub async fn trace(&self, path: Option<std::path::PathBuf>) -> Result<()> {
+        self.ask(|tx| Cmd::Trace(path, tx)).await?
+    }
+
     pub async fn stop(&self) -> Result<()> {
         self.realtime(rt::HOLD)?;
         self.ask(Cmd::Stop).await?
@@ -243,6 +257,7 @@ struct Actor {
     reset_sent: bool,
     want_hold: bool,
     dirty: bool,
+    trace: Option<std::fs::File>,
 }
 
 const POLL: Duration = Duration::from_millis(200);
@@ -270,11 +285,25 @@ impl Actor {
             reset_sent: false,
             want_hold: false,
             dirty: false,
+            trace: None,
         }
     }
 
-    fn emit(&self, e: Event) {
+    fn emit(&mut self, e: Event) {
+        if let (Some(f), Event::Console { dir, text }) = (self.trace.as_mut(), &e) {
+            use std::io::Write;
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let _ = writeln!(f, "{t} {} {text}", if dir == "out" { ">" } else { "<" });
+        }
         let _ = self.ev.send(e);
+    }
+
+    fn trace_status(&mut self, line: &str) {
+        if let Some(f) = self.trace.as_mut() {
+            use std::io::Write;
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let _ = writeln!(f, "{t} < {line}");
+        }
     }
 
     fn publish(&mut self) {
@@ -472,6 +501,29 @@ impl Actor {
                         let _ = reply.send(Err(e));
                     }
                 }
+            }
+            Cmd::SetFirmware(f, reply) => {
+                if self.st.connection.firmware.is_none() {
+                    self.st.connection.firmware = Some(f);
+                    self.st.connection.firmware_assumed = true;
+                    self.publish();
+                }
+                let _ = reply.send(());
+            }
+            Cmd::Trace(path, reply) => {
+                let r = match path {
+                    Some(p) => {
+                        if let Some(d) = p.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        std::fs::OpenOptions::new().create(true).append(true).open(&p).map(|f| self.trace = Some(f)).map_err(|e| anyhow!("open {}: {e}", p.display()))
+                    }
+                    None => {
+                        self.trace = None;
+                        Ok(())
+                    }
+                };
+                let _ = reply.send(r);
             }
             Cmd::Disconnect(reply) => {
                 if self.writer.is_some() {
@@ -835,6 +887,8 @@ impl Actor {
         let msg = protocol::parse_line(&line);
         if !matches!(msg, Incoming::Status(_)) {
             self.emit(Event::Console { dir: "in".into(), text: line.clone() });
+        } else {
+            self.trace_status(&line);
         }
         match msg {
             Incoming::Ok => self.on_ack(None),

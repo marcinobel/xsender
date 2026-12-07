@@ -58,7 +58,7 @@ pub struct Screenshot {
 }
 
 pub struct App {
-    be: Backend,
+    pub be: Backend,
     started: Instant,
     view: Viewport,
     tab: Tab,
@@ -69,6 +69,7 @@ pub struct App {
     port: String,
     baud: u32,
     use_tcp: bool,
+    ports_asked: bool,
     // Jog.
     step: f64,
     jog_feed: f64,
@@ -98,8 +99,11 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, tab: Tab, screenshot: Option<Screenshot>) -> App {
-        theme::apply(&cc.egui_ctx);
-        let be = Backend::start(cc.egui_ctx.clone());
+        Self::with_backend(&cc.egui_ctx, Backend::start(cc.egui_ctx.clone()), tab, screenshot)
+    }
+
+    pub fn with_backend(ctx: &egui::Context, be: Backend, tab: Tab, screenshot: Option<Screenshot>) -> App {
+        theme::apply(ctx);
         App {
             be,
             started: Instant::now(),
@@ -107,10 +111,11 @@ impl App {
             tab,
             program: Arc::new(Mutex::new(None)),
             loading_rev: None,
-            tcp: "127.0.0.1:23000".into(),
+            tcp: "192.168.5.1:23".into(),
             port: String::new(),
             baud: 115200,
             use_tcp: true,
+            ports_asked: false,
             step: 1.0,
             jog_feed: 1000.0,
             z_step: 1.0,
@@ -272,16 +277,34 @@ impl App {
                         if self.use_tcp {
                             ui.add(egui::TextEdit::singleline(&mut self.tcp).desired_width(150.0).hint_text("host:port"));
                         } else {
-                            let ports: Vec<String> = self.be.shared.lock().unwrap().slots.get("ports").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|p| p["name"].as_str().or(p.as_str()).map(String::from)).collect();
-                            egui::ComboBox::from_id_salt("port").selected_text(if self.port.is_empty() { "Choose port" } else { &self.port }).width(190.0).show_ui(ui, |ui| {
-                                for p in ports {
-                                    ui.selectable_value(&mut self.port, p.clone(), p);
-                                }
-                            });
-                            if ui.small_button("Refresh").on_hover_text("Refresh ports").clicked() {
+                            let ports = self.be.shared.lock().unwrap().slots.get("ports").and_then(|v| v.as_array().cloned());
+                            if ports.is_none() && !self.be.busy("ports_list") && !self.ports_asked {
+                                self.ports_asked = true;
                                 self.be.fetch("ports", "ports_list", json!({}));
                             }
-                            egui::ComboBox::from_id_salt("baud").selected_text(self.baud.to_string()).width(80.0).show_ui(ui, |ui| {
+                            let ports = ports.unwrap_or_default();
+                            let (cnc, other): (Vec<&Value>, Vec<&Value>) = ports.iter().partition(|p| p["recognized"].as_bool().unwrap_or(false));
+                            egui::ComboBox::from_label("Port").selected_text(if self.port.is_empty() { "Choose port" } else { &self.port }).width(190.0).show_ui(ui, |ui| {
+                                if ports.is_empty() {
+                                    ui.label(RichText::new("No ports found").color(T.dim));
+                                }
+                                for p in &cnc {
+                                    let name = p["port"].as_str().unwrap_or("").to_string();
+                                    ui.selectable_value(&mut self.port, name.clone(), name).on_hover_text(p["description"].as_str().unwrap_or(""));
+                                }
+                                if !other.is_empty() {
+                                    ui.separator();
+                                    ui.label(RichText::new("Other ports").small().color(T.dim));
+                                    for p in &other {
+                                        let name = p["port"].as_str().unwrap_or("").to_string();
+                                        ui.selectable_value(&mut self.port, name.clone(), RichText::new(&name).color(T.dim)).on_hover_text(p["description"].as_str().unwrap_or(""));
+                                    }
+                                }
+                            });
+                            if ui.small_button("Refresh").on_hover_text("Look for ports again").clicked() {
+                                self.be.fetch("ports", "ports_list", json!({}));
+                            }
+                            egui::ComboBox::from_label("Baud").selected_text(self.baud.to_string()).width(80.0).show_ui(ui, |ui| {
                                 for b in [9600, 57600, 115200, 230400, 250000] {
                                     ui.selectable_value(&mut self.baud, b, b.to_string());
                                 }
@@ -560,7 +583,7 @@ impl App {
         ui.horizontal(|ui| {
             section(ui, "Position");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("wcs").selected_text(&wcs).width(70.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(70.0).show_ui(ui, |ui| {
                     for (i, n) in ["G54", "G55", "G56", "G57", "G58", "G59"].iter().enumerate() {
                         if ui.selectable_label(wcs == *n, *n).clicked() {
                             self.be.call("wcs_select", json!({ "wcs": 54 + i }));
@@ -719,7 +742,7 @@ impl App {
             }
         });
         if self.probe_kind != "z" {
-            egui::ComboBox::from_id_salt("corner").selected_text(self.probe_corner.replace('_', " ")).show_ui(ui, |ui| {
+            egui::ComboBox::from_label("Plate corner").selected_text(self.probe_corner.replace('_', " ")).show_ui(ui, |ui| {
                 for c in ["front_left", "front_right", "back_left", "back_right"] {
                     ui.selectable_value(&mut self.probe_corner, c.to_string(), c.replace('_', " "));
                 }

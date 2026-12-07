@@ -153,6 +153,15 @@ pub struct Config {
     /// Keyboard shortcuts: action → key chord, e.g. "jog_x_plus" → "Shift+Right".
     pub shortcuts: BTreeMap<String, String>,
     pub check_on_load: bool,
+    /// Firmware type to assume when a controller never identifies itself.
+    pub fallback_firmware: crate::protocol::Firmware,
+    /// Write all controller traffic to `<home>/logs/` for troubleshooting.
+    pub trace_log: bool,
+    /// Let M2/M30 leave the machine in G54 at job end (otherwise the work
+    /// offset the job started in is put back).
+    pub revert_wcs_at_end: bool,
+    /// Ask before setting work zero from the window.
+    pub confirm_zero: bool,
 }
 
 impl Default for Config {
@@ -176,6 +185,10 @@ impl Default for Config {
             laser_offset: [0.0, 0.0],
             shortcuts: default_shortcuts(),
             check_on_load: false,
+            fallback_firmware: crate::protocol::Firmware::Grbl,
+            trace_log: false,
+            revert_wcs_at_end: false,
+            confirm_zero: false,
         }
     }
 }

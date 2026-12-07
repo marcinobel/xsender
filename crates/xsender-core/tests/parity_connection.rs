@@ -1,0 +1,153 @@
+//! Parity: connection, firmware detection and machine status commands.
+
+mod common;
+use common::*;
+use serde_json::json;
+use std::time::Duration;
+use xsender_core::protocol::Firmware;
+use xsender_core::state::ConnState;
+use xsender_core::{Controller, Origin, Service};
+
+#[tokio::test]
+async fn ports_list_reports_recognized_flag() {
+    home_dir();
+    let svc = Service::new(Controller::spawn());
+    let v = call(&svc, "ports_list", json!({})).await;
+    // No CNC is attached here; the list may be empty, but each entry carries the flag.
+    for p in v.as_array().unwrap() {
+        assert!(p["port"].is_string() && p["recognized"].is_boolean(), "{p}");
+    }
+}
+
+#[tokio::test]
+async fn connect_disconnect_and_status_badge() {
+    let (_sim, svc) = sim_service(None, false).await;
+    let st = svc.controller().state();
+    assert_eq!(st.connection.state, ConnState::Connected);
+    assert_eq!(st.connection.firmware, Some(Firmware::GrblHal));
+    assert!(!st.connection.firmware_assumed);
+    assert_eq!(st.status.state, "Idle");
+    let r = call(&svc, "disconnect", json!({})).await;
+    assert_eq!(r["connected"], json!(false));
+    assert_eq!(svc.controller().state().connection.state, ConnState::Disconnected);
+}
+
+#[tokio::test]
+async fn grbl_banner_is_detected_and_silent_board_uses_fallback() {
+    home_dir();
+    // A classic grbl board says so in its banner.
+    let g = fake_grbl::start(fake_grbl::Kind::Grbl11).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": g.address })).await;
+    let st = svc.controller().state();
+    assert_eq!(st.connection.firmware, Some(Firmware::Grbl));
+    assert!(!st.connection.firmware_assumed);
+    assert_eq!(st.connection.version.as_deref(), Some("1.1h.20190825"));
+    call(&svc, "disconnect", json!({})).await;
+
+    // A board that never identifies itself gets the configured fallback (default grbl).
+    let silent = fake_grbl::start(fake_grbl::Kind::Silent).await;
+    call(&svc, "connect", json!({ "tcp": silent.address })).await;
+    let st = svc.controller().state();
+    assert_eq!(st.connection.firmware, Some(Firmware::Grbl));
+    assert!(st.connection.firmware_assumed);
+    let info = call(&svc, "firmware_info", json!({})).await;
+    assert_eq!(info["assumed"], json!(true));
+}
+
+#[tokio::test]
+async fn initial_read_and_grblhal_descriptions() {
+    let (_sim, svc) = sim_service(None, false).await;
+    let st = svc.controller().state();
+    // $$, $#, $G and $I were read on connect.
+    assert!(st.settings.contains_key(&130));
+    assert!(st.offsets.contains_key("G54"));
+    assert!(st.modal.as_deref().unwrap_or("").contains("G21"));
+    assert_eq!(st.connection.rx_buffer, Some(1024));
+    // Descriptions come from the firmware ($ES/$EG).
+    let rows = call(&svc, "settings_list", json!({})).await;
+    let r22 = rows.as_array().unwrap().iter().find(|r| r["key"] == json!(22)).unwrap();
+    assert_eq!(r22["group"], json!("Homing"), "{r22}");
+    let r0 = rows.as_array().unwrap().iter().find(|r| r["key"] == json!(0)).unwrap();
+    assert_eq!(r0["kind"], json!("decimal"));
+    assert_eq!(r0["unit"], json!("microseconds"));
+    // Alarm and error texts from the firmware ($EA/$EE).
+    let a = call(&svc, "alarm_help", json!({ "code": 1 })).await;
+    assert!(a["firmware_text"].as_str().unwrap().contains("Hard limit"), "{a}");
+    let e = call(&svc, "error_help", json!({ "code": 20 })).await;
+    assert!(e["firmware_text"].is_string(), "{e}");
+    let info = call(&svc, "firmware_info", json!({})).await;
+    assert!(info["described_settings"].as_u64().unwrap() > 50);
+}
+
+#[tokio::test]
+async fn steppers_lock_sleep_full_report_and_reboot() {
+    let (_sim, svc) = sim_service(None, false).await;
+    let before = svc.controller().state().settings.get(&1).cloned().unwrap();
+    let r = call(&svc, "steppers_lock", json!({ "enabled": true })).await;
+    assert_eq!(r["step_idle_delay"], json!("255"));
+    let r = call(&svc, "steppers_lock", json!({ "enabled": false })).await;
+    assert_eq!(r["step_idle_delay"], json!(before));
+
+    let full = call(&svc, "status_full", json!({})).await;
+    assert_eq!(full["state"], json!("Idle"));
+    assert_eq!(full["overrides"]["feed"], json!(100));
+
+    // The simulator has no reboot: xsender sends $REBOOT and reports the answer.
+    let r = call(&svc, "reboot", json!({})).await;
+    assert_eq!(r["sent"], json!("$REBOOT"));
+    assert_eq!(r["ok"], json!(false), "simulator rejects $REBOOT: {r}");
+
+    // This simulator build has no sleep; the answer is reported, not hidden.
+    let r = call(&svc, "sleep", json!({})).await;
+    assert_eq!((r["sent"].clone(), r["ok"].clone()), (json!("$SLP"), json!(false)), "{r}");
+}
+
+#[tokio::test]
+async fn sleep_is_sent_to_a_grbl_board() {
+    home_dir();
+    let g = fake_grbl::start(fake_grbl::Kind::Grbl11).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": g.address })).await;
+    let r = call(&svc, "sleep", json!({})).await;
+    assert_eq!(r["ok"], json!(true));
+    assert!(g.received.lock().unwrap().contains(&"$SLP".to_string()));
+}
+
+#[tokio::test]
+async fn lost_port_is_reported_as_event() {
+    home_dir();
+    let mut sim = xsender_core::sim::Sim::start(1.0, None).unwrap();
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": sim.address() })).await;
+    let mut ev = svc.controller().subscribe();
+    sim.kill();
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(xsender_core::Event::Connection { state: ConnState::Disconnected, message }) = ev.recv().await {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("disconnect event");
+    assert!(got.is_some());
+}
+
+#[tokio::test]
+async fn trace_log_writes_traffic_to_disk() {
+    let home = home_dir();
+    // Only this test turns the trace on (each test binary has its own home).
+    let svc = Service::new(Controller::spawn());
+    svc.call("config_set", json!({ "patch": { "trace_log": true } }), Origin::Ui).await.unwrap();
+    let sim = xsender_core::sim::Sim::start(1.0, None).unwrap();
+    call(&svc, "connect", json!({ "tcp": sim.address() })).await;
+    call(&svc, "console_send", json!({ "line": "G4 P0" })).await;
+    call(&svc, "disconnect", json!({})).await;
+    svc.call("config_set", json!({ "patch": { "trace_log": false } }), Origin::Ui).await.unwrap();
+    let dir = home.join("logs");
+    let text: String = std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert!(text.contains("> G4 P0"), "{text}");
+    assert!(text.contains("< ok"));
+    assert!(text.contains("< <Idle"), "status reports are traced too: {text}");
+}

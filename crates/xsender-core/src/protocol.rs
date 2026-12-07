@@ -205,6 +205,10 @@ pub mod rt {
     pub const SPINDLE_STOP: u8 = 0x9E;
     pub const FLOOD_TOGGLE: u8 = 0xA0;
     pub const MIST_TOGGLE: u8 = 0xA1;
+    /// grblHAL: complete status report (all fields).
+    pub const STATUS_FULL: u8 = 0x87;
+    /// grblHAL: acknowledge a tool change.
+    pub const TOOL_ACK: u8 = 0xA3;
 }
 
 #[cfg(test)]

@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "xsender-ui"
 path = "src/main.rs"
@@ -20,3 +23,6 @@ eframe = { version = "=0.37.0", default-features = false, features = ["accesskit
 egui = "=0.37.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+
+[dev-dependencies]
+egui_kittest = { version = "=0.37.0", features = ["eframe"] }
