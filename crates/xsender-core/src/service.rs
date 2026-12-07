@@ -251,7 +251,19 @@ pub struct FilterArgs {
 pub struct SettingsSetArgs {
     /// Setting number, e.g. 110.
     pub key: u32,
+    /// New value; a number or a string.
+    #[serde(deserialize_with = "string_or_number")]
+    #[schemars(with = "String")]
     pub value: String,
+}
+
+fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(s) => Ok(s),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(if b { "1".into() } else { "0".into() }),
+        other => Err(serde::de::Error::custom(format!("expected a number or string, got {other}"))),
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -356,6 +368,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("file_load_text", TextFileArgs, Safe, true, "Load G-code given as text."),
         op!("file_info", NoArgs, Safe, true, "Loaded file summary: size, bounds, time, tools, warnings."),
         op!("file_lines", FileLinesArgs, Safe, true, "Read lines of the loaded program."),
+        op!("file_text", NoArgs, Safe, false, "Whole loaded program as text, with its revision (for viewers)."),
         op!("file_save", FileSaveArgs, Safe, true, "Save (edited) G-code to disk and reload it."),
         op!("file_unload", NoArgs, Safe, true, "Unload the current file."),
         op!("recent_files", NoArgs, Safe, true, "Recently loaded files."),
@@ -875,7 +888,7 @@ impl Service {
 
     fn file_summary(&self) -> Value {
         match self.loaded_file() {
-            Some(f) => json!({ "name": f.name, "path": f.path, "info": f.info }),
+            Some(f) => json!({ "name": f.name, "path": f.path, "revision": self.file_revision(), "info": f.info }),
             None => Value::Null,
         }
     }
@@ -1288,6 +1301,10 @@ impl Service {
                 let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
                 Ok(json!({ "name": f.name, "path": f.path, "info": f.info }))
             }
+            "file_text" => {
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                Ok(json!({ "name": f.name, "revision": self.file_revision(), "text": f.lines.join("\n") }))
+            }
             "file_lines" => {
                 let x: FileLinesArgs = args(a)?;
                 let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
@@ -1492,8 +1509,10 @@ impl Service {
             "settings_list" => {
                 let x: FilterArgs = args(a)?;
                 let st = self.require_connected()?;
-                let _ = st;
-                self.send("$$").await?;
+                // During a job the controller cannot answer `$$`; show the last values read.
+                if !st.job_active() {
+                    self.send("$$").await?;
+                }
                 let st = ctl.state();
                 let f = x.filter.map(|s| s.to_lowercase());
                 let v: Vec<Value> = st
