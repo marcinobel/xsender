@@ -12,6 +12,7 @@ use xsender_gcode::{analyze, AnalyzeOptions, Segment};
 
 mod control;
 mod info;
+mod job;
 mod keys;
 mod prefs;
 mod probe;
@@ -99,6 +100,17 @@ pub struct App {
     shortcut_filter: String,
     cfg_asked: bool,
     probe_plan_key: String,
+    auto_edit: std::collections::HashMap<String, String>,
+    typing: bool,
+    ovr_drag: std::collections::HashMap<&'static str, f64>,
+    editor: Option<job::Editor>,
+    dry_rev: Option<u64>,
+    outline_style: String,
+    outline_feed: f64,
+    big_progress: bool,
+    prev_job: JobState,
+    job_summary: Option<(JobState, String, f64, usize)>,
+    last_stop_line: Option<usize>,
     probe_confirm: bool,
     probe_preview_step: usize,
     // Job.
@@ -162,6 +174,17 @@ impl App {
             shortcut_filter: String::new(),
             cfg_asked: false,
             probe_plan_key: String::new(),
+            auto_edit: Default::default(),
+            typing: false,
+            ovr_drag: Default::default(),
+            editor: None,
+            dry_rev: None,
+            outline_style: "square".into(),
+            outline_feed: 0.0,
+            big_progress: false,
+            prev_job: JobState::None,
+            job_summary: None,
+            last_stop_line: None,
             probe_confirm: false,
             probe_preview_step: 0,
             start_line: 1,
@@ -338,6 +361,9 @@ impl eframe::App for App {
         self.toasts(&ctx, full);
         self.daemon_banner(&ctx, full);
         self.screenshot(&ctx, &status);
+        // Remember whether someone was typing: egui drops the focus on
+        // Escape before the next frame's shortcut check runs.
+        self.typing = ctx.egui_wants_keyboard_input();
     }
 }
 
@@ -485,159 +511,6 @@ impl App {
                             ui.label(RichText::new(format!("Planner {free} free · RX {size}")).small().color(T.dim));
                         }
                     });
-                });
-            });
-        });
-    }
-
-    fn program_card(&mut self, ctx: &egui::Context, full: Rect, status: &Option<Value>, m: &Option<MachineState>) {
-        let top = full.min + vec2(10.0, 56.0);
-        let h = full.height() - 56.0 - 36.0;
-        egui::Area::new(Id::unique("program_card")).fixed_pos(top).order(Order::Middle).show(ctx, |ui| {
-            card_frame().show(ui, |ui| {
-                ui.set_width(292.0);
-                ui.set_height(h - 20.0);
-                ui.horizontal(|ui| {
-                    ui.heading("Program");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn(ui, "Open…", true) {
-                            self.open_file_dialog();
-                        }
-                        let has = status.as_ref().is_some_and(|s| !s["file"].is_null());
-                        if has && ui.small_button("Close").on_hover_text("Close the program").clicked() {
-                            self.be.call("file_unload", json!({}));
-                        }
-                    });
-                });
-                let file = status.as_ref().map(|s| s["file"].clone()).unwrap_or(Value::Null);
-                if file.is_null() {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No program loaded").color(T.dim));
-                        ui.label(RichText::new("Open a G-code file, or ask an agent to load one.").small().color(T.dim));
-                    });
-                    return;
-                }
-                let info = &file["info"];
-                ui.label(RichText::new(file["name"].as_str().unwrap_or("")).strong().size(14.0));
-                let b = &info["bounds"];
-                egui::Grid::new("file_stats").num_columns(2).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
-                    let kv = |ui: &mut egui::Ui, k: &str, v: String| {
-                        ui.label(RichText::new(k).small().color(T.dim));
-                        ui.label(RichText::new(v).monospace().small());
-                        ui.end_row();
-                    };
-                    kv(ui, "Lines", format!("{}", info["total_lines"].as_u64().unwrap_or(0)));
-                    kv(ui, "Run time", fmt_time(info["estimated_seconds"].as_f64().unwrap_or(0.0)));
-                    if !b.is_null() {
-                        for (k, ax) in ["X", "Y", "Z"].iter().enumerate() {
-                            let lo = b["min"][k].as_f64().unwrap_or(0.0);
-                            let hi = b["max"][k].as_f64().unwrap_or(0.0);
-                            kv(ui, ax, format!("{lo:.2} → {hi:.2}  ({:.2})", hi - lo));
-                        }
-                    }
-                    let tools: Vec<String> = info["tools"].as_array().map(|a| a.iter().map(|t| format!("T{t}")).collect()).unwrap_or_default();
-                    if !tools.is_empty() {
-                        kv(ui, "Tools", tools.join(" "));
-                    }
-                    if let Some(sr) = info["spindle_range"].as_array() {
-                        kv(ui, "Spindle", format!("{:.0}–{:.0} rpm", sr[0].as_f64().unwrap_or(0.0), sr[1].as_f64().unwrap_or(0.0)));
-                    }
-                });
-                let warn_n = info["invalid_lines"].as_array().map(|a| a.len()).unwrap_or(0) + info["unsupported"].as_array().map(|a| a.len()).unwrap_or(0);
-                if warn_n > 0 {
-                    ui.label(RichText::new(format!("{warn_n} lines need a look (see Info)")).small().color(T.warn));
-                }
-
-                ui.separator();
-                let Some(m) = m.as_ref() else { return };
-                let connected = m.connection.state == ConnState::Connected;
-                let js = m.job.state;
-                let active = matches!(js, JobState::Running | JobState::Paused | JobState::Stopping);
-                ui.horizontal(|ui| {
-                    if js == JobState::Paused {
-                        if big_btn(ui, "Resume", T.ok, true) {
-                            self.be.call("job_resume", json!({}));
-                        }
-                    } else if big_btn(ui, "Run", T.ok, connected && !active && m.status.state == "Idle") {
-                        self.be.call("job_run", json!({ "start_line": if self.start_line > 1 { Some(self.start_line) } else { None } }));
-                    }
-                    if big_btn(ui, "Pause", T.warn, js == JobState::Running) {
-                        self.be.call("job_pause", json!({}));
-                    }
-                    if big_btn(ui, "Stop", T.err, active) {
-                        self.be.call("job_stop", json!({}));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Start at line").small().color(T.dim));
-                    ui.add(egui::DragValue::new(&mut self.start_line).range(1..=info["total_lines"].as_u64().unwrap_or(1) as usize));
-                    if btn(ui, "Check", connected && !active) {
-                        self.be.fetch("dry_run", "job_dry_run", json!({}));
-                    }
-                    if btn(ui, "Outline", connected && !active) {
-                        self.be.call("job_outline", json!({}));
-                    }
-                });
-                if let Some(d) = self.be.shared.lock().unwrap().slots.get("dry_run").cloned() {
-                    let ok = d["ok"].as_bool().unwrap_or(false);
-                    let n = d["blocking"].as_array().map(|a| a.len()).unwrap_or(0);
-                    let w = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
-                    let c = if ok { T.ok } else { T.err };
-                    ui.label(RichText::new(if ok { format!("Fits the machine · {w} warnings") } else { format!("{n} problems block the run") }).small().color(c));
-                    for i in d["blocking"].as_array().into_iter().flatten().chain(d["warnings"].as_array().into_iter().flatten()).take(4) {
-                        ui.label(RichText::new(format!("· {}", i["message"].as_str().unwrap_or(""))).small().color(T.dim));
-                    }
-                }
-                if js != JobState::None && js != JobState::Loaded {
-                    let total = m.job.total_lines.max(1);
-                    let f = m.job.current_line as f32 / total as f32;
-                    ui.add(egui::ProgressBar::new(f).desired_height(8.0).fill(T.accent));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{:?} · line {}/{}", js, m.job.current_line, total)).small());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let rem = m.job.remaining_seconds.map(fmt_time).unwrap_or_else(|| "–".into());
-                            ui.label(RichText::new(format!("{} · left {}", fmt_time(m.job.elapsed_seconds), rem)).monospace().small().color(T.dim));
-                        });
-                    });
-                    if let Some(r) = m.job.pause_reason.as_ref().filter(|_| js == JobState::Paused) {
-                        ui.label(RichText::new(format!("Paused: {r:?}")).small().color(T.warn));
-                    }
-                }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    section(ui, "G-code");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.checkbox(&mut self.follow_line, RichText::new("Follow").small());
-                    });
-                });
-                let prog = self.program.lock().unwrap();
-                let Some(p) = prog.as_ref() else {
-                    ui.label(RichText::new("Reading…").small().color(T.dim));
-                    return;
-                };
-                let row_h = 16.0;
-                let cur = m.job.current_line;
-                let mut sa = egui::ScrollArea::vertical().id_salt("gcode").auto_shrink([false, false]);
-                if self.follow_line && active {
-                    sa = sa.vertical_scroll_offset(((cur as f32 - 6.0).max(0.0)) * (row_h + ui.spacing().item_spacing.y));
-                }
-                sa.show_rows(ui, row_h, p.lines.len(), |ui, range| {
-                    for i in range {
-                        let n = i + 1;
-                        let is_cur = n == cur && active;
-                        let done = n < cur && active;
-                        ui.horizontal(|ui| {
-                            ui.set_height(row_h);
-                            if is_cur {
-                                ui.painter().rect_filled(ui.max_rect().expand2(vec2(4.0, 1.0)), 3, T.accent_soft);
-                            }
-                            ui.add_sized(vec2(44.0, row_h), egui::Label::new(RichText::new(format!("{n}")).monospace().size(11.0).color(T.dim)));
-                            let c = if done { T.dim } else { T.text };
-                            ui.add(egui::Label::new(RichText::new(&p.lines[i]).monospace().size(11.5).color(c)).truncate());
-                        });
-                    }
                 });
             });
         });

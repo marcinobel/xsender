@@ -168,6 +168,11 @@ impl Controller {
         self.realtime(rt::HOLD)?;
         self.ask(Cmd::Pause).await?
     }
+    /// Pauses the job without a feed hold: no new lines are sent, and the
+    /// lines already in the controller finish. Used for pause automations.
+    pub async fn pause_soft(&self) -> Result<()> {
+        self.ask(Cmd::Pause).await?
+    }
     pub async fn resume(&self) -> Result<()> {
         self.ask(Cmd::Resume).await?
     }
@@ -219,6 +224,14 @@ struct Sent {
     len: usize,
     text: String,
     kind: SentKind,
+}
+
+/// M0 or M1 (program pause) in a cleaned line.
+fn is_program_pause(t: &str) -> bool {
+    t.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').any(|w| {
+        let w = w.to_ascii_uppercase();
+        w.strip_prefix('M').and_then(|n| n.parse::<f64>().ok()).is_some_and(|n| n == 0.0 || n == 1.0)
+    })
 }
 
 struct ActiveJob {
@@ -1141,7 +1154,15 @@ impl Actor {
         }
         // M0 / M1 inside a job: the controller holds by itself.
         if self.st.job.state == JobState::Running && self.st.status.state == "Hold" && !self.st.job.check_mode {
-            let line = self.st.job.current_line;
+            // Report the M0/M1 line itself: the first program pause the
+            // controller has accepted (acked or in flight) after the last ack.
+            let mut line = self.st.job.current_line;
+            if let Some(j) = &self.job {
+                let from = j.acked.saturating_sub(1);
+                if let Some((n, _)) = j.queue[from..j.next.min(j.queue.len())].iter().find(|(_, t)| is_program_pause(t)) {
+                    line = *n;
+                }
+            }
             self.st.job.state = JobState::Paused;
             self.st.job.pause_reason = Some(PauseReason::ProgramPause { line });
             if let Some(j) = &mut self.job {

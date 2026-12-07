@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 80 · open 169 · out of scope 49**
+**Total 298 · done 115 · open 134 · out of scope 49**
 
 ## 1. Connection
 
@@ -118,20 +118,20 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| file-load | Load a G-code file from disk (shortcut Shift+L) | open |  |
-| file-unload | Unload/close the current file (Shift+K) | open |  |
-| file-reload | Reload the current file from disk | open |  |
-| file-recent | Recent files list for quick reopening | open |  |
-| file-info-summary | File info: estimated run time, feed rates, spindle speeds, tools used | open |  |
-| file-info-bounds | Job size and min/max bounds per axis | open |  |
-| file-time-estimate | Time estimate computed from parsed G-code and machine accel/feeds | open |  |
-| file-gcode-editor | Built-in G-code editor with search and save back to file | open |  |
-| file-check-on-load | Optionally run Check Mode (`$C`) validation whenever a file is loaded | open |  |
-| file-warn-bad-file | Warn about invalid/unsupported commands found when opening | open |  |
-| file-warn-soft-limits | Warn if the toolpath exceeds machine limits from current zero | open |  |
+| file-load | Load a G-code file from disk (shortcut Shift+L) | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::header_recent_reload_close_and_editor;apps/xsender-ui/src/keymap.rs::every_default_binding_parses_and_has_an_action |
+| file-unload | Unload/close the current file (Shift+K) | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::header_recent_reload_close_and_editor |
+| file-reload | Reload the current file from disk | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::header_recent_reload_close_and_editor |
+| file-recent | Recent files list for quick reopening | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::header_recent_reload_close_and_editor |
+| file-info-summary | File info: estimated run time, feed rates, spindle speeds, tools used | done | crates/xsender-gcode/tests/gsender_oracle.rs::line_counts_and_bounds_match_gsender;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| file-info-bounds | Job size and min/max bounds per axis | done | crates/xsender-gcode/tests/gsender_oracle.rs::line_counts_and_bounds_match_gsender;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| file-time-estimate | Time estimate computed from parsed G-code and machine accel/feeds | done | crates/xsender-gcode/src/interp.rs::linear_bounds_and_time;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| file-gcode-editor | Built-in G-code editor with search and save back to file | done | apps/xsender-ui/tests/ui_job.rs::header_recent_reload_close_and_editor |
+| file-check-on-load | Optionally run Check Mode (`$C`) validation whenever a file is loaded | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::job_settings_check_on_load_and_automations |
+| file-warn-bad-file | Warn about invalid/unsupported commands found when opening | done | crates/xsender-gcode/src/parse.rs::invalid_token_flagged;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| file-warn-soft-limits | Warn if the toolpath exceeds machine limits from current zero | done | crates/xsender-core/tests/sim_service.rs::preflight_blocks_out_of_bounds_and_reports_envelope;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
 | file-rotary-detect | Detect rotary/4-axis files and prompt to switch to rotary mode | open |  |
 | file-watch-directory | Watch a folder for G-code files (server API; UI component present but not mounted) | open |  |
-| file-gcode-download | Download the currently loaded G-code via API | open |  |
+| file-gcode-download | Download the currently loaded G-code via API | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load |
 
 ## 7. Visualizer
 
@@ -155,34 +155,34 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| job-start | Start job (shortcut `~`) | open |  |
-| job-pause | Pause/feed hold (shortcut `!`) | open |  |
-| job-resume | Resume from pause/hold | open |  |
-| job-stop | Stop job (shortcut `@`) | open |  |
-| job-progress | Progress bar, percent, elapsed and remaining time, line counts | open |  |
-| job-start-from-line | Start from line with safe height; suggests last stopped line minus 10; restores modal state first | open |  |
-| job-outline | Run outline of the job area | open |  |
-| job-outline-style | Outline style: Detailed, Square, Rapidless Square | open |  |
-| job-outline-speed | Outline feed rate (0 = rapid) | open |  |
-| job-check-mode | Check mode / test run: toggle `$C`, run file without motion, return to normal | open |  |
-| job-m0-m1-pause | Pause on M0/M1 with a dialog to continue or stop | open |  |
-| job-invalid-line-warning | Warn about invalid lines during a run | open |  |
-| job-streaming | Buffered/character-counting G-code streaming with queue handling | open |  |
-| job-automations | Automations: G-code run at File start, pause, resume, stop/end | open |  |
-| job-end-summary | Job end summary popup (time, status) | open |  |
-| job-global-stop-hold | Feed-hold toggle shortcut (Ctrl+8, virtual stop toggle) | open |  |
-| job-clear-error | Clear error shortcut (`*`) | open |  |
-| job-woodcutting-progress | Alternate "woodcutting" progress display | open |  |
+| job-start | Start job (shortcut `~`) | done | apps/xsender/tests/mcp_e2e.rs::agent_runs_a_job_through_mcp_alone;apps/xsender-ui/tests/ui_job.rs::run_outline_style_and_speed |
+| job-pause | Pause/feed hold (shortcut `!`) | done | apps/xsender/tests/mcp_e2e.rs::agent_runs_a_job_through_mcp_alone;apps/xsender-ui/tests/ui_job.rs::hold_toggle_clear_error_and_override_shortcuts |
+| job-resume | Resume from pause/hold | done | apps/xsender/tests/mcp_e2e.rs::agent_runs_a_job_through_mcp_alone;apps/xsender-ui/tests/ui_job.rs::pause_panels_explain_m0_errors_and_tool_changes |
+| job-stop | Stop job (shortcut `@`) | done | crates/xsender-core/tests/sim_controller.rs::stop_halts_and_resets;apps/xsender-ui/tests/ui_job.rs::pause_panels_explain_m0_errors_and_tool_changes |
+| job-progress | Progress bar, percent, elapsed and remaining time, line counts | done | crates/xsender-core/tests/sim_controller.rs::home_zero_run_pause_resume_complete;apps/xsender-ui/tests/ui_job.rs::big_progress_shows_percent_and_time_left |
+| job-start-from-line | Start from line with safe height; suggests last stopped line minus 10; restores modal state first | done | crates/xsender-core/tests/sim_service.rs::start_from_line_restores_state;apps/xsender-ui/tests/ui_job.rs::summary_at_job_end_and_restart_near_the_stop_line |
+| job-outline | Run outline of the job area | done | crates/xsender-core/tests/sim_service.rs::outline_traces_bounds;apps/xsender-ui/tests/ui_job.rs::run_outline_style_and_speed |
+| job-outline-style | Outline style: Detailed, Square, Rapidless Square | done | crates/xsender-core/src/generators.rs::outline_square_and_hull;apps/xsender-ui/tests/ui_job.rs::run_outline_style_and_speed |
+| job-outline-speed | Outline feed rate (0 = rapid) | done | crates/xsender-core/tests/sim_service.rs::outline_traces_bounds;apps/xsender-ui/tests/ui_job.rs::run_outline_style_and_speed |
+| job-check-mode | Check mode / test run: toggle `$C`, run file without motion, return to normal | done | crates/xsender-core/tests/sim_service.rs::dry_run_check_mode_finds_bad_lines;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| job-m0-m1-pause | Pause on M0/M1 with a dialog to continue or stop | done | crates/xsender-core/tests/parity_job.rs::m0_pauses_and_bad_lines_stop_the_job_with_the_line_number;apps/xsender-ui/tests/ui_job.rs::pause_panels_explain_m0_errors_and_tool_changes |
+| job-invalid-line-warning | Warn about invalid lines during a run | done | crates/xsender-core/tests/parity_job.rs::m0_pauses_and_bad_lines_stop_the_job_with_the_line_number;apps/xsender-ui/tests/ui_job.rs::pause_panels_explain_m0_errors_and_tool_changes |
+| job-streaming | Buffered/character-counting G-code streaming with queue handling | done | crates/xsender-core/tests/sim_service.rs::hold_and_reset_work_with_a_full_queue;apps/xsender/tests/mcp_e2e.rs::agent_runs_a_job_through_mcp_alone |
+| job-automations | Automations: G-code run at File start, pause, resume, stop/end | done | crates/xsender-core/tests/parity_job.rs::automations_run_at_start_pause_resume_and_stop;apps/xsender-ui/tests/ui_job.rs::job_settings_check_on_load_and_automations |
+| job-end-summary | Job end summary popup (time, status) | done | crates/xsender-core/tests/parity_job.rs::finished_job_is_recorded_and_overrides_step_by_one_and_ten;apps/xsender-ui/tests/ui_job.rs::summary_at_job_end_and_restart_near_the_stop_line |
+| job-global-stop-hold | Feed-hold toggle shortcut (Ctrl+8, virtual stop toggle) | done | apps/xsender-ui/tests/ui_job.rs::hold_toggle_clear_error_and_override_shortcuts |
+| job-clear-error | Clear error shortcut (`*`) | done | apps/xsender-ui/tests/ui_job.rs::hold_toggle_clear_error_and_override_shortcuts |
+| job-woodcutting-progress | Alternate "woodcutting" progress display | done | apps/xsender-ui/tests/ui_job.rs::big_progress_shows_percent_and_time_left |
 
 ## 9. Overrides
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| ovr-feed-slider | Feed override slider during job | open |  |
-| ovr-feed-steps | Feed override +/-1% and +/-10% and reset to 100% (bindable shortcuts) | open |  |
-| ovr-spindle-slider | Spindle/laser power override slider | open |  |
-| ovr-spindle-steps | Spindle override +/-1%, +/-10%, reset (bindable shortcuts) | open |  |
-| ovr-rapid | Rapid override (server command) | open |  |
+| ovr-feed-slider | Feed override slider during job | done | apps/xsender-ui/tests/ui_job.rs::override_sliders_and_one_percent_steps;crates/xsender-core/tests/sim_service.rs::overrides_change_status |
+| ovr-feed-steps | Feed override +/-1% and +/-10% and reset to 100% (bindable shortcuts) | done | crates/xsender-core/tests/parity_job.rs::finished_job_is_recorded_and_overrides_step_by_one_and_ten;apps/xsender-ui/tests/ui_job.rs::override_sliders_and_one_percent_steps |
+| ovr-spindle-slider | Spindle/laser power override slider | done | apps/xsender-ui/tests/ui_job.rs::override_sliders_and_one_percent_steps;crates/xsender-core/tests/sim_service.rs::overrides_change_status |
+| ovr-spindle-steps | Spindle override +/-1%, +/-10%, reset (bindable shortcuts) | done | crates/xsender-core/tests/parity_job.rs::finished_job_is_recorded_and_overrides_step_by_one_and_ten;apps/xsender-ui/tests/ui_job.rs::override_sliders_and_one_percent_steps |
+| ovr-rapid | Rapid override (server command) | done | crates/xsender-core/tests/parity_job.rs::finished_job_is_recorded_and_overrides_step_by_one_and_ten;apps/xsender-ui/tests/ui_job.rs::override_sliders_and_one_percent_steps |
 
 ## 10. Spindle and laser
 

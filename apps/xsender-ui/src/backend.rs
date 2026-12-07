@@ -139,9 +139,15 @@ impl Backend {
         if self.offline {
             let mut s = self.shared.lock().unwrap();
             s.recorded.push((op.to_string(), args));
-            // A test may have put a canned answer in the slot already.
-            if let (Some(k), Some(v)) = (slot.as_ref(), s.slots.get(&format!("canned:{op}")).cloned()) {
-                s.slots.insert(k.clone(), v);
+            // A test may have put a canned answer in the slot already; it is
+            // handled like a reply from the daemon.
+            if let Some(v) = s.slots.get(&format!("canned:{op}")).cloned() {
+                if let Some(k) = slot.as_ref() {
+                    s.slots.insert(k.clone(), v.clone());
+                }
+                if let Some(f) = then {
+                    f(&mut s, &v);
+                }
             }
             return;
         }

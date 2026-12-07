@@ -36,11 +36,13 @@ actions! {
     ],
     "Job" => [
         ("job_run", "Run job"), ("job_pause", "Pause or resume job"), ("job_stop", "Stop job"),
+        ("hold_toggle", "Hold or go on (any motion)"), ("clear_error", "Clear the error or alarm"),
         ("file_open", "Open file"), ("file_unload", "Close file"),
     ],
     "Overrides" => [
-        ("feed_plus_10", "Feed +10%"), ("feed_minus_10", "Feed −10%"), ("feed_reset", "Feed 100%"),
-        ("spindle_plus_10", "Spindle +10%"), ("spindle_minus_10", "Spindle −10%"), ("spindle_reset", "Spindle 100%"),
+        ("feed_plus_10", "Feed +10%"), ("feed_minus_10", "Feed −10%"), ("feed_plus_1", "Feed +1%"), ("feed_minus_1", "Feed −1%"), ("feed_reset", "Feed 100%"),
+        ("spindle_plus_10", "Spindle +10%"), ("spindle_minus_10", "Spindle −10%"), ("spindle_plus_1", "Spindle +1%"), ("spindle_minus_1", "Spindle −1%"), ("spindle_reset", "Spindle 100%"),
+        ("rapid_100", "Rapids 100%"), ("rapid_50", "Rapids 50%"), ("rapid_25", "Rapids 25%"),
     ],
     "View" => [
         ("view_3d", "3D view"), ("view_top", "Top view"), ("view_front", "Front view"), ("view_right", "Side view"),

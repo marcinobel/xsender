@@ -30,7 +30,8 @@ impl App {
             }
             return;
         }
-        if ctx.egui_wants_keyboard_input() || !cfg.is_object() {
+        // Keys typed into a text box, or the Escape that leaves one, are not shortcuts.
+        if ctx.egui_wants_keyboard_input() || self.typing || !cfg.is_object() {
             return;
         }
         let enabled = cfg["shortcuts_enabled"].as_bool().unwrap_or(true);
@@ -127,10 +128,33 @@ impl App {
                 call(self, if paused { "job_resume" } else { "job_pause" }, json!({}));
             }
             "job_stop" => call(self, "job_stop", json!({})),
+            "hold_toggle" => {
+                // One key for hold and go on, for jobs, jogs and manual moves.
+                let st = m.as_ref().map(|m| (m.status.state.clone(), m.job.state));
+                let paused = st.as_ref().is_some_and(|(s, j)| s.starts_with("Hold") || *j == xsender_core::state::JobState::Paused);
+                call(self, if paused { "cycle_start" } else { "feed_hold" }, json!({}));
+                if paused && m.as_ref().is_some_and(|m| m.job.state == xsender_core::state::JobState::Paused) {
+                    call(self, "job_resume", json!({}));
+                }
+            }
+            "clear_error" => {
+                self.job_summary = None;
+                if m.as_ref().is_some_and(|m| m.status.state == "Alarm") {
+                    call(self, "unlock", json!({}));
+                }
+                self.be.shared.lock().unwrap().toasts.retain(|t| !t.error);
+            }
             "file_open" => self.open_file_dialog(),
             "file_unload" => call(self, "file_unload", json!({})),
             "feed_plus_10" => call(self, "override", json!({ "target": "feed", "action": "plus10" })),
             "feed_minus_10" => call(self, "override", json!({ "target": "feed", "action": "minus10" })),
+            "feed_plus_1" => call(self, "override", json!({ "target": "feed", "action": "plus1" })),
+            "feed_minus_1" => call(self, "override", json!({ "target": "feed", "action": "minus1" })),
+            "spindle_plus_1" => call(self, "override", json!({ "target": "spindle", "action": "plus1" })),
+            "spindle_minus_1" => call(self, "override", json!({ "target": "spindle", "action": "minus1" })),
+            "rapid_100" => call(self, "override", json!({ "target": "rapid", "action": "100" })),
+            "rapid_50" => call(self, "override", json!({ "target": "rapid", "action": "50" })),
+            "rapid_25" => call(self, "override", json!({ "target": "rapid", "action": "25" })),
             "feed_reset" => call(self, "override", json!({ "target": "feed", "action": "reset" })),
             "spindle_plus_10" => call(self, "override", json!({ "target": "spindle", "action": "plus10" })),
             "spindle_minus_10" => call(self, "override", json!({ "target": "spindle", "action": "minus10" })),

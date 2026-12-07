@@ -24,6 +24,8 @@ simulator (`scripts/fetch-refs.sh sim`).
 | H12 | Wrong work offset after a job | M2/M30 switch grbl back to G54, so the next job in G55 cuts at the G54 zero | xsender puts back the work offset the job started in (option `revert_wcs_at_end` keeps the firmware behaviour) | `parity_position::work_offsets_select_and_restore_after_m30` |
 | H13 | Stuck hold-to-jog in the window | A lost button or key release leaves a continuous jog running | The window sends `jog_stop` on release and keep-alives only while held; the core dead-man cancels the jog 0.5 s after the last keep-alive | `ui_jog::holding_a_button_jogs_until_release`, `ui_jog::keyboard_tap_steps_and_hold_jogs_continuously`, `sim_service::continuous_jog_stops_without_keepalive` |
 | H14 | Feed faster than the machine | A typed or agent feed above the axis maximum stalls motors | Jog and go-to feeds are capped to the slowest of `$110-$112` | `parity_jog::a_axis_jog_is_sent_without_clamping` |
+| H15 | A key meant for a text box acts on the machine | Escape pressed to leave a text box also ran the "stop job" shortcut; typed letters could jog | Shortcuts are skipped while a text box has focus and in the frame right after it loses focus | `ui_job::job_settings_check_on_load_and_automations` |
+| H16 | Pause code runs while the machine still moves | A pause automation (for example lift Z) runs into lines still in the controller | With pause code set, xsender stops feeding lines, waits until every sent line is done and the machine is idle, then sends the pause code; the resume code finishes (`G4 P0` sync) before the job goes on | `parity_job::automations_run_at_start_pause_resume_and_stop` |
 
 ## Approval flow for agents
 

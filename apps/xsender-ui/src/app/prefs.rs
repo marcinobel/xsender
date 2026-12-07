@@ -63,6 +63,26 @@ impl App {
             self.cfg_set(json!({ "trace_log": trace }));
         }
 
+        section(ui, "Files and jobs");
+        let mut col = c["check_on_load"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed() {
+            self.cfg_set(json!({ "check_on_load": col }));
+        }
+        egui::CollapsingHeader::new("Job automations").id_salt("automations").show(ui, |ui| {
+            ui.label(RichText::new("G-code sent when a job starts, pauses, resumes or ends. Leave empty to send nothing.").small().color(T.dim));
+            for (k, label) in [("on_start", "At job start"), ("on_pause", "At pause"), ("on_resume", "At resume"), ("on_stop", "At job end or stop")] {
+                let cur = c["automations"][k].as_str().unwrap_or("").to_string();
+                let buf = self.auto_edit.entry(k.to_string()).or_insert_with(|| cur.clone());
+                ui.label(RichText::new(label).small());
+                let r = ui.add(egui::TextEdit::multiline(buf).code_editor().desired_rows(2).desired_width(f32::INFINITY));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                if r.lost_focus() && *buf != cur {
+                    let v = buf.clone();
+                    self.cfg_set(json!({ "automations": { k: v } }));
+                }
+            }
+        });
+
         section(ui, "Jogging");
         let mut clamp = c["jog"]["clamp_to_limits"].as_bool().unwrap_or(true);
         if ui.checkbox(&mut clamp, "Stop jogs at the machine travel").changed() {

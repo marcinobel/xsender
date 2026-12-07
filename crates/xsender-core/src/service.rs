@@ -402,6 +402,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("file_save", FileSaveArgs, Safe, true, "Save (edited) G-code to disk and reload it."),
         op!("file_unload", NoArgs, Safe, true, "Unload the current file."),
         op!("recent_files", NoArgs, Safe, true, "Recently loaded files."),
+        op!("file_reload", NoArgs, Safe, true, "Read the loaded file again from disk (after an edit in another program)."),
         op!("job_dry_run", DryRunArgs, Safe, true, "Pre-run check with no motion: work envelope, machine limits, warnings; optional controller check mode."),
         op!("job_run", RunArgs, Motion, true, "Run the loaded file (optionally from a line). Blocked if the pre-run check fails."),
         op!("job_pause", NoArgs, Safe, true, "Pause the job (feed hold)."),
@@ -994,6 +995,19 @@ impl Service {
         Ok(safety::preflight(&f.info, &st, &self.policy(), &z))
     }
 
+    /// Sends a person's automation code line by line; returns the lines sent.
+    async fn send_automation(&self, code: &str) -> Result<Vec<String>> {
+        let mut sent = Vec::new();
+        for l in code.lines() {
+            let l = xsender_gcode::clean_line(l);
+            if !l.is_empty() {
+                self.send(&l).await?;
+                sent.push(l);
+            }
+        }
+        Ok(sent)
+    }
+
     async fn dispatch(&self, name: &str, a: Value, origin: Origin) -> Result<Value> {
         let ctl = &self.inner.ctl;
         match name {
@@ -1455,7 +1469,13 @@ impl Service {
                 let text = std::fs::read_to_string(&x.path).with_context(|| format!("read {}", x.path))?;
                 let name = std::path::Path::new(&x.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| x.path.clone());
                 let info = self.load_text(name.clone(), Some(x.path.clone()), &text).await?;
-                Ok(json!({ "name": name, "info": info }))
+                let mut out = json!({ "name": name, "info": info });
+                // Optional: check every new file in the controller's check mode.
+                let st = ctl.state();
+                if self.config().check_on_load && st.connection.state == ConnState::Connected && st.is_idle() {
+                    out["check_mode"] = self.check_mode_run().await?;
+                }
+                Ok(out)
             }
             "file_load_text" => {
                 let x: TextFileArgs = args(a)?;
@@ -1560,12 +1580,37 @@ impl Service {
                 Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
             }
             "job_pause" => {
-                ctl.pause().await?;
-                Ok(json!({ "paused": true }))
+                let code = self.config().automations.on_pause;
+                if code.trim().is_empty() || ctl.state().job.state != JobState::Running {
+                    ctl.pause().await?;
+                    return Ok(json!({ "paused": true, "automation": false }));
+                }
+                // Like gSender: stop feeding, let the buffered lines finish,
+                // then run the person's pause code (e.g. lift Z, spindle off).
+                ctl.pause_soft().await?;
+                ctl.wait_for(Duration::from_secs(120), |s| s.is_idle() && s.job.acked >= s.job.sent).await.context("waiting for the machine to stop before the pause code")?;
+                let sent = self.send_automation(&code).await?;
+                Ok(json!({ "paused": true, "automation": true, "sent": sent }))
             }
             "job_resume" => {
+                let code = self.config().automations.on_resume;
+                let st = ctl.state();
+                let mut sent = Vec::new();
+                if !code.trim().is_empty() && st.job.state == JobState::Paused && matches!(st.job.pause_reason, Some(crate::state::PauseReason::User)) {
+                    if !st.is_idle() {
+                        bail!("the resume code needs a stopped machine (now {}); wait for the pause to finish", st.status.state);
+                    }
+                    sent = self.send_automation(&code).await?;
+                    // G4 P0 is answered only when every move before it is done.
+                    ctl.send_line("G4 P0", Duration::from_secs(120)).await.context("waiting for the resume code to finish")?;
+                }
                 ctl.resume().await?;
-                Ok(json!({ "resumed": true }))
+                Ok(json!({ "resumed": true, "automation": !sent.is_empty(), "sent": sent }))
+            }
+            "file_reload" => {
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                let path = f.path.clone().ok_or_else(|| anyhow!("this program was not loaded from a file"))?;
+                Box::pin(self.dispatch("file_load", json!({ "path": path }), origin)).await
             }
             "job_stop" => {
                 ctl.stop().await?;

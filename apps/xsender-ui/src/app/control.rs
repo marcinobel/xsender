@@ -368,7 +368,21 @@ impl App {
         for (label, target, value) in [("Feed", "feed", m.status.overrides.feed), ("Spindle", "spindle", m.status.overrides.spindle)] {
             ui.horizontal(|ui| {
                 ui.add_sized(vec2(52.0, 20.0), egui::Label::new(RichText::new(label).small().color(T.dim)));
+                // Drag to the percent you want; sent on release.
+                let mut v = self.ovr_drag.get(target).copied().unwrap_or(value as f64);
+                let r = ui.add_enabled(connected, egui::Slider::new(&mut v, 10.0..=200.0).show_value(false).step_by(1.0));
+                r.widget_info(|| egui::WidgetInfo::slider(connected, v, format!("{label} override")));
+                if r.dragged() || r.changed() {
+                    self.ovr_drag.insert(target, v);
+                }
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.ovr_drag.remove(target);
+                    self.be.call("override", json!({ "target": target, "value": v.round() as u32 }));
+                }
                 ui.add_sized(vec2(44.0, 20.0), egui::Label::new(RichText::new(format!("{value}%")).monospace()));
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(56.0);
                 for (t, a) in [("-10", "minus10"), ("-1", "minus1"), ("100", "reset"), ("+1", "plus1"), ("+10", "plus10")] {
                     if ui.add_enabled(connected, egui::Button::new(RichText::new(t).size(11.0)).min_size(vec2(32.0, 20.0))).clicked() {
                         self.be.call("override", json!({ "target": target, "action": a }));
