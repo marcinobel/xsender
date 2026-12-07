@@ -1,0 +1,18 @@
+//! xsender core: everything a front end needs to drive a Grbl/grblHAL machine.
+//!
+//! * [`controller`] – connection, streaming, machine state, jobs.
+//! * [`safety`] – pre-run checks, dry-run report, agent approvals.
+//! * [`service`] – the operation catalogue shared by the CLI, MCP server and UI.
+//! * [`rpc`] – the local daemon protocol so several front ends share one machine.
+
+pub mod codes;
+pub mod controller;
+pub mod protocol;
+pub mod state;
+pub mod transport;
+
+pub mod sim;
+
+pub use controller::{Controller, Event, JobSpec, RunOptions, ToolChangeMode};
+pub use state::MachineState;
+pub use transport::Target;

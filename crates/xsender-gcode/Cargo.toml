@@ -1,0 +1,13 @@
+[package]
+name = "xsender-gcode"
+description = "G-code reader for xsender: parsing, modal interpretation, toolpath, bounds and time estimate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+schemars.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

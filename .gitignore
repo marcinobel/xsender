@@ -1,0 +1,5 @@
+/target
+/.refs
+*.DAT
+.DS_Store
+/screenshots/tmp

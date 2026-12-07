@@ -1,0 +1,1116 @@
+//! The controller actor: owns the connection, streams lines with character
+//! counting, tracks machine state, and runs jobs.
+//!
+//! Real-time bytes (feed hold, resume, reset, overrides, jog cancel) travel on
+//! their own channel and are written before anything else, so a full line
+//! queue can never delay a stop.
+
+use crate::codes;
+use crate::protocol::{self, rt, Firmware, Incoming};
+use crate::state::*;
+use crate::transport::{self, Target, Writer};
+use anyhow::{anyhow, bail, Result};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+/// What happened, for consoles, logs and agents.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// A line sent (`dir: "out"`) or received (`dir: "in"`).
+    Console { dir: String, text: String },
+    Alarm { code: u32, title: String, help: String },
+    Error { code: u32, title: String, line: Option<usize>, text: String },
+    Message { text: String },
+    Probe { mpos: [f64; 3], ok: bool },
+    Job { state: JobState, message: Option<String> },
+    Connection { state: ConnState, message: Option<String> },
+}
+
+/// How M6 tool changes in a job are handled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ToolChangeMode {
+    /// Wait for motion to finish, pause the job, resume when asked.
+    #[default]
+    Pause,
+    /// Drop M6 and keep going.
+    Ignore,
+    /// Send M6 to the controller (grblHAL tool change support, $341).
+    Passthrough,
+    /// Replace M6 with these G-code lines (e.g. a tool change macro).
+    Code { gcode: String },
+}
+
+/// A program ready to stream.
+#[derive(Debug, Clone)]
+pub struct JobSpec {
+    pub name: String,
+    /// Raw file lines (index 0 = line 1).
+    pub lines: Arc<Vec<String>>,
+    pub estimated_seconds: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// 1-based line to start from (1 = whole file).
+    pub start_line: usize,
+    /// G-code to send first (modal restore for start-from-line).
+    pub preamble: Vec<String>,
+    /// Run in controller check mode ($C): parse only, no motion.
+    pub check_mode: bool,
+    pub tool_change: ToolChangeMode,
+}
+
+/// Reply to a line command: the lines the controller sent before `ok`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Reply {
+    pub lines: Vec<String>,
+}
+
+enum Cmd {
+    Connect(Target, oneshot::Sender<Result<()>>),
+    Disconnect(oneshot::Sender<()>),
+    Line(String, oneshot::Sender<Result<Reply>>),
+    Load(JobSpec),
+    Unload,
+    Run(RunOptions, oneshot::Sender<Result<()>>),
+    Pause(oneshot::Sender<Result<()>>),
+    Resume(oneshot::Sender<Result<()>>),
+    Stop(oneshot::Sender<Result<()>>),
+}
+
+enum Rx {
+    Line(u64, String),
+    Closed(u64, String),
+}
+
+#[derive(Clone)]
+pub struct Controller {
+    cmd: mpsc::Sender<Cmd>,
+    rt: mpsc::UnboundedSender<u8>,
+    state: watch::Receiver<MachineState>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Controller {
+    pub fn spawn() -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel(256);
+        let (rt_tx, rt_rx) = mpsc::unbounded_channel();
+        let (state_tx, state_rx) = watch::channel(MachineState::default());
+        let (ev_tx, _) = broadcast::channel(4096);
+        let actor = Actor::new(state_tx, ev_tx.clone());
+        tokio::spawn(actor.run(cmd_rx, rt_rx));
+        Controller { cmd: cmd_tx, rt: rt_tx, state: state_rx, events: ev_tx }
+    }
+
+    pub fn state(&self) -> MachineState {
+        self.state.borrow().clone()
+    }
+    pub fn watch(&self) -> watch::Receiver<MachineState> {
+        self.state.clone()
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+    pub fn emit(&self, e: Event) {
+        let _ = self.events.send(e);
+    }
+
+    /// Sends a real-time byte. Never waits behind queued lines.
+    pub fn realtime(&self, b: u8) -> Result<()> {
+        self.rt.send(b).map_err(|_| anyhow!("controller task stopped"))
+    }
+
+    async fn ask<T>(&self, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd.send(f(tx)).await.map_err(|_| anyhow!("controller task stopped"))?;
+        rx.await.map_err(|_| anyhow!("controller dropped the request"))
+    }
+
+    pub async fn connect(&self, target: Target) -> Result<()> {
+        self.ask(|tx| Cmd::Connect(target, tx)).await?
+    }
+    pub async fn disconnect(&self) -> Result<()> {
+        self.ask(Cmd::Disconnect).await
+    }
+    /// Sends one line and waits for `ok` (or `error:`).
+    pub async fn send_line(&self, line: impl Into<String>, timeout: Duration) -> Result<Reply> {
+        let line = line.into();
+        let fut = self.ask(|tx| Cmd::Line(line.clone(), tx));
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(r) => r?,
+            Err(_) => bail!("timed out waiting for reply to `{line}`"),
+        }
+    }
+    pub async fn load(&self, job: JobSpec) -> Result<()> {
+        self.cmd.send(Cmd::Load(job)).await.map_err(|_| anyhow!("controller task stopped"))
+    }
+    pub async fn unload(&self) -> Result<()> {
+        self.cmd.send(Cmd::Unload).await.map_err(|_| anyhow!("controller task stopped"))
+    }
+    pub async fn run(&self, opts: RunOptions) -> Result<()> {
+        self.ask(|tx| Cmd::Run(opts, tx)).await?
+    }
+    /// Feed hold. The hold byte goes out first, then the job state is updated.
+    pub async fn pause(&self) -> Result<()> {
+        self.realtime(rt::HOLD)?;
+        self.ask(Cmd::Pause).await?
+    }
+    pub async fn resume(&self) -> Result<()> {
+        self.ask(Cmd::Resume).await?
+    }
+    /// Stops a job: feed hold, wait for the machine to stop, soft reset.
+    pub async fn stop(&self) -> Result<()> {
+        self.realtime(rt::HOLD)?;
+        self.ask(Cmd::Stop).await?
+    }
+
+    /// Waits until `pred` holds for the state, or times out.
+    pub async fn wait_for(&self, timeout: Duration, pred: impl Fn(&MachineState) -> bool) -> Result<MachineState> {
+        let mut rx = self.state.clone();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            {
+                let s = rx.borrow_and_update();
+                if pred(&s) {
+                    return Ok(s.clone());
+                }
+            }
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => bail!("controller stopped"),
+                Err(_) => bail!("timed out"),
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum SentKind {
+    User(Option<oneshot::Sender<Result<Reply>>>, Vec<String>),
+    Internal,
+    /// A job line: index into the job's send list.
+    Job(usize),
+}
+
+struct Sent {
+    len: usize,
+    text: String,
+    kind: SentKind,
+}
+
+struct ActiveJob {
+    spec: JobSpec,
+    /// Lines to send: (1-based source line, text).
+    queue: Vec<(usize, String)>,
+    next: usize,
+    acked: usize,
+    started: Option<Instant>,
+    paused_at: Option<Instant>,
+    paused_total: Duration,
+    /// Waiting for the sync after an M6 before pausing.
+    tc_wait: Option<(u32, usize)>,
+    /// Send `$C` at the end to leave check mode.
+    check_mode: bool,
+    finishing_since: Option<Instant>,
+    stop_since: Option<Instant>,
+}
+
+struct Actor {
+    state_tx: watch::Sender<MachineState>,
+    ev: broadcast::Sender<Event>,
+    st: MachineState,
+    writer: Option<Writer>,
+    conn_gen: u64,
+    rx_tx: mpsc::UnboundedSender<Rx>,
+    rx_rx: Option<mpsc::UnboundedReceiver<Rx>>,
+    sent: VecDeque<Sent>,
+    pending: VecDeque<(String, SentKind)>,
+    buffered: usize,
+    rx_limit: usize,
+    job: Option<ActiveJob>,
+    connect_reply: Option<(oneshot::Sender<Result<()>>, Instant)>,
+    handshake: u8,
+    last_status: Instant,
+    reset_sent: bool,
+    want_hold: bool,
+    dirty: bool,
+}
+
+const POLL: Duration = Duration::from_millis(200);
+const LOST_AFTER: Duration = Duration::from_secs(5);
+
+impl Actor {
+    fn new(state_tx: watch::Sender<MachineState>, ev: broadcast::Sender<Event>) -> Self {
+        let (rx_tx, rx_rx) = mpsc::unbounded_channel();
+        Actor {
+            state_tx,
+            ev,
+            st: MachineState::default(),
+            writer: None,
+            conn_gen: 0,
+            rx_tx,
+            rx_rx: Some(rx_rx),
+            sent: VecDeque::new(),
+            pending: VecDeque::new(),
+            buffered: 0,
+            rx_limit: 127,
+            job: None,
+            connect_reply: None,
+            handshake: 0,
+            last_status: Instant::now(),
+            reset_sent: false,
+            want_hold: false,
+            dirty: false,
+        }
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.ev.send(e);
+    }
+
+    fn publish(&mut self) {
+        if let Some(j) = &self.job {
+            let el = j
+                .started
+                .map(|s| {
+                    let now = j.paused_at.unwrap_or_else(Instant::now);
+                    now.duration_since(s).saturating_sub(j.paused_total).as_secs_f64()
+                })
+                .unwrap_or(0.0);
+            self.st.job.elapsed_seconds = el;
+            self.st.job.sent = j.next;
+            self.st.job.acked = j.acked;
+            if j.acked > 0 {
+                self.st.job.current_line = j.queue[j.acked - 1].0;
+            }
+            if j.spec.estimated_seconds > 0.0 && !j.queue.is_empty() {
+                let frac = j.acked as f64 / j.queue.len() as f64;
+                self.st.job.remaining_seconds = Some((j.spec.estimated_seconds * (1.0 - frac)).max(0.0));
+            }
+        }
+        self.state_tx.send_replace(self.st.clone());
+        self.dirty = false;
+    }
+
+    async fn run(mut self, mut cmd_rx: mpsc::Receiver<Cmd>, mut rt_rx: mpsc::UnboundedReceiver<u8>) {
+        let mut rx_rx = self.rx_rx.take().unwrap();
+        let mut tick = tokio::time::interval(POLL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                Some(b) = rt_rx.recv() => {
+                    self.write_rt(b).await;
+                }
+                Some(rx) = rx_rx.recv() => {
+                    match rx {
+                        Rx::Line(g, l) if g == self.conn_gen => self.on_line(l).await,
+                        Rx::Closed(g, why) if g == self.conn_gen => self.on_closed(why),
+                        _ => {}
+                    }
+                }
+                c = cmd_rx.recv() => {
+                    match c {
+                        Some(c) => self.on_cmd(c).await,
+                        None => break,
+                    }
+                }
+                _ = tick.tick() => self.on_tick().await,
+            }
+            if self.want_hold {
+                self.want_hold = false;
+                self.write_rt(rt::HOLD).await;
+            }
+            self.pump().await;
+            if self.dirty {
+                self.publish();
+            }
+        }
+    }
+
+    async fn write_raw(&mut self, bytes: &[u8]) -> bool {
+        let Some(w) = self.writer.as_mut() else { return false };
+        let ok = match tokio::time::timeout(Duration::from_secs(2), async {
+            w.write_all(bytes).await?;
+            w.flush().await
+        })
+        .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                self.on_closed(format!("write failed: {e}"));
+                false
+            }
+            Err(_) => {
+                self.on_closed("write timed out".into());
+                false
+            }
+        };
+        ok
+    }
+
+    async fn write_rt(&mut self, b: u8) {
+        if self.writer.is_none() {
+            return;
+        }
+        if b != rt::STATUS {
+            self.emit(Event::Console { dir: "out".into(), text: rt_name(b).into() });
+        }
+        self.write_raw(&[b]).await;
+        if b == rt::RESET {
+            self.after_reset("soft reset");
+        }
+    }
+
+    fn after_reset(&mut self, why: &str) {
+        // The controller drops its buffer on reset: fail everything in flight.
+        for s in self.sent.drain(..) {
+            if let SentKind::User(Some(tx), _) = s.kind {
+                let _ = tx.send(Err(anyhow!("controller reset ({why}) before reply")));
+            }
+        }
+        for (_, k) in self.pending.drain(..) {
+            if let SentKind::User(Some(tx), _) = k {
+                let _ = tx.send(Err(anyhow!("controller reset ({why})")));
+            }
+        }
+        self.buffered = 0;
+        if let Some(j) = &mut self.job {
+            if matches!(self.st.job.state, JobState::Running | JobState::Paused | JobState::Stopping) {
+                let stopped = self.st.job.state == JobState::Stopping;
+                self.st.job.state = if stopped { JobState::Stopped } else { JobState::Failed };
+                self.st.job.message = Some(format!("job ended by {why}"));
+                j.paused_at.get_or_insert_with(Instant::now);
+                let st = self.st.job.state;
+                self.emit(Event::Job { state: st, message: self.st.job.message.clone() });
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn on_closed(&mut self, why: String) {
+        if self.writer.is_none() {
+            return;
+        }
+        self.writer = None;
+        self.conn_gen += 1;
+        let was = self.st.connection.state;
+        self.after_reset("connection lost");
+        self.st.connection.state = ConnState::Disconnected;
+        self.st.connection.last_error = Some(why.clone());
+        self.st.status.state = "Disconnected".into();
+        if let Some((tx, _)) = self.connect_reply.take() {
+            let _ = tx.send(Err(anyhow!("connection closed: {why}")));
+        }
+        if was != ConnState::Disconnected {
+            self.emit(Event::Connection { state: ConnState::Disconnected, message: Some(why) });
+        }
+        self.dirty = true;
+    }
+
+    async fn on_cmd(&mut self, c: Cmd) {
+        match c {
+            Cmd::Connect(target, reply) => {
+                if self.writer.is_some() {
+                    let _ = reply.send(Err(anyhow!("already connected; disconnect first")));
+                    return;
+                }
+                self.st = MachineState { job: std::mem::take(&mut self.st.job), ..Default::default() };
+                self.st.connection.state = ConnState::Connecting;
+                self.st.connection.target = Some(target.clone());
+                self.dirty = true;
+                match transport::open(&target).await {
+                    Ok((r, w)) => {
+                        self.conn_gen += 1;
+                        let g = self.conn_gen;
+                        let tx = self.rx_tx.clone();
+                        tokio::spawn(async move {
+                            let mut br = BufReader::new(r);
+                            let mut buf = Vec::new();
+                            loop {
+                                buf.clear();
+                                match br.read_until(b'\n', &mut buf).await {
+                                    Ok(0) => {
+                                        let _ = tx.send(Rx::Closed(g, "connection closed by controller".into()));
+                                        break;
+                                    }
+                                    Ok(_) => {
+                                        let s = String::from_utf8_lossy(&buf).trim().to_string();
+                                        if !s.is_empty() && tx.send(Rx::Line(g, s)).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+                                    Err(e) => {
+                                        let _ = tx.send(Rx::Closed(g, format!("read failed: {e}")));
+                                        break;
+                                    }
+                                }
+                            }
+                        });
+                        self.writer = Some(w);
+                        self.handshake = 0;
+                        self.reset_sent = false;
+                        self.last_status = Instant::now();
+                        self.connect_reply = Some((reply, Instant::now()));
+                        self.emit(Event::Connection { state: ConnState::Connecting, message: Some(target.to_string()) });
+                        self.write_raw(b"\n").await;
+                        self.write_raw(&[rt::STATUS]).await;
+                    }
+                    Err(e) => {
+                        self.st.connection.state = ConnState::Disconnected;
+                        self.st.connection.last_error = Some(format!("{e:#}"));
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Cmd::Disconnect(reply) => {
+                if self.writer.is_some() {
+                    self.on_closed("disconnected by user".into());
+                }
+                let _ = reply.send(());
+            }
+            Cmd::Line(line, reply) => {
+                if self.writer.is_none() || self.st.connection.state != ConnState::Connected {
+                    let _ = reply.send(Err(anyhow!("not connected")));
+                    return;
+                }
+                if matches!(self.st.job.state, JobState::Running | JobState::Stopping) {
+                    let _ = reply.send(Err(anyhow!("a job is running; pause or stop it first")));
+                    return;
+                }
+                let line = line.trim().to_string();
+                if line.len() + 1 > self.rx_limit {
+                    let _ = reply.send(Err(anyhow!("line longer than controller buffer")));
+                    return;
+                }
+                self.pending.push_back((line, SentKind::User(Some(reply), vec![])));
+            }
+            Cmd::Load(spec) => {
+                if self.st.job_active() {
+                    return;
+                }
+                self.st.job = JobStatus {
+                    state: JobState::Loaded,
+                    name: Some(spec.name.clone()),
+                    total_lines: spec.lines.len(),
+                    estimated_seconds: spec.estimated_seconds,
+                    ..Default::default()
+                };
+                self.job = Some(ActiveJob {
+                    spec,
+                    queue: vec![],
+                    next: 0,
+                    acked: 0,
+                    started: None,
+                    paused_at: None,
+                    paused_total: Duration::ZERO,
+                    tc_wait: None,
+                    check_mode: false,
+                    finishing_since: None,
+                    stop_since: None,
+                });
+                self.dirty = true;
+            }
+            Cmd::Unload => {
+                if !self.st.job_active() {
+                    self.job = None;
+                    self.st.job = JobStatus::default();
+                    self.dirty = true;
+                }
+            }
+            Cmd::Run(opts, reply) => {
+                let _ = reply.send(self.start_job(opts));
+            }
+            Cmd::Pause(reply) => {
+                let r = if self.st.job.state == JobState::Running {
+                    self.st.job.state = JobState::Paused;
+                    self.st.job.pause_reason = Some(PauseReason::User);
+                    if let Some(j) = &mut self.job {
+                        j.paused_at = Some(Instant::now());
+                    }
+                    self.emit(Event::Job { state: JobState::Paused, message: Some("paused by user".into()) });
+                    self.dirty = true;
+                    Ok(())
+                } else {
+                    // Hold was still sent: it is a safe no-op when nothing moves.
+                    Ok(())
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Resume(reply) => {
+                let r = self.resume_job().await;
+                let _ = reply.send(r);
+            }
+            Cmd::Stop(reply) => {
+                let r = if matches!(self.st.job.state, JobState::Running | JobState::Paused) {
+                    self.st.job.state = JobState::Stopping;
+                    if let Some(j) = &mut self.job {
+                        j.stop_since = Some(Instant::now());
+                    }
+                    self.dirty = true;
+                    Ok(())
+                } else if self.writer.is_some() {
+                    // Not a job: hold already sent; reset only if something moves.
+                    if matches!(self.st.status.state.as_str(), "Run" | "Jog" | "Hold") {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        self.write_rt(rt::RESET).await;
+                    }
+                    Ok(())
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(r);
+            }
+        }
+    }
+
+    fn start_job(&mut self, opts: RunOptions) -> Result<()> {
+        if self.st.connection.state != ConnState::Connected {
+            bail!("not connected");
+        }
+        if self.st.job_active() {
+            bail!("a job is already running");
+        }
+        if self.st.status.state != "Idle" {
+            bail!("machine must be Idle to start a job (now {})", self.st.status.state);
+        }
+        if !self.sent.is_empty() || !self.pending.is_empty() {
+            bail!("commands still in progress; try again");
+        }
+        let Some(job) = self.job.as_mut() else { bail!("no file loaded") };
+        let start = opts.start_line.max(1);
+        let mut queue: Vec<(usize, String)> = vec![];
+        if opts.check_mode {
+            queue.push((0, "$C".into()));
+        }
+        for p in &opts.preamble {
+            queue.push((start, p.clone()));
+        }
+        for (i, raw) in job.spec.lines.iter().enumerate().skip(start - 1) {
+            let line_no = i + 1;
+            let clean = xsender_gcode::clean_line(raw);
+            if clean.is_empty() {
+                continue;
+            }
+            let b = xsender_gcode::parse_line(&clean);
+            if b.has_code('M', 6.0) {
+                match &opts.tool_change {
+                    ToolChangeMode::Passthrough => queue.push((line_no, clean)),
+                    ToolChangeMode::Ignore => {
+                        let rest = strip_m6(&clean);
+                        if !rest.is_empty() {
+                            queue.push((line_no, rest));
+                        }
+                    }
+                    ToolChangeMode::Pause => {
+                        let rest = strip_m6(&clean);
+                        if !rest.is_empty() {
+                            queue.push((line_no, rest));
+                        }
+                        // Marker: the actor turns this into a sync + pause.
+                        queue.push((line_no, format!("\u{1}TC{}", b.get('T').map(|t| t as u32).unwrap_or(0))));
+                    }
+                    ToolChangeMode::Code { gcode } => {
+                        let rest = strip_m6(&clean);
+                        if !rest.is_empty() {
+                            queue.push((line_no, rest));
+                        }
+                        for l in gcode.lines() {
+                            let c = xsender_gcode::clean_line(l);
+                            if !c.is_empty() {
+                                queue.push((line_no, c));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if clean.len() + 1 > self.rx_limit {
+                bail!("line {line_no} is longer than the controller buffer ({} bytes)", self.rx_limit);
+            }
+            queue.push((line_no, clean));
+        }
+        if opts.check_mode {
+            queue.push((0, "$C".into()));
+        }
+        job.queue = queue;
+        job.next = 0;
+        job.acked = 0;
+        job.started = Some(Instant::now());
+        job.paused_at = None;
+        job.paused_total = Duration::ZERO;
+        job.tc_wait = None;
+        job.check_mode = opts.check_mode;
+        job.finishing_since = None;
+        job.stop_since = None;
+        self.st.job.state = JobState::Running;
+        self.st.job.start_line = start;
+        self.st.job.check_mode = opts.check_mode;
+        self.st.job.sent = 0;
+        self.st.job.acked = 0;
+        self.st.job.errors.clear();
+        self.st.job.pause_reason = None;
+        self.st.job.message = None;
+        self.st.job.remaining_seconds = None;
+        self.emit(Event::Job { state: JobState::Running, message: Some(format!("started at line {start}")) });
+        self.dirty = true;
+        Ok(())
+    }
+
+    async fn resume_job(&mut self) -> Result<()> {
+        if self.st.job.state != JobState::Paused {
+            // Plain cycle start for a held machine (e.g. after M0 outside a job).
+            if self.st.status.state.starts_with("Hold") || self.st.status.state == "Door" {
+                self.write_rt(rt::RESUME).await;
+                return Ok(());
+            }
+            bail!("job is not paused");
+        }
+        let reason = self.st.job.pause_reason.clone();
+        match reason {
+            Some(PauseReason::ToolChange { .. }) => {
+                if !self.sent.is_empty() || !self.pending.is_empty() {
+                    bail!("wait for manual commands to finish before resuming");
+                }
+                if self.st.status.state != "Idle" {
+                    bail!("machine must be Idle to resume after a tool change (now {})", self.st.status.state);
+                }
+            }
+            _ => self.write_rt(rt::RESUME).await,
+        }
+        if let Some(j) = &mut self.job {
+            if let Some(p) = j.paused_at.take() {
+                j.paused_total += p.elapsed();
+            }
+        }
+        self.st.job.state = JobState::Running;
+        self.st.job.pause_reason = None;
+        self.emit(Event::Job { state: JobState::Running, message: Some("resumed".into()) });
+        self.dirty = true;
+        Ok(())
+    }
+
+    async fn on_tick(&mut self) {
+        if self.writer.is_none() {
+            return;
+        }
+        self.write_raw(&[rt::STATUS]).await;
+        let silent = self.last_status.elapsed();
+        if let Some((_, since)) = &self.connect_reply {
+            let since = since.elapsed();
+            if since > Duration::from_millis(2500) && !self.reset_sent && self.handshake == 0 {
+                // No answer: maybe the controller is mid-boot or stuck. Soft reset once.
+                self.reset_sent = true;
+                self.write_raw(&[rt::RESET]).await;
+            }
+            if since > Duration::from_secs(10) {
+                if let Some((tx, _)) = self.connect_reply.take() {
+                    let _ = tx.send(Err(anyhow!("no reply from controller (is it Grbl/grblHAL, right baud rate?)")));
+                }
+                self.on_closed("handshake timed out".into());
+            }
+        } else if silent > LOST_AFTER {
+            self.on_closed(format!("no status report for {:.1}s", silent.as_secs_f64()));
+            return;
+        }
+        // Job bookkeeping that depends on time.
+        let idle = self.st.status.state == "Idle";
+        let hold_done = self.st.status.state == "Hold" && self.st.status.substate == Some(0);
+        let mut do_reset = false;
+        let mut finished = false;
+        if let Some(j) = &mut self.job {
+            if let Some(since) = j.stop_since {
+                if idle || hold_done || since.elapsed() > Duration::from_millis(1500) {
+                    j.stop_since = None;
+                    do_reset = true;
+                }
+            }
+            if self.st.job.state == JobState::Running
+                && j.next >= j.queue.len()
+                && self.sent.is_empty()
+                && !j.queue.is_empty()
+            {
+                let since = *j.finishing_since.get_or_insert_with(Instant::now);
+                if (idle || (j.check_mode && self.st.status.state == "Check")) && since.elapsed() > POLL {
+                    finished = true;
+                }
+            }
+        }
+        if do_reset {
+            self.write_rt(rt::RESET).await;
+            self.st.job.state = JobState::Stopped;
+            self.st.job.message = Some("stopped by user".into());
+            self.emit(Event::Job { state: JobState::Stopped, message: Some("stopped by user".into()) });
+            self.dirty = true;
+        }
+        if finished {
+            self.st.job.state = JobState::Completed;
+            self.st.job.remaining_seconds = Some(0.0);
+            if let Some(j) = &mut self.job {
+                j.paused_at = Some(Instant::now());
+            }
+            self.emit(Event::Job { state: JobState::Completed, message: None });
+            self.dirty = true;
+        }
+        if self.st.job.state == JobState::Running {
+            self.dirty = true; // keep elapsed time fresh
+        }
+    }
+
+    /// Moves lines from the queues into the controller buffer while they fit.
+    async fn pump(&mut self) {
+        if self.writer.is_none() {
+            return;
+        }
+        loop {
+            // Manual commands first (they only exist when no job is streaming).
+            if let Some((text, _)) = self.pending.front() {
+                let len = text.len() + 1;
+                if self.buffered + len > self.rx_limit && !self.sent.is_empty() {
+                    return;
+                }
+                let (text, kind) = self.pending.pop_front().unwrap();
+                self.send_now(text, kind).await;
+                continue;
+            }
+            if self.st.connection.state != ConnState::Connected || self.st.job.state != JobState::Running {
+                return;
+            }
+            let Some(j) = self.job.as_mut() else { return };
+            if j.tc_wait.is_some() || j.next >= j.queue.len() {
+                return;
+            }
+            let (line_no, text) = j.queue[j.next].clone();
+            if let Some(tool) = text.strip_prefix("\u{1}TC") {
+                // Tool change: sync with a zero dwell, then pause when it is acknowledged.
+                let tool: u32 = tool.parse().unwrap_or(0);
+                if self.buffered + 6 > self.rx_limit {
+                    return;
+                }
+                j.tc_wait = Some((tool, line_no));
+                let idx = j.next;
+                j.next += 1;
+                self.send_now("G4 P0".into(), SentKind::Job(idx)).await;
+                return;
+            }
+            let len = text.len() + 1;
+            if self.buffered + len > self.rx_limit {
+                return;
+            }
+            let idx = j.next;
+            j.next += 1;
+            self.send_now(text, SentKind::Job(idx)).await;
+        }
+    }
+
+    async fn send_now(&mut self, text: String, kind: SentKind) {
+        let len = text.len() + 1;
+        self.buffered += len;
+        self.emit(Event::Console { dir: "out".into(), text: text.clone() });
+        let mut bytes = text.clone().into_bytes();
+        bytes.push(b'\n');
+        self.sent.push_back(Sent { len, text, kind });
+        self.write_raw(&bytes).await;
+        self.dirty = true;
+    }
+
+    fn queue_internal(&mut self, line: &str) {
+        self.pending.push_back((line.to_string(), SentKind::Internal));
+    }
+
+    async fn on_line(&mut self, line: String) {
+        let msg = protocol::parse_line(&line);
+        if !matches!(msg, Incoming::Status(_)) {
+            self.emit(Event::Console { dir: "in".into(), text: line.clone() });
+        }
+        match msg {
+            Incoming::Ok => self.on_ack(None),
+            Incoming::Error(code) => self.on_ack(Some(code)),
+            Incoming::Alarm(code) => {
+                let h = codes::alarm(code);
+                self.st.alarm = Some(AlarmInfo { code, title: h.title.into(), help: h.help.into() });
+                if matches!(code, 1 | 3 | 6 | 7 | 8 | 9 | 10) {
+                    self.st.status.homed = false;
+                }
+                self.emit(Event::Alarm { code, title: h.title.into(), help: h.help.into() });
+                if matches!(self.st.job.state, JobState::Running | JobState::Paused) {
+                    self.st.job.state = JobState::Failed;
+                    self.st.job.message = Some(format!("ALARM:{code} {}", h.title));
+                    self.emit(Event::Job { state: JobState::Failed, message: self.st.job.message.clone() });
+                }
+                self.dirty = true;
+            }
+            Incoming::Status(s) => self.on_status(s).await,
+            Incoming::Welcome { firmware, version } => {
+                self.st.connection.firmware = Some(firmware);
+                self.st.connection.version = Some(version);
+                // A banner means the controller (re)started and emptied its buffer.
+                if !self.sent.is_empty() {
+                    self.after_reset("controller restart");
+                }
+                self.dirty = true;
+            }
+            Incoming::Setting(n, v) => {
+                self.st.settings.insert(n, v);
+                self.collect(&line);
+                self.dirty = true;
+            }
+            Incoming::Bracket { key, value } => {
+                match key.as_str() {
+                    "PRB" => {
+                        if let Some((p, ok)) = protocol::parse_probe(&value) {
+                            self.st.probe = Some(ProbeResult { mpos: p, ok });
+                            self.st.offsets.insert("PRB".into(), p);
+                            self.emit(Event::Probe { mpos: p, ok });
+                        }
+                    }
+                    "GC" => self.st.modal = Some(value.clone()),
+                    "MSG" => {
+                        if !value.is_empty() {
+                            self.emit(Event::Message { text: value.clone() });
+                        }
+                    }
+                    "VER" => {
+                        self.st.connection.version = Some(value.split(':').next().unwrap_or("").to_string());
+                    }
+                    "OPT" => {
+                        self.st.connection.options = Some(value.clone());
+                        let parts: Vec<&str> = value.split(',').collect();
+                        if let Some(b) = parts.get(1).and_then(|v| v.parse().ok()) {
+                            self.st.connection.planner_blocks = Some(b);
+                        }
+                        if let Some(rx) = parts.get(2).and_then(|v| v.parse::<usize>().ok()) {
+                            self.st.connection.rx_buffer = Some(rx);
+                            self.rx_limit = rx.saturating_sub(1).clamp(64, 1023);
+                        }
+                    }
+                    "AXS" => {
+                        self.st.connection.axes = value.split(':').nth(1).map(|s| s.to_string());
+                    }
+                    "FIRMWARE" if value == "grblHAL" => self.st.connection.firmware = Some(Firmware::GrblHal),
+                    k if k.starts_with('G') || k == "TLO" || k == "HOME" => {
+                        if let Some(p) = protocol::parse_coords(&value) {
+                            self.st.offsets.insert(k.to_string(), p);
+                        }
+                    }
+                    _ => {}
+                }
+                self.collect(&line);
+                self.dirty = true;
+            }
+            Incoming::Other(_) => self.collect(&line),
+        }
+    }
+
+    /// Adds a reply line to the manual command waiting at the head of the queue.
+    fn collect(&mut self, line: &str) {
+        if let Some(Sent { kind: SentKind::User(_, lines), .. }) = self.sent.front_mut() {
+            lines.push(line.to_string());
+        }
+    }
+
+    fn on_ack(&mut self, err: Option<u32>) {
+        let Some(s) = self.sent.pop_front() else { return };
+        self.buffered = self.buffered.saturating_sub(s.len);
+        self.dirty = true;
+        match s.kind {
+            SentKind::User(tx, lines) => {
+                if let Some(tx) = tx {
+                    let r = match err {
+                        None => Ok(Reply { lines }),
+                        Some(c) => {
+                            let h = codes::error(c);
+                            Err(anyhow!("error:{c} {} – {} (command `{}`)", h.title, h.help, s.text))
+                        }
+                    };
+                    let _ = tx.send(r);
+                }
+                if let Some(c) = err {
+                    let h = codes::error(c);
+                    self.emit(Event::Error { code: c, title: h.title.into(), line: None, text: s.text });
+                }
+            }
+            SentKind::Internal => {
+                if self.handshake > 0 && self.sent.iter().all(|x| !matches!(x.kind, SentKind::Internal)) && self.pending.iter().all(|x| !matches!(x.1, SentKind::Internal)) {
+                    self.finish_handshake();
+                }
+            }
+            SentKind::Job(idx) => {
+                let mut tc_pause = None;
+                let mut err_pause = None;
+                if let Some(j) = &mut self.job {
+                    j.acked = j.acked.max(idx + 1);
+                    let line_no = j.queue.get(idx).map(|q| q.0).unwrap_or(0);
+                    if let Some(c) = err {
+                        let h = codes::error(c);
+                        let msg = format!("line {line_no}: error:{c} {} (`{}`)", h.title, s.text);
+                        self.st.job.errors.push(msg);
+                        err_pause = Some((c, line_no, s.text.clone(), h.title));
+                    }
+                    if let Some((tool, tl)) = j.tc_wait {
+                        if j.acked >= j.next {
+                            j.tc_wait = None;
+                            tc_pause = Some((tool, tl));
+                        }
+                    }
+                }
+                if let Some((c, line_no, text, title)) = err_pause {
+                    self.emit(Event::Error { code: c, title: title.into(), line: Some(line_no), text: text.clone() });
+                    if self.st.job.state == JobState::Running && !self.st.job.check_mode {
+                        // Hold the machine and let the user decide.
+                        let _ = self.ev.send(Event::Job { state: JobState::Paused, message: Some(format!("error on line {line_no}")) });
+                        self.st.job.state = JobState::Paused;
+                        self.st.job.pause_reason = Some(PauseReason::Error { code: c, line: line_no, text });
+                        if let Some(j) = &mut self.job {
+                            j.paused_at = Some(Instant::now());
+                        }
+                        self.pending_hold();
+                    }
+                }
+                if let Some((tool, line)) = tc_pause {
+                    if self.st.job.state == JobState::Running {
+                        self.st.job.state = JobState::Paused;
+                        self.st.job.pause_reason = Some(PauseReason::ToolChange { tool, line });
+                        if let Some(j) = &mut self.job {
+                            j.paused_at = Some(Instant::now());
+                        }
+                        self.emit(Event::Job { state: JobState::Paused, message: Some(format!("tool change: insert tool {tool} (line {line})")) });
+                    }
+                }
+            }
+        }
+    }
+
+    fn pending_hold(&mut self) {
+        self.want_hold = true;
+    }
+
+    fn finish_handshake(&mut self) {
+        self.handshake = 0;
+        self.st.connection.state = ConnState::Connected;
+        self.st.connection.last_error = None;
+        if let Some((tx, _)) = self.connect_reply.take() {
+            let _ = tx.send(Ok(()));
+        }
+        self.emit(Event::Connection { state: ConnState::Connected, message: self.st.connection.target.as_ref().map(|t| t.to_string()) });
+        self.dirty = true;
+    }
+
+    async fn on_status(&mut self, s: protocol::StatusReport) {
+        self.last_status = Instant::now();
+        let st = &mut self.st.status;
+        st.state = s.state.clone();
+        st.substate = s.substate;
+        if let Some(w) = s.wco {
+            st.wco = w;
+        }
+        if let Some(m) = s.mpos {
+            st.mpos = m;
+            st.wpos = [m[0] - st.wco[0], m[1] - st.wco[1], m[2] - st.wco[2]];
+        } else if let Some(w) = s.wpos {
+            st.wpos = w;
+            st.mpos = [w[0] + st.wco[0], w[1] + st.wco[1], w[2] + st.wco[2]];
+        }
+        st.a = s.a_axis;
+        if let Some(f) = s.feed {
+            st.feed = f;
+        }
+        if let Some(sp) = s.spindle {
+            st.spindle_rpm = sp;
+        }
+        if let Some((f, r, sp)) = s.overrides {
+            st.overrides = Overrides { feed: f, rapid: r, spindle: sp };
+            let a = s.accessories.clone().unwrap_or_default();
+            st.accessories = Accessories {
+                spindle_cw: a.contains('S'),
+                spindle_ccw: a.contains('C'),
+                flood: a.contains('F'),
+                mist: a.contains('M'),
+            };
+        } else if let Some(a) = s.accessories {
+            st.accessories = Accessories {
+                spindle_cw: a.contains('S'),
+                spindle_ccw: a.contains('C'),
+                flood: a.contains('F'),
+                mist: a.contains('M'),
+            };
+        }
+        st.buffer = s.buffer;
+        st.pins = s.pins.unwrap_or_default();
+        if let Some(h) = s.homed {
+            st.homed = h;
+        }
+        if s.tool.is_some() {
+            st.tool = s.tool;
+        }
+        if st.state != "Alarm" {
+            self.st.alarm = None;
+        } else if self.st.alarm.is_none() {
+            // Alarm state seen without an ALARM line (e.g. connected while locked).
+            self.st.alarm = Some(AlarmInfo { code: 0, title: "Alarm lock".into(), help: "The machine is locked. Home it, or unlock with $X if you know the position is right.".into() });
+        }
+        // M0 / M1 inside a job: the controller holds by itself.
+        if self.st.job.state == JobState::Running && self.st.status.state == "Hold" && !self.st.job.check_mode {
+            let line = self.st.job.current_line;
+            self.st.job.state = JobState::Paused;
+            self.st.job.pause_reason = Some(PauseReason::ProgramPause { line });
+            if let Some(j) = &mut self.job {
+                j.paused_at = Some(Instant::now());
+            }
+            self.emit(Event::Job { state: JobState::Paused, message: Some("paused by controller (M0/M1 or hold)".into()) });
+        }
+        if self.connect_reply.is_some() && self.handshake == 0 {
+            self.handshake = 1;
+            for q in ["$I", "$$", "$#", "$G"] {
+                self.queue_internal(q);
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+fn strip_m6(line: &str) -> String {
+    let b = xsender_gcode::parse_line(line);
+    b.words
+        .iter()
+        .filter(|w| !w.is('M', 6.0))
+        .map(|w| format!("{}{}", w.letter, xsender_gcode::fmt_num(w.value)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn rt_name(b: u8) -> &'static str {
+    match b {
+        rt::STATUS => "?",
+        rt::HOLD => "! (feed hold)",
+        rt::RESUME => "~ (cycle start)",
+        rt::RESET => "^X (soft reset)",
+        rt::SAFETY_DOOR => "safety door",
+        rt::JOG_CANCEL => "jog cancel",
+        rt::FEED_100 => "feed override 100%",
+        rt::FEED_PLUS_10 => "feed override +10%",
+        rt::FEED_MINUS_10 => "feed override -10%",
+        rt::FEED_PLUS_1 => "feed override +1%",
+        rt::FEED_MINUS_1 => "feed override -1%",
+        rt::RAPID_100 => "rapid override 100%",
+        rt::RAPID_50 => "rapid override 50%",
+        rt::RAPID_25 => "rapid override 25%",
+        rt::SPINDLE_100 => "spindle override 100%",
+        rt::SPINDLE_PLUS_10 => "spindle override +10%",
+        rt::SPINDLE_MINUS_10 => "spindle override -10%",
+        rt::SPINDLE_PLUS_1 => "spindle override +1%",
+        rt::SPINDLE_MINUS_1 => "spindle override -1%",
+        rt::SPINDLE_STOP => "spindle stop toggle",
+        rt::FLOOD_TOGGLE => "flood coolant toggle",
+        rt::MIST_TOGGLE => "mist coolant toggle",
+        _ => "real-time byte",
+    }
+}

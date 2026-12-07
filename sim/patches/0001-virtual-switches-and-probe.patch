@@ -1,0 +1,61 @@
+diff --git a/src/simulator.c b/src/simulator.c
+index a73f110..17876fb 100644
+--- a/src/simulator.c
++++ b/src/simulator.c
+@@ -60,6 +60,44 @@ void shutdown_simulator (void)
+     sim.on_shutdown();
+ }
+ 
++// xsender patch: a virtual machine around the simulated controller.
++// Limit switches: each axis has one switch at machine position 0, on the side the
++// axis homes toward ($23). Positive-homing axes trip it when position > 0 steps,
++// negative-homing axes when position < 0. This matches a machine whose switches
++// sit at the end of travel, so homing succeeds and machine zero stays put.
++// Probe: an axis-aligned block (touch plate or stock) in machine mm, from
++// XSENDER_SIM_PROBE="xmin,xmax,ymin,ymax,ztop" (default: whole XY plane, top at Z=-60).
++static bool xs_world_init = false;
++static float xs_box[5] = {-100000.0f, 100000.0f, -100000.0f, 100000.0f, -60.0f};
++
++static void xsender_virtual_world (void)
++{
++    if(!xs_world_init) {
++        const char *env = getenv("XSENDER_SIM_PROBE");
++        if(env)
++            sscanf(env, "%f,%f,%f,%f,%f", &xs_box[0], &xs_box[1], &xs_box[2], &xs_box[3], &xs_box[4]);
++        xs_world_init = true;
++    }
++
++    uint16_t lim = 0;
++    uint_fast8_t idx;
++    for(idx = 0; idx < 3 && idx < N_AXIS; idx++) {
++        bool neg = (settings.homing.dir_mask.mask >> idx) & 1;
++        if(neg ? sys.position[idx] < 0 : sys.position[idx] > 0)
++            lim |= (1 << idx);
++    }
++    lim ^= settings.limits.invert.mask & 0x07;
++    mcu_gpio_in(&gpio[LIMITS_PORT0], lim, 0x07);
++
++    float x = (float)sys.position[X_AXIS] / settings.axis[X_AXIS].steps_per_mm;
++    float y = (float)sys.position[Y_AXIS] / settings.axis[Y_AXIS].steps_per_mm;
++    float z = (float)sys.position[Z_AXIS] / settings.axis[Z_AXIS].steps_per_mm;
++    bool contact = x >= xs_box[0] && x <= xs_box[1] && y >= xs_box[2] && y <= xs_box[3] && z <= xs_box[4];
++    if(settings.probe.invert_probe_pin)
++        contact = !contact;
++    mcu_gpio_in(&gpio[PROBE_PORT], contact ? PROBE_BIT : 0, PROBE_BIT);
++}
++
+ void simulate_hardware (bool do_serial)
+ {
+     //do one tick
+@@ -74,10 +112,7 @@ void simulate_hardware (bool do_serial)
+ 
+     if (do_serial)
+         simulate_serial();
+-/*
+-    mcu_gpio_in(&gpio[LIMITS_PORT0], sys_position[X_AXIS] >= 250 ? 1 : 0, 1);
+-    mcu_gpio_in(&gpio[LIMITS_PORT1], sys_position[X_AXIS] >= 280 ? 1 : 0, 1);
+-*/
++    xsender_virtual_world();
+   //TODO:
+   //  check limit pins,  call pinchange interrupt if enabled
+   //  can ignore pinout int vect - hw start/hold not supported

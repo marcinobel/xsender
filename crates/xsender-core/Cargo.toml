@@ -1,0 +1,21 @@
+[package]
+name = "xsender-core"
+description = "xsender core: Grbl/grblHAL controller, job streaming, safety guards, operations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xsender-gcode.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tokio.workspace = true
+tokio-serial.workspace = true
+tracing.workspace = true
+dirs.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

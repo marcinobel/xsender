@@ -1,0 +1,158 @@
+//! Snapshot of everything xsender knows about the machine. Serialized as-is for
+//! the CLI (`xsender status`), the MCP `status` tool and the UI.
+
+use crate::protocol::{Firmware, V3};
+use crate::transport::Target;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnState {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Connection {
+    pub state: ConnState,
+    pub target: Option<Target>,
+    pub firmware: Option<Firmware>,
+    pub version: Option<String>,
+    /// Controller receive buffer size in bytes (from `[OPT:]`).
+    pub rx_buffer: Option<usize>,
+    pub planner_blocks: Option<u32>,
+    pub options: Option<String>,
+    /// Axis letters reported by grblHAL `[AXS:]`.
+    pub axes: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Overrides {
+    pub feed: u32,
+    pub rapid: u32,
+    pub spindle: u32,
+}
+
+impl Default for Overrides {
+    fn default() -> Self {
+        Overrides { feed: 100, rapid: 100, spindle: 100 }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Accessories {
+    pub spindle_cw: bool,
+    pub spindle_ccw: bool,
+    pub flood: bool,
+    pub mist: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Status {
+    /// Idle, Run, Hold, Jog, Alarm, Door, Check, Home, Sleep, Tool
+    pub state: String,
+    pub substate: Option<i32>,
+    pub mpos: V3,
+    pub wpos: V3,
+    pub wco: V3,
+    pub a: Option<f64>,
+    pub feed: f64,
+    pub spindle_rpm: f64,
+    pub overrides: Overrides,
+    /// (planner blocks free, rx bytes free)
+    pub buffer: Option<(u32, u32)>,
+    pub pins: String,
+    pub accessories: Accessories,
+    pub homed: bool,
+    pub tool: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AlarmInfo {
+    pub code: u32,
+    pub title: String,
+    pub help: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProbeResult {
+    /// Machine coordinates of the touch.
+    pub mpos: V3,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    #[default]
+    None,
+    Loaded,
+    Running,
+    Paused,
+    Stopping,
+    Completed,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PauseReason {
+    User,
+    ToolChange { tool: u32, line: usize },
+    Error { code: u32, line: usize, text: String },
+    ProgramPause { line: usize },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct JobStatus {
+    pub state: JobState,
+    pub name: Option<String>,
+    pub total_lines: usize,
+    /// Lines sent to the controller.
+    pub sent: usize,
+    /// Lines the controller has accepted (`ok`).
+    pub acked: usize,
+    /// 1-based file line of the last accepted command.
+    pub current_line: usize,
+    pub start_line: usize,
+    pub check_mode: bool,
+    pub elapsed_seconds: f64,
+    pub estimated_seconds: f64,
+    pub remaining_seconds: Option<f64>,
+    pub pause_reason: Option<PauseReason>,
+    pub errors: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct MachineState {
+    pub connection: Connection,
+    pub status: Status,
+    pub alarm: Option<AlarmInfo>,
+    /// Last `$G` parser state, e.g. `G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0`.
+    pub modal: Option<String>,
+    /// Coordinate system offsets from `$#`: G54..G59.3, G28, G30, G92, TLO.
+    pub offsets: BTreeMap<String, V3>,
+    pub probe: Option<ProbeResult>,
+    /// Firmware `$n=value` settings.
+    pub settings: BTreeMap<u32, String>,
+    pub job: JobStatus,
+}
+
+impl MachineState {
+    pub fn setting_f64(&self, n: u32) -> Option<f64> {
+        self.settings.get(&n).and_then(|v| v.trim().parse().ok())
+    }
+    pub fn is_idle(&self) -> bool {
+        self.status.state == "Idle"
+    }
+    pub fn job_active(&self) -> bool {
+        matches!(self.job.state, JobState::Running | JobState::Paused | JobState::Stopping)
+    }
+}
