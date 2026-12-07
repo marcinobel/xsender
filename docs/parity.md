@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 13 · open 285 · out of scope 0**
+**Total 298 · done 80 · open 169 · out of scope 49**
 
 ## 1. Connection
 
@@ -37,82 +37,82 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| status-state-badge | Show machine state (Idle, Running, Hold, Jogging, Check, Homing, Sleep, Alarm, Tool Change, Door) | open |  |
-| status-alarm-description | Show alarm code with plain-language description | open |  |
-| status-unlock | Unlock button for Alarm/Hold (`$X` or cycle start) | open |  |
-| status-home-on-homing-alarm | When alarm requires homing, button offers Home instead of Unlock | open |  |
-| status-machine-info-panel | Machine info panel: active modals (WCS, plane, units, distance, feed, spindle, coolant, probe) | open |  |
-| status-pin-states | Live input pin indicators (X/Y/Z/A limit, probe/TLS, door, cycle start, hold, reset) | open |  |
-| status-current-tool | Show current tool number | open |  |
-| status-pin-info-panel | Pin the machine-info panel open | open |  |
-| status-lock-steppers | Toggle "lock stepper motors" (keeps motors energised, `$1=255`) | open |  |
-| status-spindle-laser-indicator | Top-bar indicator showing spindle/laser on state and speed | open |  |
-| status-realtime-report | Request a full realtime report (shortcut `` ` ``) | open |  |
-| status-soft-reset | Soft reset the controller (Ctrl-X; shortcut `%`) | open |  |
-| status-sleep | Put controller to sleep (`$SLP`) | open |  |
-| status-reboot | Reboot controller (`$REBOOT`) | open |  |
-| dro-work-machine-pos | DRO shows work position and machine position for X/Y/Z(/A) | open |  |
-| dro-decimal-places | Configure DRO decimal places (1–4) | open |  |
-| dro-units-toggle | Switch display units mm/inch from the DRO unit badge | open |  |
-| dro-a-axis | Show A-axis row when a 4th axis/rotary is present | open |  |
+| status-state-badge | Show machine state (Idle, Running, Hold, Jogging, Check, Homing, Sleep, Alarm, Tool Change, Door) | done | apps/xsender-ui/tests/ui_info.rs::state_chip_names_every_controller_state;apps/xsender-ui/tests/ui_connection.rs::top_bar_shows_target_firmware_and_state |
+| status-alarm-description | Show alarm code with plain-language description | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
+| status-unlock | Unlock button for Alarm/Hold (`$X` or cycle start) | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home;apps/xsender-ui/tests/ui_info.rs::hold_offers_resume |
+| status-home-on-homing-alarm | When alarm requires homing, button offers Home instead of Unlock | done | crates/xsender-core/tests/parity_position.rs::homing_required_alarm_is_reported;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
+| status-machine-info-panel | Machine info panel: active modals (WCS, plane, units, distance, feed, spindle, coolant, probe) | done | apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions;apps/xsender-ui/src/app/info.rs::modal_line_reads_in_plain_words |
+| status-pin-states | Live input pin indicators (X/Y/Z/A limit, probe/TLS, door, cycle start, hold, reset) | done | apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| status-current-tool | Show current tool number | done | apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| status-pin-info-panel | Pin the machine-info panel open | done | apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| status-lock-steppers | Toggle "lock stepper motors" (keeps motors energised, `$1=255`) | done | crates/xsender-core/tests/parity_connection.rs::steppers_lock_sleep_full_report_and_reboot;apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| status-spindle-laser-indicator | Top-bar indicator showing spindle/laser on state and speed | done | apps/xsender-ui/tests/ui_info.rs::spindle_or_laser_chip_in_top_bar |
+| status-realtime-report | Request a full realtime report (shortcut `` ` ``) | done | crates/xsender-core/tests/parity_connection.rs::steppers_lock_sleep_full_report_and_reboot;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| status-soft-reset | Soft reset the controller (Ctrl-X; shortcut `%`) | done | crates/xsender-core/tests/sim_service.rs::hold_and_reset_work_with_a_full_queue;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| status-sleep | Put controller to sleep (`$SLP`) | done | crates/xsender-core/tests/parity_connection.rs::sleep_is_sent_to_a_grbl_board;apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| status-reboot | Reboot controller (`$REBOOT`) | done | crates/xsender-core/tests/parity_connection.rs::steppers_lock_sleep_full_report_and_reboot;apps/xsender-ui/tests/ui_info.rs::reboot_needs_grblhal |
+| dro-work-machine-pos | DRO shows work position and machine position for X/Y/Z(/A) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants |
+| dro-decimal-places | Configure DRO decimal places (1–4) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
+| dro-units-toggle | Switch display units mm/inch from the DRO unit badge | done | apps/xsender-ui/tests/ui_position.rs::units_badge_switches_and_converts_display |
+| dro-a-axis | Show A-axis row when a 4th axis/rotary is present | done | apps/xsender-ui/tests/ui_position.rs::a_axis_row_and_jog_buttons_appear_with_a_fourth_axis |
 
 ## 3. Jogging
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| jog-xy-buttons | On-screen jog pad: X±, Y± and four diagonal moves | open |  |
-| jog-z-buttons | Z+/Z- jog buttons | open |  |
-| jog-a-buttons | A+/A- jog buttons (rotary) | open |  |
-| jog-step-mode | Single click/tap = one step move of the set distance | open |  |
-| jog-continuous-hold | Press and hold = continuous jog after a configurable delay (default 250 ms) | open |  |
-| jog-distance-feed-inputs | Edit XY/Z/A step distance and jog feed rate with +/- inputs | open |  |
-| jog-presets | Rapid / Normal / Precise speed presets (distance + feed per preset) | open |  |
-| jog-presets-config | Configure per-preset XY/Z/A distances and feed rates | open |  |
-| jog-stop-button | Stop jog button (cancels continuous jog) | open |  |
-| jog-keyboard | Jog with keyboard (Shift+arrows, Shift+PgUp/PgDn; Ctrl+4/6 for A); hold for continuous | open |  |
-| jog-keyboard-diagonals | Bindable keyboard diagonal jogs and "stop continuous jog" | open |  |
-| jog-preset-shortcuts | Shortcuts to select Rapid/Normal/Precise and cycle presets (Shift+V/C/X/Z) | open |  |
-| jog-prevent-past-limits | "Stop jogging past limits": clamp jogs to machine travel | open |  |
-| jog-keepout-warning | Warn when jogging inside the ATC keep-out zone | open |  |
-| jog-imperial-conversion | Jog values follow chosen display units | open |  |
+| jog-xy-buttons | On-screen jog pad: X±, Y± and four diagonal moves | done | apps/xsender-ui/tests/ui_jog.rs::pad_buttons_step_in_every_direction |
+| jog-z-buttons | Z+/Z- jog buttons | done | apps/xsender-ui/tests/ui_jog.rs::pad_buttons_step_in_every_direction |
+| jog-a-buttons | A+/A- jog buttons (rotary) | done | apps/xsender-ui/tests/ui_position.rs::a_axis_row_and_jog_buttons_appear_with_a_fourth_axis;crates/xsender-core/tests/parity_jog.rs::a_axis_jog_is_sent_without_clamping |
+| jog-step-mode | Single click/tap = one step move of the set distance | done | apps/xsender-ui/tests/ui_jog.rs::pad_buttons_step_in_every_direction |
+| jog-continuous-hold | Press and hold = continuous jog after a configurable delay (default 250 ms) | done | apps/xsender-ui/tests/ui_jog.rs::holding_a_button_jogs_until_release;crates/xsender-core/tests/parity_jog.rs::diagonal_continuous_jog_moves_two_axes_and_stops;crates/xsender-core/tests/sim_service.rs::continuous_jog_stops_without_keepalive |
+| jog-distance-feed-inputs | Edit XY/Z/A step distance and jog feed rate with +/- inputs | done | apps/xsender-ui/tests/ui_jog.rs::presets_and_step_inputs_change_the_jog |
+| jog-presets | Rapid / Normal / Precise speed presets (distance + feed per preset) | done | apps/xsender-ui/tests/ui_jog.rs::presets_and_step_inputs_change_the_jog |
+| jog-presets-config | Configure per-preset XY/Z/A distances and feed rates | done | apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
+| jog-stop-button | Stop jog button (cancels continuous jog) | done | apps/xsender-ui/tests/ui_jog.rs::pad_buttons_step_in_every_direction |
+| jog-keyboard | Jog with keyboard (Shift+arrows, Shift+PgUp/PgDn; Ctrl+4/6 for A); hold for continuous | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_tap_steps_and_hold_jogs_continuously;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| jog-keyboard-diagonals | Bindable keyboard diagonal jogs and "stop continuous jog" | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_diagonals_and_presets_are_bindable |
+| jog-preset-shortcuts | Shortcuts to select Rapid/Normal/Precise and cycle presets (Shift+V/C/X/Z) | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_diagonals_and_presets_are_bindable |
+| jog-prevent-past-limits | "Stop jogging past limits": clamp jogs to machine travel | done | crates/xsender-core/tests/sim_service.rs::jog_is_clamped_to_travel;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| jog-keepout-warning | Warn when jogging inside the ATC keep-out zone | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| jog-imperial-conversion | Jog values follow chosen display units | done | apps/xsender-ui/tests/ui_jog.rs::inch_mode_converts_jog_steps |
 
 ## 4. Zeroing, homing and work coordinates
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| zero-axis | Zero a single axis (X/Y/Z/A) at current position (`G10 L20 P0`) | open |  |
-| zero-all | Zero all axes at once | open |  |
-| zero-set-typed-value | Type a value into the DRO to set the current work position to it | open |  |
-| zero-goto-axis-zero | Go to X, Y, Z, A or XY zero (with safe Z retract) | open |  |
-| zero-goto-location | "Go To" dialog: move to typed coordinates, absolute or relative | open |  |
-| zero-safe-height | Safe height Z retract before XY go-tos (offset from top when homing enabled) | open |  |
-| zero-warn-on-zero | Optional confirmation before setting zero | open |  |
-| zero-wcs-select | Select work coordinate system G54–G59 | open |  |
-| zero-revert-workspace | Let M2/M30 reset the workspace back to G54 at job end | open |  |
-| home-all | Home the machine (`$H`; shortcut Ctrl+Alt+Cmd+H) | open |  |
-| home-single-axis | Toggle DRO into "Home" mode to home individual axes (`$HX` etc.) | open |  |
-| home-corner-rapids | Rapid to machine corners (back-left, back-right, front-left, front-right) | open |  |
-| home-park | Go to a saved park location; set it in Config | open |  |
+| zero-axis | Zero a single axis (X/Y/Z/A) at current position (`G10 L20 P0`) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_control.rs::zero_axis_buttons_send_zero |
+| zero-all | Zero all axes at once | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_control.rs::zero_axis_buttons_send_zero |
+| zero-set-typed-value | Type a value into the DRO to set the current work position to it | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::typed_value_sets_the_current_position |
+| zero-goto-axis-zero | Go to X, Y, Z, A or XY zero (with safe Z retract) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| zero-goto-location | "Go To" dialog: move to typed coordinates, absolute or relative | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::goto_dialog_sends_absolute_and_relative_moves |
+| zero-safe-height | Safe height Z retract before XY go-tos (offset from top when homing enabled) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
+| zero-warn-on-zero | Optional confirmation before setting zero | done | apps/xsender-ui/tests/ui_position.rs::zero_asks_first_when_that_option_is_on;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| zero-wcs-select | Select work coordinate system G54–G59 | done | crates/xsender-core/tests/parity_position.rs::work_offsets_select_and_restore_after_m30;apps/xsender-ui/tests/ui_position.rs::work_offset_menu_selects_g55 |
+| zero-revert-workspace | Let M2/M30 reset the workspace back to G54 at job end | done | crates/xsender-core/tests/parity_position.rs::work_offsets_select_and_restore_after_m30;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| home-all | Home the machine (`$H`; shortcut Ctrl+Alt+Cmd+H) | done | crates/xsender-core/tests/parity_position.rs::homing_required_alarm_is_reported;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| home-single-axis | Toggle DRO into "Home" mode to home individual axes (`$HX` etc.) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
+| home-corner-rapids | Rapid to machine corners (back-left, back-right, front-left, front-right) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
+| home-park | Go to a saved park location; set it in Config | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
 
 ## 5. Probing
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| probe-routines | Probe routines: Z, XYZ, XY, X, Y | open |  |
-| probe-touchplate-standard | Standard touch block (configurable Z and XY thickness) | open |  |
-| probe-touchplate-autozero | AutoZero touch plate with Auto/Tip bit-diameter detection | open |  |
-| probe-touchplate-zprobe | Z-only probe puck | open |  |
-| probe-touchplate-3d | 3D touch probe with tip diameter, XY retract, Z offset | open |  |
-| probe-touchplate-bitzero | BitZero plate (XYZ and Z-only thickness) | open |  |
-| probe-corner-select | Choose probing corner (BL/TL/TR/BR) | open |  |
-| probe-bit-diameter | Select bit diameter (list, custom value, or Auto/Tip) | open |  |
-| probe-plate-switcher | Optional quick switcher between touch-plate types on the Probe tab | open |  |
-| probe-connection-test | Continuity check: confirm probe circuit before running | open |  |
-| probe-pin-status | Live probe pin indicator in Config | open |  |
-| probe-settings | Fast/slow find feed, retraction, probe distance, movement speed, final Z retract | open |  |
-| probe-preview-animation | Animated preview of the selected routine before running | open |  |
-| probe-run-confirm | Run/confirm probe dialog; probe-related keyboard shortcuts | open |  |
-| probe-invert-pin | Probe pin invert and related firmware settings in Config | open |  |
+| probe-routines | Probe routines: Z, XYZ, XY, X, Y | done | crates/xsender-core/tests/sim_service.rs::probe_xyz_sets_zero_on_the_plate;crates/xsender-core/tests/parity_probe.rs::single_axis_routines_touch_one_wall;crates/xsender-core/tests/parity_probe.rs::corner_choice_sets_zero_at_that_corner;apps/xsender-ui/tests/ui_probe.rs::routines_corners_and_bits_go_into_the_probe_call |
+| probe-touchplate-standard | Standard touch block (configurable Z and XY thickness) | done | crates/xsender-core/tests/sim_service.rs::probe_xyz_sets_zero_on_the_plate;apps/xsender-ui/tests/ui_probe.rs::plate_switcher_limits_routines_and_shows_plate_sizes |
+| probe-touchplate-autozero | AutoZero touch plate with Auto/Tip bit-diameter detection | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| probe-touchplate-zprobe | Z-only probe puck | done | crates/xsender-core/tests/parity_probe.rs::z_puck_and_3d_probe_plates;apps/xsender-ui/tests/ui_probe.rs::plate_switcher_limits_routines_and_shows_plate_sizes |
+| probe-touchplate-3d | 3D touch probe with tip diameter, XY retract, Z offset | done | crates/xsender-core/tests/parity_probe.rs::z_puck_and_3d_probe_plates;crates/xsender-core/src/generators.rs::plate_kinds_change_the_routine;apps/xsender-ui/tests/ui_probe.rs::plate_switcher_limits_routines_and_shows_plate_sizes |
+| probe-touchplate-bitzero | BitZero plate (XYZ and Z-only thickness) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| probe-corner-select | Choose probing corner (BL/TL/TR/BR) | done | crates/xsender-core/tests/parity_probe.rs::corner_choice_sets_zero_at_that_corner;apps/xsender-ui/tests/ui_probe.rs::routines_corners_and_bits_go_into_the_probe_call |
+| probe-bit-diameter | Select bit diameter (list, custom value, or Auto/Tip) | done | apps/xsender-ui/tests/ui_probe.rs::routines_corners_and_bits_go_into_the_probe_call;crates/xsender-core/tests/sim_service.rs::probe_xyz_sets_zero_on_the_plate |
+| probe-plate-switcher | Optional quick switcher between touch-plate types on the Probe tab | done | apps/xsender-ui/tests/ui_probe.rs::plate_switcher_limits_routines_and_shows_plate_sizes |
+| probe-connection-test | Continuity check: confirm probe circuit before running | done | crates/xsender-core/tests/parity_probe.rs::plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin;apps/xsender-ui/tests/ui_probe.rs::circuit_test_reports_and_pin_state_shows |
+| probe-pin-status | Live probe pin indicator in Config | done | apps/xsender-ui/tests/ui_probe.rs::circuit_test_reports_and_pin_state_shows;apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
+| probe-settings | Fast/slow find feed, retraction, probe distance, movement speed, final Z retract | done | crates/xsender-core/tests/parity_probe.rs::probe_settings_travel_feed_and_final_lift;apps/xsender-ui/tests/ui_probe.rs::probe_settings_are_saved |
+| probe-preview-animation | Animated preview of the selected routine before running | done | crates/xsender-core/tests/parity_probe.rs::plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin;apps/xsender-ui/tests/ui_probe.rs::preview_animates_through_the_moves |
+| probe-run-confirm | Run/confirm probe dialog; probe-related keyboard shortcuts | done | apps/xsender-ui/tests/ui_probe.rs::routines_corners_and_bits_go_into_the_probe_call;apps/xsender-ui/tests/ui_probe.rs::probe_shortcuts_open_and_start |
+| probe-invert-pin | Probe pin invert and related firmware settings in Config | done | apps/xsender-ui/tests/ui_probe.rs::probe_pin_invert_is_a_firmware_checkbox |
 
 ## 6. File loading and file info
 
@@ -240,19 +240,19 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| atc-enable | Enable ATC controls (or auto when firmware reports ATC) | open |  |
-| atc-tool-table | Tool table: tools in rack vs manually loaded, probed status, offsets | open |  |
-| atc-load-unload | Load, unload, load-and-save-to-rack, release tool (`M6 T`, `G65 P900/P901`) | open |  |
-| atc-tool-names | Name tools (nicknames) | open |  |
-| atc-tool-timeline | Timeline of tool changes in the loaded file | open |  |
-| atc-start-validation | Validate tools before job start (missing/unprobed tools) | open |  |
-| atc-keepout | Keep-out zone toggle and settings (`$683-$689`), warn on home | open |  |
-| atc-config | ATC config: TLS position, manual load position, rack, templates | open |  |
-| atc-status | ATC/tool-change status indicator | open |  |
-| acc-install-hub | Accessory installation hub with guided wizards | open |  |
-| acc-install-atc | Sienci ATC setup wizard (macros to SD, controller setup, rehome, rack and TLS positions, spindle setup, templates) | open |  |
-| acc-install-tls | Sienci TLS (tool length sensor) setup wizard | open |  |
-| acc-install-spindle | Sienci spindle (Modbus) setup wizard | open |  |
+| atc-enable | Enable ATC controls (or auto when firmware reports ATC) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-tool-table | Tool table: tools in rack vs manually loaded, probed status, offsets | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-load-unload | Load, unload, load-and-save-to-rack, release tool (`M6 T`, `G65 P900/P901`) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-tool-names | Name tools (nicknames) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-tool-timeline | Timeline of tool changes in the loaded file | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-start-validation | Validate tools before job start (missing/unprobed tools) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-keepout | Keep-out zone toggle and settings (`$683-$689`), warn on home | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-config | ATC config: TLS position, manual load position, rack, templates | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| atc-status | ATC/tool-change status indicator | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| acc-install-hub | Accessory installation hub with guided wizards | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| acc-install-atc | Sienci ATC setup wizard (macros to SD, controller setup, rehome, rack and TLS positions, spindle setup, templates) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| acc-install-tls | Sienci TLS (tool length sensor) setup wizard | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| acc-install-spindle | Sienci spindle (Modbus) setup wizard | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 
 ## 14. Macros
 
@@ -286,8 +286,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | set-apply-pending | Edit many settings, then apply all at once; unsaved-changes prompt on navigation | open |  |
 | set-eeprom-editing | View/edit firmware `$` settings with typed inputs (bitfield, axis mask, decimal, IP, password, etc.) | open |  |
 | set-eeprom-reset-one | Reset one firmware setting to default | open |  |
-| set-machine-profile | Choose machine profile (Sienci LongMill/AltMill/Mill One variants, Generic, Shapeoko, X-Carve, Onefinity, etc.) | open |  |
-| set-restore-defaults | Restore firmware defaults from selected machine profile | open |  |
+| set-machine-profile | Choose machine profile (Sienci LongMill/AltMill/Mill One variants, Generic, Shapeoko, X-Carve, Onefinity, etc.) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| set-restore-defaults | Restore firmware defaults from selected machine profile | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | set-eeprom-import-export | Import/export firmware settings to a file | open |  |
 | set-app-import-export-reset | Import/export/reset gSender app preferences | open |  |
 | set-backup-schedule | Automatic settings backup (on update/daily/weekly/monthly) | open |  |
@@ -296,9 +296,9 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | set-advanced-motors | Advanced motor settings (`$0-$4`, `$29`, `$140+`, Trinamic/driver settings) | open |  |
 | set-more-settings | Misc firmware settings (`$10-$19`, `$28`, `$39-$65`, `$341-$398`, ...) | open |  |
 | set-ethernet | Ethernet/network firmware settings (`$70`, `$300-$308`, `$535`) | open |  |
-| set-status-lights | Status light settings (`$664/$665`) | open |  |
-| set-action-buttons | Physical action-button mapping (`$450-$455` remapped) | open |  |
-| set-grblcore-remap | Map renumbered settings on newer grblHAL core (e.g. `$450`→`$590`), board-aware | open |  |
+| set-status-lights | Status light settings (`$664/$665`) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| set-action-buttons | Physical action-button mapping (`$450-$455` remapped) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| set-grblcore-remap | Map renumbered settings on newer grblHAL core (e.g. `$450`→`$590`), board-aware | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | set-firmware-reset | Reset firmware settings to firmware defaults (`$FM`/`$RST`) | open |  |
 | set-not-connected-warning | Firmware settings disabled with warning when disconnected | open |  |
 
@@ -306,12 +306,12 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| flash-dialog | Flash firmware dialog: pick port and firmware type | open |  |
-| flash-grbl-avr | Flash grbl to Arduino Uno with bundled LongMill MK1/MK2 image | open |  |
-| flash-grblhal-dfu | Flash grblHAL via STM32 DFU (sends `$DFU` first) | open |  |
-| flash-grblhal-uf2 | Flash RP2350 boards via UF2 (sends `$UF2` first) | open |  |
-| flash-custom-file | Flash a user-supplied `.hex` or `.uf2` file | open |  |
-| flash-progress | Flashing progress and error display | open |  |
+| flash-dialog | Flash firmware dialog: pick port and firmware type | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
+| flash-grbl-avr | Flash grbl to Arduino Uno with bundled LongMill MK1/MK2 image | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
+| flash-grblhal-dfu | Flash grblHAL via STM32 DFU (sends `$DFU` first) | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
+| flash-grblhal-uf2 | Flash RP2350 boards via UF2 (sends `$UF2` first) | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
+| flash-custom-file | Flash a user-supplied `.hex` or `.uf2` file | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
+| flash-progress | Flashing progress and error display | out of scope | Owner decision 2026-12-07: flashing can brick a board and cannot be tested here; use the board maker's tool |
 
 ## 18. Calibration tools
 
@@ -343,9 +343,9 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | rot-settings | Rotary resolution (steps/deg) and max speed; firmware swap on mode change | open |  |
 | rot-force-limits | Force soft/hard limits when entering rotary mode | open |  |
 | rot-probe-z | Rotary Z-axis probing routine | open |  |
-| rot-y-alignment | Rotary Y-axis alignment routine | open |  |
-| rot-mounting-setup | Mounting setup: generate drilling job for rotary track mounting holes | open |  |
-| rot-surfacing | Rotary surfacing: turn square stock round (length, start/final diameter, stepdown, rehoming) | open |  |
+| rot-y-alignment | Rotary Y-axis alignment routine | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| rot-mounting-setup | Mounting setup: generate drilling job for rotary track mounting holes | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| rot-surfacing | Rotary surfacing: turn square stock round (length, start/final diameter, stepdown, rehoming) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | rot-a-jog-config | A-axis jog test in Config | open |  |
 
 ## 21. SD card (grblHAL)
@@ -362,32 +362,32 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| kb-shortcut-table | Shortcut table with category filter for ~90 actions | open |  |
-| kb-edit-shortcut | Assign, edit, delete a shortcut per action | open |  |
-| kb-enable-disable | Enable/disable individual shortcuts; enable all / disable all | open |  |
-| kb-import-export | Import/export shortcut sets | open |  |
-| kb-print | Print shortcut list | open |  |
-| kb-toggle-all | Toggle all shortcuts on/off (`^`) | open |  |
-| kb-map-overlay | Keyboard map overlay showing bound keys | open |  |
-| kb-default-bindings | Default bindings: zero (Shift+Q/W/E/R/Y), go-to-zero (Shift+A/S/D/F/T), views and zoom (Shift+B/N/P/O/I), lightweight (Shift+M), load/unload (Shift+L/K) | open |  |
-| kb-ui-shortcuts | Bindable UI actions: open notifications, machine info, helper, probe popup, rotary dialogs | open |  |
-| gp-profiles | Gamepad profiles: add, delete, import, export; pre-made profiles | open |  |
-| gp-button-mapping | Map gamepad buttons and combos to actions, with second action and lockout button | open |  |
-| gp-analog-jog | Analog stick jogging with per-axis assignment, invert, dead zone, distance override | open |  |
-| gp-mpg-mode | Stick rotation as MPG-style handwheel jogging | open |  |
-| gp-availability | Detect connected gamepad; button press indicator; help | open |  |
+| kb-shortcut-table | Shortcut table with category filter for ~90 actions | done | apps/xsender-ui/tests/ui_keys.rs::shortcut_table_filters_records_clears_and_toggles;apps/xsender-ui/src/keymap.rs::every_default_binding_parses_and_has_an_action |
+| kb-edit-shortcut | Assign, edit, delete a shortcut per action | done | apps/xsender-ui/tests/ui_keys.rs::shortcut_table_filters_records_clears_and_toggles |
+| kb-enable-disable | Enable/disable individual shortcuts; enable all / disable all | done | apps/xsender-ui/tests/ui_keys.rs::shortcuts_can_be_switched_off_one_by_one_or_all;apps/xsender-ui/tests/ui_keys.rs::shortcut_table_filters_records_clears_and_toggles |
+| kb-import-export | Import/export shortcut sets | done | crates/xsender-core/tests/parity_jog.rs::shortcuts_export_import_and_printable_list |
+| kb-print | Print shortcut list | done | crates/xsender-core/tests/parity_jog.rs::shortcuts_export_import_and_printable_list |
+| kb-toggle-all | Toggle all shortcuts on/off (`^`) | done | apps/xsender-ui/tests/ui_keys.rs::shortcuts_can_be_switched_off_one_by_one_or_all |
+| kb-map-overlay | Keyboard map overlay showing bound keys | done | apps/xsender-ui/tests/ui_keys.rs::shortcut_table_filters_records_clears_and_toggles |
+| kb-default-bindings | Default bindings: zero (Shift+Q/W/E/R/Y), go-to-zero (Shift+A/S/D/F/T), views and zoom (Shift+B/N/P/O/I), lightweight (Shift+M), load/unload (Shift+L/K) | done | apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender;apps/xsender-ui/src/keymap.rs::chords_round_trip |
+| kb-ui-shortcuts | Bindable UI actions: open notifications, machine info, helper, probe popup, rotary dialogs | done | apps/xsender-ui/tests/ui_keys.rs::window_actions_are_bindable |
+| gp-profiles | Gamepad profiles: add, delete, import, export; pre-made profiles | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| gp-button-mapping | Map gamepad buttons and combos to actions, with second action and lockout button | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| gp-analog-jog | Analog stick jogging with per-axis assignment, invert, dead zone, distance override | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| gp-mpg-mode | Stick rotation as MPG-style handwheel jogging | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| gp-availability | Detect connected gamepad; button press indicator; help | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 
 ## 23. Remote, headless and server
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| remote-enable | Enable wireless/remote control on a chosen IP and port (app restarts) | open |  |
-| remote-qr | QR code to open remote UI on a phone | open |  |
-| remote-mobile-ui | Mobile UI with Control (DRO, jog, WCS), Workflow (file/job), Tools (probe, macros, spindle, coolant, rotary), Info, Config | open |  |
-| remote-indicator | Remote-active indicator in top bar | open |  |
+| remote-enable | Enable wireless/remote control on a chosen IP and port (app restarts) | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| remote-qr | QR code to open remote UI on a phone | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| remote-mobile-ui | Mobile UI with Control (DRO, jog, WCS), Workflow (file/job), Tools (probe, macros, spindle, coolant, rotary), Info, Config | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| remote-indicator | Remote-active indicator in top bar | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 | headless-cli | Run headless server with `--host`, `--port`, `--remote`, `--allow-remote-access`, `--controller`, `--kiosk`, `--mount` | open |  |
-| headless-docker-pi | Docker images incl. Raspberry Pi | open |  |
-| remote-auth | Optional user accounts and JWT sign-in for remote access | open |  |
+| headless-docker-pi | Docker images incl. Raspberry Pi | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
+| remote-auth | Optional user accounts and JWT sign-in for remote access | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 | remote-multi-client | Multiple clients see shared state over Socket.IO | open |  |
 
 ## 24. Job history, stats and maintenance
@@ -444,16 +444,16 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| upd-auto-update | Check for updates, download with progress, install | open |  |
-| upd-badge | Update-available badge linking to About | open |  |
-| upd-version-check | Latest-version check API | open |  |
-| tel-usage-consent | Usage data opt-in dialog and setting | open |  |
-| tel-posthog | Product analytics events (PostHog) | open |  |
-| tel-sentry | Crash/error reporting (Sentry) in production builds | open |  |
-| tel-usage-metrics | Send machine/usage metrics when opted in | open |  |
+| upd-auto-update | Check for updates, download with progress, install | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| upd-badge | Update-available badge linking to About | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| upd-version-check | Latest-version check API | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| tel-usage-consent | Usage data opt-in dialog and setting | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| tel-posthog | Product analytics events (PostHog) | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| tel-sentry | Crash/error reporting (Sentry) in production builds | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
+| tel-usage-metrics | Send machine/usage metrics when opted in | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |
 
 ## 29. Plugins
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| plugin-sdk | Plugin SDK package placeholder (no source, only lockfile) | open |  |
+| plugin-sdk | Plugin SDK package placeholder (no source, only lockfile) | out of scope | Owner decision 2026-12-07: no release server or analytics; plugin SDK is an empty placeholder in gSender |

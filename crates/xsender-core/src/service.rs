@@ -87,6 +87,8 @@ pub struct JogArgs {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub z: Option<f64>,
+    /// Rotary A axis, in degrees (not clamped: rotary axes have no travel limit).
+    pub a: Option<f64>,
     /// Feed in mm/min (default: active jog preset).
     pub feed: Option<f64>,
     /// Wait until the move finishes (default true).
@@ -95,10 +97,15 @@ pub struct JogArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JogContinuousArgs {
-    /// "x", "y" or "z"
-    pub axis: String,
-    /// +1 or -1
-    pub direction: f64,
+    /// One axis: "x", "y", "z" or "a" (with `direction`). Or give x/y/z/a signs instead.
+    pub axis: Option<String>,
+    /// +1 or -1 for `axis`.
+    pub direction: Option<f64>,
+    /// Direction signs per axis (+1, -1 or 0) for diagonal jogs.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+    pub a: Option<f64>,
     pub feed: Option<f64>,
 }
 
@@ -115,6 +122,13 @@ pub struct GotoArgs {
     /// Coordinates are distances from the current work position.
     #[serde(default)]
     pub relative: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportArgs {
+    pub path: String,
+    /// "json" (default, can be imported) or "html" (a printable table).
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -236,6 +250,8 @@ pub struct ProbeArgs {
     pub xy_thickness: Option<f64>,
     /// Override bit diameter (mm).
     pub bit_diameter: Option<f64>,
+    /// Override the probe type: standard, z_only or probe3d.
+    pub plate: Option<config::PlateKind>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -394,6 +410,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("job_status", NoArgs, Safe, true, "Job progress: state, lines, time, pause reason, errors."),
         op!("job_outline", OutlineArgs, Motion, true, "Trace the job outline at safe height."),
         op!("probe", ProbeArgs, Motion, true, "Probe with a touch plate: z, xyz, xy, x or y. Sets work zero."),
+        op!("probe_plan", ProbeArgs, Safe, true, "The probing routine as G-code lines and a preview path, without moving."),
         op!("probe_test", NoArgs, Safe, true, "Report whether the probe input is triggered now (continuity check)."),
         op!("macro_list", NoArgs, Safe, true, "List macros."),
         op!("macro_save", MacroSaveArgs, Safe, true, "Create or replace a macro."),
@@ -407,6 +424,8 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("settings_import", PathArgs, Settings, true, "Apply firmware settings from a file."),
         op!("settings_restore_defaults", NoArgs, Settings, true, "Restore firmware settings to firmware defaults ($RST=$)."),
         op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, units, shortcuts...)."),
+        op!("shortcuts_export", ExportArgs, Safe, true, "Save keyboard shortcuts to a file (json to re-import, html to print)."),
+        op!("shortcuts_import", PathArgs, Safe, false, "Load keyboard shortcuts from a json file."),
         op!("config_set", PatchArgs, Safe, false, "Change xsender settings (JSON merge)."),
         op!("policy_get", NoArgs, Safe, true, "Safety rules for the connected machine."),
         op!("policy_set", PolicySetArgs, Safe, false, "Change safety rules for a machine (e.g. turn agent motion approval off)."),
@@ -492,7 +511,24 @@ pub struct Service {
 
 /// Active work offset (G54..G59.3) from the last `$G`.
 pub fn active_wcs(st: &MachineState) -> Option<String> {
-    st.modal.as_deref()?.split_whitespace().find(|w| w.starts_with("G5") && w.len() >= 3 && w != &"G53").map(String::from)
+    st.modal.as_deref()?.split_whitespace().find(|w| is_wcs(w)).map(String::from)
+}
+
+/// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
+pub fn is_wcs(w: &str) -> bool {
+    matches!(w, "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3")
+}
+
+/// Probe settings for one run: saved settings plus per-run overrides.
+fn probe_config(mut pc: config::ProbeConfig, x: &ProbeArgs) -> Result<config::ProbeConfig> {
+    if let Some(v) = x.z_thickness { pc.z_thickness = v; }
+    if let Some(v) = x.xy_thickness { pc.xy_thickness = v; }
+    if let Some(v) = x.bit_diameter { pc.bit_diameter = v; }
+    if let Some(v) = x.plate { pc.plate = v; }
+    if pc.plate == config::PlateKind::ZOnly && x.kind != generators::ProbeKind::Z {
+        bail!("a Z-only puck can only probe Z");
+    }
+    Ok(pc)
 }
 
 fn now_ms() -> u64 {
@@ -972,13 +1008,16 @@ impl Service {
                     self.config().last_target.ok_or_else(|| anyhow!("give `port` or `tcp` (no previous connection saved)"))?
                 };
                 *self.inner.fw.lock().unwrap() = Default::default();
-                ctl.connect(target.clone()).await?;
                 let cfg = self.config();
-                ctl.set_firmware_if_unknown(cfg.fallback_firmware).await?;
+                // Start the trace first so the greeting and first replies are in it.
                 if cfg.trace_log {
                     let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                     ctl.trace(Some(config::home_dir().join("logs").join(format!("trace-{secs}.log")))).await?;
+                } else {
+                    ctl.trace(None).await?;
                 }
+                ctl.connect(target.clone()).await?;
+                ctl.set_firmware_if_unknown(cfg.fallback_firmware).await?;
                 {
                     let mut c = self.inner.cfg.lock().unwrap();
                     c.last_target = Some(target);
@@ -1100,8 +1139,9 @@ impl Service {
                 let x: JogArgs = args(a)?;
                 let st = self.require_connected()?;
                 let delta = [x.x.unwrap_or(0.0), x.y.unwrap_or(0.0), x.z.unwrap_or(0.0)];
-                if delta.iter().all(|d| *d == 0.0) {
-                    bail!("give at least one of x, y, z");
+                let da = x.a.unwrap_or(0.0);
+                if delta.iter().all(|d| *d == 0.0) && da == 0.0 {
+                    bail!("give at least one of x, y, z, a");
                 }
                 let policy = self.policy();
                 if origin == Origin::Agent {
@@ -1122,7 +1162,10 @@ impl Service {
                         cmd.push_str(&format!(" {l}{}", fmt_num(d[i])));
                     }
                 }
-                if d.iter().all(|v| v.abs() < 1e-9) {
+                if da != 0.0 {
+                    cmd.push_str(&format!(" A{}", fmt_num(da)));
+                }
+                if d.iter().all(|v| v.abs() < 1e-9) && da == 0.0 {
                     return Ok(json!({ "moved": false, "reason": "already at the travel limit" }));
                 }
                 cmd.push_str(&format!(" F{}", fmt_num(feed)));
@@ -1137,20 +1180,40 @@ impl Service {
             "jog_continuous" => {
                 let x: JogContinuousArgs = args(a)?;
                 let st = self.require_connected()?;
-                let axis = match x.axis.to_lowercase().as_str() { "x" => 0, "y" => 1, "z" => 2, _ => bail!("axis must be x, y or z") };
-                let mut delta = [0.0; 3];
-                delta[axis] = x.direction.signum() * 10000.0;
+                let mut dir = [x.x.unwrap_or(0.0), x.y.unwrap_or(0.0), x.z.unwrap_or(0.0), x.a.unwrap_or(0.0)].map(f64::signum).map(|v| if v.is_nan() { 0.0 } else { v });
+                for (i, v) in [x.x, x.y, x.z, x.a].iter().enumerate() {
+                    if v.unwrap_or(0.0) == 0.0 {
+                        dir[i] = 0.0;
+                    }
+                }
+                if let Some(ax) = &x.axis {
+                    let i = match ax.to_lowercase().as_str() { "x" => 0, "y" => 1, "z" => 2, "a" => 3, _ => bail!("axis must be x, y, z or a") };
+                    dir[i] = x.direction.unwrap_or(1.0).signum();
+                }
+                if dir.iter().all(|d| *d == 0.0) {
+                    bail!("give an axis and direction, or x/y/z/a signs");
+                }
+                let delta = [dir[0] * 10000.0, dir[1] * 10000.0, dir[2] * 10000.0];
                 let limits = self.limits(&st);
-                let d = if limits.is_some() { safety::clamp_jog(st.status.mpos, delta, limits) } else { let mut d = [0.0; 3]; d[axis] = x.direction.signum() * 1000.0; d };
-                if d[axis].abs() < 1e-6 {
+                let d = if limits.is_some() { safety::clamp_jog(st.status.mpos, delta, limits) } else { [dir[0] * 1000.0, dir[1] * 1000.0, dir[2] * 1000.0] };
+                if d.iter().all(|v| v.abs() < 1e-6) && dir[3] == 0.0 {
                     return Ok(json!({ "moved": false, "reason": "at travel limit" }));
                 }
                 let cfg = self.config();
                 let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed));
                 *self.inner.jog_deadline.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
-                let l = ['X', 'Y', 'Z'][axis];
-                self.send(&format!("$J=G21 G91 {l}{} F{}", fmt_num(d[axis]), fmt_num(feed))).await?;
-                Ok(json!({ "jogging": true, "axis": l.to_string(), "watchdog_ms": 500 }))
+                let mut cmd = String::from("$J=G21 G91");
+                for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
+                    if d[i].abs() > 1e-6 {
+                        cmd.push_str(&format!(" {l}{}", fmt_num(d[i])));
+                    }
+                }
+                if dir[3] != 0.0 {
+                    cmd.push_str(&format!(" A{}", fmt_num(dir[3] * 100000.0)));
+                }
+                cmd.push_str(&format!(" F{}", fmt_num(feed)));
+                self.send(&cmd).await?;
+                Ok(json!({ "jogging": true, "command": cmd, "watchdog_ms": 500 }))
             }
             "jog_keepalive" => {
                 let mut dl = self.inner.jog_deadline.lock().unwrap();
@@ -1540,11 +1603,18 @@ impl Service {
                 if st.status.state != "Idle" {
                     bail!("machine must be Idle to probe (now {})", st.status.state);
                 }
-                let mut pc = self.config().probe;
-                if let Some(v) = x.z_thickness { pc.z_thickness = v; }
-                if let Some(v) = x.xy_thickness { pc.xy_thickness = v; }
-                if let Some(v) = x.bit_diameter { pc.bit_diameter = v; }
+                let pc = probe_config(self.config().probe, &x)?;
                 self.run_probe(x.kind, x.corner.unwrap_or_default(), &pc).await
+            }
+            "probe_plan" => {
+                let x: ProbeArgs = args(a)?;
+                let pc = probe_config(self.config().probe, &x)?;
+                let steps = generators::probe_steps(x.kind, x.corner.unwrap_or_default(), &pc);
+                Ok(json!({
+                    "plate": pc.plate,
+                    "lines": generators::probe_plan_lines(&steps),
+                    "path": generators::probe_plan_path(&steps),
+                }))
             }
             "probe_test" => {
                 let st = self.require_connected()?;
@@ -1688,6 +1758,39 @@ impl Service {
                 Ok(json!({ "restored": true }))
             }
             "config_get" => Ok(json!(self.config())),
+            "shortcuts_export" => {
+                let x: ExportArgs = args(a)?;
+                let c = self.config();
+                let body = match x.format.as_deref().unwrap_or("json") {
+                    "json" => serde_json::to_string_pretty(&json!({ "shortcuts": c.shortcuts, "disabled": c.shortcuts_disabled }))?,
+                    "html" => {
+                        let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                        let mut h = String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>xsender shortcuts</title><style>body{font:13px sans-serif}td,th{padding:3px 10px;border-bottom:1px solid #ccc;text-align:left}</style></head><body><h1>xsender keyboard shortcuts</h1><table><tr><th>Action</th><th>Keys</th></tr>");
+                        for (k, v) in &c.shortcuts {
+                            if !v.is_empty() && !c.shortcuts_disabled.contains(k) {
+                                h.push_str(&format!("<tr><td>{}</td><td>{}</td></tr>", esc(&k.replace('_', " ")), esc(v)));
+                            }
+                        }
+                        h.push_str("</table></body></html>");
+                        h
+                    }
+                    f => bail!("unknown format `{f}`: json or html"),
+                };
+                std::fs::write(&x.path, body).with_context(|| format!("write {}", x.path))?;
+                Ok(json!({ "path": x.path, "count": c.shortcuts.len() }))
+            }
+            "shortcuts_import" => {
+                let x: PathArgs = args(a)?;
+                let v: Value = serde_json::from_str(&std::fs::read_to_string(&x.path).with_context(|| format!("read {}", x.path))?)?;
+                let map: std::collections::BTreeMap<String, String> = serde_json::from_value(v["shortcuts"].clone()).map_err(|e| anyhow!("no shortcuts in file: {e}"))?;
+                let disabled: Vec<String> = serde_json::from_value(v["disabled"].clone()).unwrap_or_default();
+                let mut c = self.inner.cfg.lock().unwrap();
+                let n = map.len();
+                c.shortcuts.extend(map);
+                c.shortcuts_disabled = disabled;
+                c.save()?;
+                Ok(json!({ "imported": n }))
+            }
             "config_set" => {
                 let x: PatchArgs = args(a)?;
                 let mut c = self.inner.cfg.lock().unwrap();
@@ -1947,7 +2050,7 @@ impl Service {
             .ctl
             .state()
             .modal
-            .and_then(|m| m.split_whitespace().find(|w| w.starts_with("G5") && w.len() == 3).map(|w| w[1..].parse::<u32>().unwrap_or(54)))
+            .and_then(|m| m.split_whitespace().find(|w| is_wcs(w) && w.len() == 3).map(|w| w[1..].parse::<u32>().unwrap_or(54)))
             .unwrap_or(54)
             - 53;
         let mut last = [0.0f64; 3];

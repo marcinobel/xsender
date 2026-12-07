@@ -77,9 +77,31 @@ impl Default for JogConfig {
     }
 }
 
+/// Kind of touch probe.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlateKind {
+    /// Corner block: Z top plus two side walls (Z, XYZ, XY, X, Y).
+    #[default]
+    Standard,
+    /// Z-only puck.
+    ZOnly,
+    /// 3D touch probe: the tip touches the stock directly.
+    Probe3d,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct ProbeConfig {
+    pub plate: PlateKind,
+    /// 3D probe ball tip diameter (mm).
+    pub tip_diameter: f64,
+    /// 3D probe: Z offset added to the touch (mm), e.g. tip length difference.
+    pub z_offset: f64,
+    /// Feed for moves between touches (mm/min); 0 = rapid.
+    pub travel_feed: f64,
+    /// Lift above the touch point when done (mm).
+    pub final_retract: f64,
     /// Touch plate thickness under the bit (mm).
     pub z_thickness: f64,
     /// Plate wall thickness beside the stock edge (mm).
@@ -101,6 +123,11 @@ pub struct ProbeConfig {
 impl Default for ProbeConfig {
     fn default() -> Self {
         ProbeConfig {
+            plate: PlateKind::Standard,
+            tip_diameter: 2.0,
+            z_offset: 0.0,
+            travel_feed: 0.0,
+            final_retract: 5.0,
             z_thickness: 15.0,
             xy_thickness: 10.0,
             bit_diameter: 6.35,
@@ -162,6 +189,13 @@ pub struct Config {
     pub revert_wcs_at_end: bool,
     /// Ask before setting work zero from the window.
     pub confirm_zero: bool,
+    /// All keyboard shortcuts on or off.
+    pub shortcuts_enabled: bool,
+    /// Actions whose shortcut is switched off (the binding is kept).
+    pub shortcuts_disabled: Vec<String>,
+    /// Hold a jog key or button this long (ms) to jog continuously.
+    pub jog_hold_ms: u64,
+    pub jog_a_step: f64,
 }
 
 impl Default for Config {
@@ -189,37 +223,84 @@ impl Default for Config {
             trace_log: false,
             revert_wcs_at_end: false,
             confirm_zero: false,
+            shortcuts_enabled: true,
+            shortcuts_disabled: vec![],
+            jog_hold_ms: 250,
+            jog_a_step: 5.0,
         }
     }
 }
 
+/// Default key bindings. Keys follow gSender's defaults where it has one.
 pub fn default_shortcuts() -> BTreeMap<String, String> {
     [
-        ("job_run", "Shift+Enter"),
-        ("job_pause", "Space"),
-        ("job_stop", "Escape"),
-        ("jog_x_plus", "Right"),
-        ("jog_x_minus", "Left"),
-        ("jog_y_plus", "Up"),
-        ("jog_y_minus", "Down"),
-        ("jog_z_plus", "PageUp"),
-        ("jog_z_minus", "PageDown"),
-        ("jog_preset_next", "Shift+J"),
+        // Jogging: Shift+arrows, Shift+PageUp/PageDown, Ctrl+4/6 for A.
+        ("jog_x_plus", "Shift+Right"),
+        ("jog_x_minus", "Shift+Left"),
+        ("jog_y_plus", "Shift+Up"),
+        ("jog_y_minus", "Shift+Down"),
+        ("jog_z_plus", "Shift+PageUp"),
+        ("jog_z_minus", "Shift+PageDown"),
+        ("jog_a_plus", "Ctrl+6"),
+        ("jog_a_minus", "Ctrl+4"),
+        ("jog_xp_yp", ""),
+        ("jog_xp_ym", ""),
+        ("jog_xm_yp", ""),
+        ("jog_xm_ym", ""),
+        ("jog_stop", ""),
+        ("jog_preset_rapid", "Shift+V"),
+        ("jog_preset_normal", "Shift+C"),
+        ("jog_preset_precise", "Shift+X"),
+        ("jog_preset_next", "Shift+Z"),
+        // Zeroing and go-to.
         ("zero_x", "Shift+Q"),
         ("zero_y", "Shift+W"),
         ("zero_z", "Shift+E"),
         ("zero_all", "Shift+R"),
-        ("goto_zero_xy", "Shift+A"),
-        ("home", "Shift+H"),
+        ("zero_a", "Shift+Y"),
+        ("goto_zero_x", "Shift+A"),
+        ("goto_zero_y", "Shift+S"),
+        ("goto_zero_z", "Shift+D"),
+        ("goto_zero_xy", "Shift+F"),
+        ("goto_zero_a", "Shift+T"),
+        // Machine.
+        ("home", "Ctrl+Alt+H"),
         ("unlock", "Shift+U"),
+        ("soft_reset", "Ctrl+X"),
+        ("status_report", "Backtick"),
+        ("feed_hold", ""),
+        ("cycle_start", ""),
+        ("probe_start", ""),
+        ("probe_confirm", ""),
+        // Job and file.
+        ("job_run", "Shift+Enter"),
+        ("job_pause", "Space"),
+        ("job_stop", "Escape"),
         ("file_open", "Shift+L"),
-        ("view_3d", "Shift+1"),
-        ("view_top", "Shift+2"),
-        ("view_front", "Shift+3"),
-        ("view_fit", "Shift+F"),
+        ("file_unload", "Shift+K"),
+        // Overrides.
         ("feed_plus_10", "Shift+Plus"),
         ("feed_minus_10", "Shift+Minus"),
-        ("command_palette", "Ctrl+K"),
+        ("feed_reset", ""),
+        ("spindle_plus_10", ""),
+        ("spindle_minus_10", ""),
+        ("spindle_reset", ""),
+        // View.
+        ("view_3d", "Shift+B"),
+        ("view_top", "Shift+N"),
+        ("view_front", "Shift+P"),
+        ("view_right", "Shift+O"),
+        ("view_fit", "Shift+I"),
+        ("view_lightweight", "Shift+M"),
+        // Window.
+        ("tab_control", ""),
+        ("tab_probe", ""),
+        ("tab_macros", ""),
+        ("tab_tools", ""),
+        ("tab_settings", ""),
+        ("tab_info", ""),
+        ("toggle_console", ""),
+        ("shortcuts_toggle", "Shift+6"),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))

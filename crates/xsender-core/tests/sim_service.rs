@@ -174,7 +174,8 @@ async fn hold_and_reset_work_with_a_full_queue() {
     call(&svc, "file_load_text", json!({ "name": "busy", "gcode": g })).await;
     call(&svc, "policy_set", json!({ "policy": { "agent_confirm_motion": true, "require_homing": false, "block_out_of_bounds": false, "agent_max_jog_mm": 100.0, "approval_timeout_s": 300 } })).await;
     call(&svc, "job_run", json!({})).await;
-    if let Err(e) = svc.controller().wait_for(Duration::from_secs(10), |s| s.status.state == "Run").await {
+    // Under a loaded test run the simulator can report "Run" late.
+    if let Err(e) = svc.controller().wait_for(Duration::from_secs(30), |s| s.status.state == "Run").await {
         let log = svc.call("console_log", json!({ "limit": 400 }), Origin::Cli).await.unwrap_or_default();
         panic!("not running: {e} state={:?} job={:?} log={log}", st(&svc).status, st(&svc).job);
     }

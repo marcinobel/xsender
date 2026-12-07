@@ -1,0 +1,171 @@
+//! Info tab: what the controller reports about itself, its active modes and
+//! input pins, plus controller actions (full report, sleep, reboot, motor lock).
+
+use super::{btn, chip, App};
+use crate::theme::{section, T};
+use egui::{vec2, RichText};
+use serde_json::{json, Value};
+use xsender_core::state::{ConnState, MachineState};
+
+/// Plain names for the active G-code modes in a `$G` line.
+pub fn modal_groups(modal: &str) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut put = |k: &'static str, v: String| {
+        if let Some(e) = out.iter_mut().find(|e| e.0 == k) {
+            e.1 = format!("{}, {v}", e.1);
+        } else {
+            out.push((k, v));
+        }
+    };
+    for w in modal.split_whitespace() {
+        let v = match w {
+            "G0" => ("Motion", "G0 rapid".to_string()),
+            "G1" => ("Motion", "G1 linear".into()),
+            "G2" => ("Motion", "G2 arc CW".into()),
+            "G3" => ("Motion", "G3 arc CCW".into()),
+            "G38.2" | "G38.3" | "G38.4" | "G38.5" => ("Motion", format!("{w} probe")),
+            "G80" => ("Motion", "G80 none".into()),
+            "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" => ("Work offset", w.to_string()),
+            "G17" => ("Plane", "G17 XY".into()),
+            "G18" => ("Plane", "G18 XZ".into()),
+            "G19" => ("Plane", "G19 YZ".into()),
+            "G20" => ("Units", "G20 inch".into()),
+            "G21" => ("Units", "G21 mm".into()),
+            "G90" => ("Distance", "G90 absolute".into()),
+            "G91" => ("Distance", "G91 relative".into()),
+            "G93" => ("Feed mode", "G93 inverse time".into()),
+            "G94" => ("Feed mode", "G94 per minute".into()),
+            "M3" => ("Spindle", "M3 on CW".into()),
+            "M4" => ("Spindle", "M4 on CCW".into()),
+            "M5" => ("Spindle", "M5 off".into()),
+            "M7" => ("Coolant", "M7 mist".into()),
+            "M8" => ("Coolant", "M8 flood".into()),
+            "M9" => ("Coolant", "M9 off".into()),
+            w if w.starts_with('T') => ("Tool", w.to_string()),
+            w if w.starts_with('F') => ("Feed", w[1..].to_string()),
+            w if w.starts_with('S') => ("Speed", w[1..].trim_end_matches('.').to_string()),
+            _ => continue,
+        };
+        put(v.0, v.1);
+    }
+    out
+}
+
+/// Input pins shown as lights, with their status-report letters.
+pub const PINS: &[(&str, char)] = &[
+    ("X limit", 'X'),
+    ("Y limit", 'Y'),
+    ("Z limit", 'Z'),
+    ("A limit", 'A'),
+    ("Probe", 'P'),
+    ("Tool setter", 'T'),
+    ("Door", 'D'),
+    ("Hold", 'H'),
+    ("Reset", 'R'),
+    ("Start", 'S'),
+];
+
+impl App {
+    pub(super) fn tab_info(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let connected = m.connection.state == ConnState::Connected;
+        section(ui, "Active modes");
+        let modal = m.modal.clone().unwrap_or_default();
+        egui::Grid::new("modal_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+            for (k, v) in modal_groups(&modal).into_iter().filter(|g| g.0 != "Tool") {
+                ui.label(RichText::new(k).small().color(T.dim));
+                ui.label(RichText::new(v).small().monospace());
+                ui.end_row();
+            }
+            let tool = m.status.tool.map(|t| format!("T{t}")).or_else(|| modal.split_whitespace().find(|w| w.starts_with('T')).map(String::from));
+            ui.label(RichText::new("Current tool").small().color(T.dim));
+            ui.label(RichText::new(tool.unwrap_or_else(|| "–".into())).small().monospace().strong());
+            ui.end_row();
+        });
+
+        section(ui, "Input pins");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (name, letter) in PINS {
+                let on = m.status.pins.contains(*letter);
+                let c = if on { T.warn } else { T.dim.gamma_multiply(0.6) };
+                chip(ui, name, c);
+                if on {
+                    ui.label(RichText::new("on").small().color(T.warn));
+                }
+            }
+        });
+
+        section(ui, "Controller");
+        let c = &m.connection;
+        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+            let kv = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(RichText::new(k).small().color(T.dim));
+                ui.label(RichText::new(v).small().monospace());
+                ui.end_row();
+            };
+            let fw = c.firmware.map(|f| format!("{f:?}")).unwrap_or_else(|| "unknown".into());
+            kv(ui, "Firmware", format!("{fw} {}{}", c.version.clone().unwrap_or_default(), if c.firmware_assumed { " (assumed)" } else { "" }));
+            kv(ui, "Options", c.options.clone().unwrap_or_default());
+            kv(ui, "RX buffer", c.rx_buffer.map(|b| b.to_string()).unwrap_or_default());
+            kv(ui, "Homed", if m.status.homed { "yes".into() } else { "no".into() });
+            for (k, v) in &m.offsets {
+                kv(ui, k, format!("{:.3} {:.3} {:.3}", v[0], v[1], v[2]));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if btn(ui, "Full report", connected) {
+                self.be.fetch("status_full", "status_full", json!({}));
+            }
+            if btn(ui, "Sleep", connected) {
+                self.be.call_toast("sleep", json!({}), "Sleep sent");
+            }
+            let hal = c.firmware == Some(xsender_core::protocol::Firmware::GrblHal);
+            if ui.add_enabled(connected && hal, egui::Button::new("Reboot").min_size(vec2(0.0, 26.0))).on_hover_text("Restart the controller ($REBOOT, grblHAL)").clicked() {
+                self.be.call_toast("reboot", json!({}), "Reboot sent");
+            }
+        });
+        let locked = m.settings.get(&1).map(|v| v == "255").unwrap_or(false);
+        let mut lock = locked;
+        if ui.add_enabled(connected, egui::Checkbox::new(&mut lock, "Keep motors powered when idle")).on_hover_text("Sets $1=255 so the motors hold position; untick to restore the idle delay").changed() {
+            self.be.call("steppers_lock", json!({ "enabled": lock }));
+        }
+        if let Some(full) = self.be.shared.lock().unwrap().slots.get("status_full").cloned().filter(|v: &Value| v.is_object()) {
+            ui.label(RichText::new(format!("Last full report: {} · buffer {:?}", full["state"].as_str().unwrap_or(""), full["buffer"])).small().color(T.dim));
+        }
+
+        if let Some(a) = &m.alarm {
+            section(ui, "Alarm");
+            ui.label(RichText::new(format!("{} – {}", a.code, a.title)).color(T.err));
+            ui.label(RichText::new(&a.help).small());
+        }
+        let file = self.be.shared.lock().unwrap().status.as_ref().map(|s| s["file"]["info"].clone()).unwrap_or(Value::Null);
+        for (k, title) in [("invalid_lines", "Lines the controller may reject"), ("unsupported", "Unsupported commands"), ("machine_moves", "Moves in machine coordinates")] {
+            if let Some(a) = file[k].as_array().filter(|a| !a.is_empty()) {
+                section(ui, title);
+                for n in a.iter().take(30) {
+                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).small().monospace());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_line_reads_in_plain_words() {
+        let g = modal_groups("G0 G55 G17 G21 G90 G94 G40 G49 G98 G50 M3 M8 T2 F500 S12000.");
+        let get = |k: &str| g.iter().find(|e| e.0 == k).map(|e| e.1.clone()).unwrap_or_default();
+        assert_eq!(get("Work offset"), "G55");
+        assert_eq!(get("Plane"), "G17 XY");
+        assert_eq!(get("Units"), "G21 mm");
+        assert_eq!(get("Distance"), "G90 absolute");
+        assert_eq!(get("Feed mode"), "G94 per minute");
+        assert_eq!(get("Spindle"), "M3 on CW");
+        assert_eq!(get("Coolant"), "M8 flood");
+        assert_eq!(get("Tool"), "T2");
+        assert_eq!(get("Speed"), "12000");
+    }
+}

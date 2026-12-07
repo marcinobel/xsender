@@ -231,9 +231,16 @@ pub enum ProbeStep {
 /// Builds a probing routine. The bit must start above the plate (Z) or above
 /// the plate near the chosen corner (XYZ/XY/X/Y).
 pub fn probe_steps(kind: ProbeKind, corner: Corner, c: &ProbeConfig) -> Vec<ProbeStep> {
+    use crate::config::PlateKind;
     use ProbeStep::*;
     let mut s = vec![Send("G91 G21".into())];
-    let r = c.bit_diameter / 2.0;
+    // A 3D probe touches the stock itself: its tip is the "bit" and there is
+    // no plate to subtract.
+    let (r, z_top, wall) = match c.plate {
+        PlateKind::Probe3d => (c.tip_diameter / 2.0, -c.z_offset, 0.0),
+        _ => (c.bit_diameter / 2.0, c.z_thickness, c.xy_thickness),
+    };
+    let travel = |axes: &str| if c.travel_feed > 0.0 { format!("G1 {axes} F{}", n(c.travel_feed)) } else { format!("G0 {axes}") };
     let (dx, dy) = corner.dirs();
     let touch2 = |axis: usize, dir: f64, s: &mut Vec<ProbeStep>| {
         let l = ['X', 'Y', 'Z'][axis];
@@ -242,44 +249,93 @@ pub fn probe_steps(kind: ProbeKind, corner: Corner, c: &ProbeConfig) -> Vec<Prob
         s.push(Touch { line: format!("G38.2 {l}{} F{}", n(dir * (c.retract + 1.0)), n(c.slow_feed)), axis, slow: true });
     };
     let do_z = matches!(kind, ProbeKind::Z | ProbeKind::Xyz);
+    // Height above the touch point the bit sits at, to compute the final lift.
+    let mut above = 0.0;
     if do_z {
         touch2(2, -1.0, &mut s);
-        s.push(SetFromTouch { axis: 2, value: c.z_thickness });
+        s.push(SetFromTouch { axis: 2, value: z_top });
         s.push(Send(format!("G0 Z{}", n(c.retract))));
+        above = c.retract;
     }
-    if kind == ProbeKind::Z {
-        s.push(Send("G90".into()));
-        return s;
-    }
-    // For XY probing the bit drops beside the plate. When Z was just probed it
-    // is `retract` above the plate top; drop below the top by `xy_depth`.
-    let drop = if do_z { c.retract + c.xy_depth } else { c.xy_depth };
-    let edge = |axis: usize, dir: f64, s: &mut Vec<ProbeStep>| {
-        let l = ['X', 'Y', 'Z'][axis];
-        let other = if axis == 0 { 'Y' } else { 'X' };
-        let _ = other;
-        // Move away from the plate (opposite to probe dir), drop, probe toward it.
-        s.push(Send(format!("G0 {l}{}", n(-dir * c.xy_clearance))));
-        s.push(Send(format!("G0 Z{}", n(-drop))));
-        touch2(axis, dir, s);
-        // Contact: bit edge touches the plate wall, which is xy_thickness
-        // outside the stock edge. Bit centre at the stock edge reads -dir*(r + t).
-        s.push(SetFromTouch { axis, value: -dir * (r + c.xy_thickness) });
-        s.push(Send(format!("G0 {l}{}", n(-dir * c.retract))));
-        s.push(Send(format!("G0 Z{}", n(drop))));
-    };
-    if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy | ProbeKind::X) {
-        edge(0, dx, &mut s);
-        if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy) {
-            // Return over the plate before probing Y.
-            s.push(Send(format!("G0 X{}", n(dx * (c.xy_clearance + c.retract)))));
+    if kind != ProbeKind::Z {
+        // For XY probing the bit drops beside the plate. When Z was just probed it
+        // is `retract` above the plate top; drop below the top by `xy_depth`.
+        let drop = if do_z { c.retract + c.xy_depth } else { c.xy_depth };
+        let edge = |axis: usize, dir: f64, s: &mut Vec<ProbeStep>| {
+            let l = ['X', 'Y', 'Z'][axis];
+            // Move away from the plate (opposite to probe dir), drop, probe toward it.
+            s.push(Send(travel(&format!("{l}{}", n(-dir * c.xy_clearance)))));
+            s.push(Send(travel(&format!("Z{}", n(-drop)))));
+            touch2(axis, dir, s);
+            // Contact: bit edge touches the plate wall, which is `wall` outside
+            // the stock edge. Bit centre at the stock edge reads -dir*(r + wall).
+            s.push(SetFromTouch { axis, value: -dir * (r + wall) });
+            s.push(Send(format!("G0 {l}{}", n(-dir * c.retract))));
+            s.push(Send(travel(&format!("Z{}", n(drop)))));
+        };
+        if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy | ProbeKind::X) {
+            edge(0, dx, &mut s);
+            if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy) {
+                // Return over the plate before probing Y.
+                s.push(Send(travel(&format!("X{}", n(dx * (c.xy_clearance + c.retract))))));
+            }
+        }
+        if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy | ProbeKind::Y) {
+            edge(1, dy, &mut s);
         }
     }
-    if matches!(kind, ProbeKind::Xyz | ProbeKind::Xy | ProbeKind::Y) {
-        edge(1, dy, &mut s);
+    if c.final_retract > above {
+        s.push(Send(format!("G0 Z{}", n(c.final_retract - above))));
     }
     s.push(Send("G90".into()));
     s
+}
+
+/// Plain text of a routine, one line per step, for previews and dry runs.
+pub fn probe_plan_lines(steps: &[ProbeStep]) -> Vec<String> {
+    steps
+        .iter()
+        .map(|st| match st {
+            ProbeStep::Send(l) => l.clone(),
+            ProbeStep::Sync => "(wait for idle)".into(),
+            ProbeStep::Touch { line, .. } => line.clone(),
+            ProbeStep::SetFromTouch { axis, value } => format!("(set {} zero so the touch reads {})", ['X', 'Y', 'Z'][*axis], n(*value)),
+        })
+        .collect()
+}
+
+/// Tool path of a routine relative to its start point, assuming each touch
+/// happens at the end of its search move (for preview drawing).
+pub fn probe_plan_path(steps: &[ProbeStep]) -> Vec<[f64; 3]> {
+    let mut p = [0.0f64; 3];
+    let mut out = vec![p];
+    for st in steps {
+        let line = match st {
+            ProbeStep::Send(l) => l,
+            ProbeStep::Touch { line, .. } => line,
+            _ => continue,
+        };
+        let mut moved = false;
+        for w in line.split_whitespace() {
+            let (c, v) = w.split_at(1);
+            let i = match c {
+                "X" => 0,
+                "Y" => 1,
+                "Z" => 2,
+                _ => continue,
+            };
+            if let Ok(v) = v.parse::<f64>() {
+                // Touches stop early; the preview shortens search moves.
+                let v = if matches!(st, ProbeStep::Touch { slow: false, .. }) { v * 0.5 } else { v };
+                p[i] += v;
+                moved = true;
+            }
+        }
+        if moved {
+            out.push(p);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -311,6 +367,23 @@ mod tests {
         assert!(sq.contains(&"G0 X10 Y8".to_string()), "{sq:?}");
         let hull = outline(&a.segments, OutlineStyle::Detailed, 5.0, 500.0);
         assert!(hull.iter().any(|l| l == "G1 F500 X5 Y8"), "{hull:?}");
+    }
+
+    #[test]
+    fn plate_kinds_change_the_routine() {
+        use crate::config::PlateKind;
+        let base = ProbeConfig { travel_feed: 800.0, ..ProbeConfig::default() };
+        // 3D probe: tip radius, no wall, Z offset.
+        let p3 = ProbeConfig { plate: PlateKind::Probe3d, tip_diameter: 2.0, z_offset: 0.5, ..base.clone() };
+        let s = probe_steps(ProbeKind::Xyz, Corner::FrontLeft, &p3);
+        assert!(s.iter().any(|x| matches!(x, ProbeStep::SetFromTouch { axis: 2, value } if *value == -0.5)));
+        assert!(s.iter().any(|x| matches!(x, ProbeStep::SetFromTouch { axis: 0, value } if *value == -1.0)));
+        // Travel moves use the travel feed; final lift reaches final_retract.
+        let lines = probe_plan_lines(&probe_steps(ProbeKind::Xyz, Corner::BackRight, &base));
+        assert!(lines.iter().any(|l| l == "G1 X15 F800"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "G0 Z3"), "final lift 5 - retract 2: {lines:?}");
+        let path = probe_plan_path(&probe_steps(ProbeKind::Xyz, Corner::FrontLeft, &base));
+        assert!(path.len() > 10);
     }
 
     #[test]

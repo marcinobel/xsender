@@ -10,7 +10,14 @@ use std::time::Instant;
 use xsender_core::state::{ConnState, JobState, MachineState};
 use xsender_gcode::{analyze, AnalyzeOptions, Segment};
 
-#[derive(Clone, Copy, PartialEq)]
+mod control;
+mod info;
+mod keys;
+mod prefs;
+mod probe;
+pub use info::modal_groups;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
     Control,
     Probe,
@@ -74,6 +81,26 @@ pub struct App {
     step: f64,
     jog_feed: f64,
     z_step: f64,
+    step_a: f64,
+    preset: String,
+    jog_hold: Option<control::JogHold>,
+    // Position.
+    dro_edit: Option<(usize, String)>,
+    home_mode: bool,
+    goto_open: bool,
+    goto_vals: [String; 3],
+    goto_relative: bool,
+    confirm_zero: Option<String>,
+    // Settings pages and shortcuts.
+    settings_page: &'static str,
+    key_capture: Option<String>,
+    key_map_open: bool,
+    shortcut_cat: String,
+    shortcut_filter: String,
+    cfg_asked: bool,
+    probe_plan_key: String,
+    probe_confirm: bool,
+    probe_preview_step: usize,
     // Job.
     start_line: usize,
     follow_line: bool,
@@ -119,6 +146,24 @@ impl App {
             step: 1.0,
             jog_feed: 1000.0,
             z_step: 1.0,
+            step_a: 5.0,
+            preset: String::new(),
+            jog_hold: None,
+            dro_edit: None,
+            home_mode: false,
+            goto_open: false,
+            goto_vals: Default::default(),
+            goto_relative: false,
+            confirm_zero: None,
+            settings_page: "Safety",
+            key_capture: None,
+            key_map_open: false,
+            shortcut_cat: "All".into(),
+            shortcut_filter: String::new(),
+            cfg_asked: false,
+            probe_plan_key: String::new(),
+            probe_confirm: false,
+            probe_preview_step: 0,
             start_line: 1,
             follow_line: true,
             rpm: 12000.0,
@@ -133,6 +178,49 @@ impl App {
             settings_filter: String::new(),
             settings_edit: Default::default(),
             screenshot,
+        }
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+    pub fn viewport(&self) -> &Viewport {
+        &self.view
+    }
+    pub fn probe_preview_step(&self) -> usize {
+        self.probe_preview_step
+    }
+    pub fn console_open(&self) -> bool {
+        self.console_open
+    }
+    pub fn jog_steps(&self) -> (f64, f64, f64) {
+        (self.step, self.z_step, self.jog_feed)
+    }
+
+    pub(crate) fn open_file_dialog(&self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "ngc", "tap", "txt", "cnc", "gc"]).pick_file() {
+            self.be.call("file_load", json!({ "path": p.to_string_lossy() }));
+        }
+    }
+
+    /// Loads xsender settings once, and picks up the saved jog preset.
+    fn sync_config(&mut self) {
+        let have = self.cfg();
+        if !have.is_object() {
+            if !self.cfg_asked && self.be.connected() {
+                self.cfg_asked = true;
+                self.be.fetch("config", "config_get", json!({}));
+            }
+            return;
+        }
+        if self.preset.is_empty() {
+            let p = have["jog"]["active"].as_str().unwrap_or("normal").to_string();
+            let c = &have["jog"][&p];
+            self.step = c["xy"].as_f64().unwrap_or(self.step);
+            self.z_step = c["z"].as_f64().unwrap_or(self.z_step);
+            self.step_a = c["a"].as_f64().unwrap_or(self.step_a);
+            self.jog_feed = c["feed"].as_f64().unwrap_or(self.jog_feed);
+            self.preset = p;
         }
     }
 
@@ -190,6 +278,11 @@ fn big_btn(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) -> bool 
     ui.add_enabled(enabled, b).clicked()
 }
 
+/// Classic grbl on/off settings (when the firmware does not report types).
+fn codes_is_bool(key: u64) -> bool {
+    matches!(key, 4 | 5 | 6 | 13 | 20 | 21 | 22 | 32)
+}
+
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
@@ -211,6 +304,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let (status, machine) = self.snapshot();
         self.sync_program(&status);
+        self.sync_config();
+        self.handle_keys(&ctx, &machine);
+        self.jog_tick(&ctx);
         let full = ui.max_rect();
 
         // ---- Viewport (background) ----
@@ -331,13 +427,21 @@ impl App {
                         } else if big_btn(ui, "Hold", T.warn, running) {
                             self.be.call("feed_hold", json!({}));
                         }
-                        if st == "Alarm" && big_btn(ui, "Unlock", T.warn, true) {
+                        // Alarm 11 means "home first": offer Home, not Unlock.
+                        let needs_home = st == "Alarm" && m.alarm.as_ref().is_some_and(|a| a.code == 11);
+                        if st == "Alarm" && !needs_home && big_btn(ui, "Unlock", T.warn, true) {
                             self.be.call("unlock", json!({}));
                         }
-                        if big_btn(ui, "Home", T.header, st == "Idle" || st == "Alarm") {
+                        if big_btn(ui, "Home", if needs_home { T.accent } else { T.header }, st == "Idle" || st == "Alarm") {
                             self.be.call("home", json!({}));
                         }
                         ui.add_space(8.0);
+                        let a = &m.status.accessories;
+                        if a.spindle_cw || a.spindle_ccw {
+                            let laser = m.settings.get(&32).is_some_and(|v| v == "1");
+                            let what = if laser { "Laser" } else { "Spindle" };
+                            chip(ui, &format!("{what} {:.0}", m.status.spindle_rpm), T.warn);
+                        }
                         let label = match &m.alarm {
                             Some(a) if st == "Alarm" => format!("Alarm {} · {}", a.code, a.title),
                             _ => st.to_string(),
@@ -397,9 +501,7 @@ impl App {
                     ui.heading("Program");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if btn(ui, "Open…", true) {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "ngc", "tap", "txt", "cnc", "gc"]).pick_file() {
-                                self.be.call("file_load", json!({ "path": p.to_string_lossy() }));
-                            }
+                            self.open_file_dialog();
                         }
                         let has = status.as_ref().is_some_and(|s| !s["file"].is_null());
                         if has && ui.small_button("Close").on_hover_text("Close the program").clicked() {
@@ -575,206 +677,6 @@ impl App {
         });
     }
 
-    fn tab_control(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let connected = m.connection.state == ConnState::Connected;
-        let idle = connected && m.status.state == "Idle";
-        // DRO.
-        let wcs = m.modal.as_deref().and_then(|s| s.split_whitespace().find(|w| w.starts_with("G5") && w.len() >= 3)).unwrap_or("G54").to_string();
-        ui.horizontal(|ui| {
-            section(ui, "Position");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(70.0).show_ui(ui, |ui| {
-                    for (i, n) in ["G54", "G55", "G56", "G57", "G58", "G59"].iter().enumerate() {
-                        if ui.selectable_label(wcs == *n, *n).clicked() {
-                            self.be.call("wcs_select", json!({ "wcs": 54 + i }));
-                        }
-                    }
-                });
-            });
-        });
-        egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-            for (i, ax) in ["X", "Y", "Z"].iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(*ax).size(16.0).strong().color(T.axis[i]));
-                    ui.add_sized(vec2(118.0, 26.0), egui::Label::new(RichText::new(format!("{:>9.3}", m.status.wpos[i])).monospace().size(21.0)));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("{:.3}", m.status.mpos[i])).monospace().size(10.5).color(T.dim));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(idle, egui::Button::new("→0").small()).on_hover_text(format!("Go to work {ax}0")).clicked() {
-                            self.be.call("goto_zero", json!({ "axes": ax }));
-                        }
-                        if ui.add_enabled(connected, egui::Button::new(format!("Zero {ax}")).small()).clicked() {
-                            self.be.call("zero", json!({ "axes": ax }));
-                        }
-                    });
-                });
-            }
-        });
-        ui.horizontal(|ui| {
-            if btn(ui, "Zero all", connected) {
-                self.be.call("zero", json!({}));
-            }
-            if btn(ui, "Go to XY zero", idle) {
-                self.be.call("goto_zero", json!({ "axes": "XY" }));
-            }
-            if btn(ui, "Park", idle) {
-                self.be.call("park", json!({}));
-            }
-        });
-
-        // Jog.
-        section(ui, "Jog");
-        ui.horizontal(|ui| {
-            for s in [0.1, 1.0, 10.0, 100.0] {
-                if ui.selectable_label(self.step == s, format!("{s}")).clicked() {
-                    self.step = s;
-                    self.z_step = s.min(10.0);
-                }
-            }
-            ui.label(RichText::new("mm").small().color(T.dim));
-            ui.add(egui::DragValue::new(&mut self.jog_feed).range(10.0..=10000.0).speed(10).suffix(" mm/min"));
-        });
-        let can_jog = connected && matches!(m.status.state.as_str(), "Idle" | "Jog");
-        let jog = |be: &Backend, x: f64, y: f64, z: f64, feed: f64| {
-            let mut a = json!({ "feed": feed });
-            if x != 0.0 {
-                a["x"] = json!(x);
-            }
-            if y != 0.0 {
-                a["y"] = json!(y);
-            }
-            if z != 0.0 {
-                a["z"] = json!(z);
-            }
-            be.call("jog", a);
-        };
-        ui.horizontal(|ui| {
-            let sz = vec2(44.0, 36.0);
-            egui::Grid::new("jogpad").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
-                let s = self.step;
-                let cells: [[(&str, f64, f64); 3]; 3] = [
-                    [("↖", -s, s), ("Y+", 0.0, s), ("↗", s, s)],
-                    [("X−", -s, 0.0), ("·", 0.0, 0.0), ("X+", s, 0.0)],
-                    [("↙", -s, -s), ("Y−", 0.0, -s), ("↘", s, -s)],
-                ];
-                for row in cells {
-                    for (label, x, y) in row {
-                        if label == "·" {
-                            if ui.add_enabled(can_jog, egui::Button::new(RichText::new("Stop").size(11.0)).min_size(sz)).on_hover_text("Stop jogging").clicked() {
-                                self.be.call("jog_stop", json!({}));
-                            }
-                        } else if ui.add_enabled(can_jog, egui::Button::new(RichText::new(label).strong()).min_size(sz)).clicked() {
-                            jog(&self.be, x, y, 0.0, self.jog_feed);
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-            ui.add_space(10.0);
-            ui.vertical(|ui| {
-                let zs = self.z_step;
-                if ui.add_enabled(can_jog, egui::Button::new(RichText::new("Z+").strong().color(T.axis[2])).min_size(vec2(52.0, 56.0))).clicked() {
-                    jog(&self.be, 0.0, 0.0, zs, self.jog_feed);
-                }
-                if ui.add_enabled(can_jog, egui::Button::new(RichText::new("Z−").strong().color(T.axis[2])).min_size(vec2(52.0, 56.0))).clicked() {
-                    jog(&self.be, 0.0, 0.0, -zs, self.jog_feed);
-                }
-            });
-        });
-
-        // Overrides.
-        section(ui, "Overrides");
-        for (label, target, value) in [("Feed", "feed", m.status.overrides.feed), ("Spindle", "spindle", m.status.overrides.spindle)] {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(52.0, 20.0), egui::Label::new(RichText::new(label).small().color(T.dim)));
-                ui.add_sized(vec2(44.0, 20.0), egui::Label::new(RichText::new(format!("{value}%")).monospace()));
-                for (t, a) in [("-10", "minus10"), ("-1", "minus1"), ("100", "reset"), ("+1", "plus1"), ("+10", "plus10")] {
-                    if ui.add_enabled(connected, egui::Button::new(RichText::new(t).size(11.0)).min_size(vec2(32.0, 20.0))).clicked() {
-                        self.be.call("override", json!({ "target": target, "action": a }));
-                    }
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(52.0, 20.0), egui::Label::new(RichText::new("Rapid").small().color(T.dim)));
-            ui.add_sized(vec2(44.0, 20.0), egui::Label::new(RichText::new(format!("{}%", m.status.overrides.rapid)).monospace()));
-            for v in ["25", "50", "100"] {
-                if ui.add_enabled(connected, egui::Button::new(RichText::new(v).size(11.0)).min_size(vec2(40.0, 20.0))).clicked() {
-                    self.be.call("override", json!({ "target": "rapid", "action": v }));
-                }
-            }
-        });
-
-        // Spindle and coolant.
-        section(ui, "Spindle and coolant");
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.rpm).range(0.0..=60000.0).speed(100).suffix(" rpm"));
-            let a = &m.status.accessories;
-            if ui.add_enabled(idle || connected, egui::Button::new("CW").selected(a.spindle_cw)).clicked() {
-                self.be.call("spindle", json!({ "state": "cw", "rpm": self.rpm }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("CCW").selected(a.spindle_ccw)).clicked() {
-                self.be.call("spindle", json!({ "state": "ccw", "rpm": self.rpm }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("Off")).clicked() {
-                self.be.call("spindle", json!({ "state": "off" }));
-            }
-        });
-        ui.horizontal(|ui| {
-            let a = &m.status.accessories;
-            if ui.add_enabled(connected, egui::Button::new("Flood").selected(a.flood)).clicked() {
-                self.be.call("coolant", json!({ "flood": !a.flood }));
-            }
-            if ui.add_enabled(connected, egui::Button::new("Mist").selected(a.mist)).clicked() {
-                self.be.call("coolant", json!({ "mist": !a.mist }));
-            }
-        });
-    }
-
-    fn tab_probe(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
-        section(ui, "Touch plate probing");
-        ui.label(RichText::new("Place the plate, attach the clip, then test the circuit before you probe.").small().color(T.dim));
-        ui.horizontal(|ui| {
-            for k in ["z", "xyz", "xy", "x", "y"] {
-                ui.selectable_value(&mut self.probe_kind, k.to_string(), k.to_uppercase());
-            }
-        });
-        if self.probe_kind != "z" {
-            egui::ComboBox::from_label("Plate corner").selected_text(self.probe_corner.replace('_', " ")).show_ui(ui, |ui| {
-                for c in ["front_left", "front_right", "back_left", "back_right"] {
-                    ui.selectable_value(&mut self.probe_corner, c.to_string(), c.replace('_', " "));
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Bit diameter");
-                ui.add(egui::DragValue::new(&mut self.probe_bit).range(0.1..=50.0).speed(0.05).suffix(" mm"));
-            });
-        }
-        ui.horizontal(|ui| {
-            if btn(ui, "Test circuit", idle) {
-                self.be.fetch("probe_test", "probe_test", json!({}));
-            }
-            if big_btn(ui, "Probe", T.accent, idle) {
-                let mut a = json!({ "kind": self.probe_kind });
-                if self.probe_kind != "z" {
-                    a["corner"] = json!(self.probe_corner);
-                    a["bit_diameter"] = json!(self.probe_bit);
-                }
-                self.be.call_toast("probe", a, "Probing done; work zero set");
-            }
-        });
-        if let Some(t) = self.be.shared.lock().unwrap().slots.get("probe_test") {
-            ui.label(RichText::new(t.to_string()).small().monospace().color(T.dim));
-        }
-        if let Some(p) = &m.probe {
-            ui.label(RichText::new(format!("Last touch: {:.3} {:.3} {:.3} ({})", p.mpos[0], p.mpos[1], p.mpos[2], if p.ok { "contact" } else { "no contact" })).small());
-        }
-        let pins = &m.status.pins;
-        ui.label(RichText::new(format!("Input pins: {}", if pins.is_empty() { "none active" } else { pins })).small().color(T.dim));
-    }
-
     fn tab_macros(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
         if !self.be.shared.lock().unwrap().slots.contains_key("macros") && !self.be.busy("macro_list") && self.be.connected() {
@@ -870,6 +772,20 @@ impl App {
 
     fn tab_settings(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let connected = m.connection.state == ConnState::Connected;
+        ui.horizontal(|ui| {
+            for p in ["Safety", "xsender", "Keyboard", "Firmware"] {
+                if ui.selectable_label(self.settings_page == p, p).clicked() {
+                    self.settings_page = p;
+                }
+            }
+        });
+        ui.separator();
+        match self.settings_page {
+            "xsender" => return self.settings_app(ui),
+            "Keyboard" => return self.settings_keys(ui),
+            "Firmware" => return self.settings_firmware(ui, connected),
+            _ => {}
+        }
         section(ui, "Agents on this machine");
         let pol = self.be.shared.lock().unwrap().status.as_ref().map(|s| (s["policy"].clone(), s["machine"]["connection"]["target"].clone()));
         if let Some((pol, _)) = pol.filter(|_| connected) {
@@ -889,7 +805,9 @@ impl App {
         } else {
             ui.label(RichText::new("Connect to set rules for this machine.").small().color(T.dim));
         }
-        ui.separator();
+    }
+
+    fn settings_firmware(&mut self, ui: &mut egui::Ui, connected: bool) {
         ui.horizontal(|ui| {
             section(ui, "Firmware settings");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -921,6 +839,19 @@ impl App {
                     ui.set_width(150.0);
                     ui.add(egui::Label::new(RichText::new(name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(""));
                 });
+                // On/off settings (grblHAL reports their type) get a checkbox.
+                if row["kind"] == json!("bool") || (row["kind"].is_null() && codes_is_bool(key)) {
+                    let mut on = cur == "1";
+                    let label = format!("{name} on or off");
+                    let r = ui.checkbox(&mut on, "");
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+                    if r.changed() {
+                        self.be.call_then("settings_set", json!({ "key": key, "value": if on { "1" } else { "0" } }), None, Some(|s: &mut Shared, _: &Value| {
+                            s.slots.remove("settings");
+                        }));
+                    }
+                    return;
+                }
                 let e = self.settings_edit.entry(key).or_insert_with(|| cur.clone());
                 let resp = ui.add(egui::TextEdit::singleline(e).desired_width(62.0).font(egui::TextStyle::Monospace));
                 ui.label(RichText::new(unit).small().color(T.dim));
@@ -932,39 +863,6 @@ impl App {
                     }));
                 }
             });
-        }
-    }
-
-    fn tab_info(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        section(ui, "Controller");
-        let c = &m.connection;
-        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-            let kv = |ui: &mut egui::Ui, k: &str, v: String| {
-                ui.label(RichText::new(k).small().color(T.dim));
-                ui.label(RichText::new(v).small().monospace());
-                ui.end_row();
-            };
-            kv(ui, "Firmware", format!("{:?} {}", c.firmware, c.version.clone().unwrap_or_default()));
-            kv(ui, "Options", c.options.clone().unwrap_or_default());
-            kv(ui, "RX buffer", c.rx_buffer.map(|b| b.to_string()).unwrap_or_default());
-            kv(ui, "Homed", m.status.homed.to_string());
-            for (k, v) in &m.offsets {
-                kv(ui, k, format!("{:.3} {:.3} {:.3}", v[0], v[1], v[2]));
-            }
-        });
-        if let Some(a) = &m.alarm {
-            section(ui, "Alarm");
-            ui.label(RichText::new(format!("{} – {}", a.code, a.title)).color(T.err));
-            ui.label(RichText::new(&a.help).small());
-        }
-        let file = self.be.shared.lock().unwrap().status.as_ref().map(|s| s["file"]["info"].clone()).unwrap_or(Value::Null);
-        for (k, title) in [("invalid_lines", "Lines the controller may reject"), ("unsupported", "Unsupported commands"), ("machine_moves", "Moves in machine coordinates")] {
-            if let Some(a) = file[k].as_array().filter(|a| !a.is_empty()) {
-                section(ui, title);
-                for n in a.iter().take(30) {
-                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).small().monospace());
-                }
-            }
         }
     }
 

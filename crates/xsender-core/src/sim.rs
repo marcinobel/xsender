@@ -54,6 +54,18 @@ impl Sim {
             cmd.env("XSENDER_SIM_PROBE", b);
         }
         let child = cmd.spawn().context("start simulator")?;
+        // The simulator ignores SIGTERM and keeps running when its parent dies
+        // (for example a test run that is killed). A watchdog force-stops it
+        // as soon as this process is gone.
+        let _ = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("while kill -0 \"$0\" 2>/dev/null && kill -0 \"$1\" 2>/dev/null; do sleep 1; done; kill -9 \"$1\" 2>/dev/null")
+            .arg(std::process::id().to_string())
+            .arg(child.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
         let start = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             if start.elapsed() > Duration::from_secs(10) {

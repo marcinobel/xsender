@@ -33,7 +33,13 @@ pub fn status(m: &MachineState) -> Value {
 pub fn harness(tab: Tab, status: Value) -> Harness<'static, App> {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_eframe(move |cc| {
         let be = Backend::offline(cc.egui_ctx.clone());
-        be.shared.lock().unwrap().status = Some(status);
+        {
+            let mut s = be.shared.lock().unwrap();
+            s.status = Some(status);
+            let cfg = serde_json::to_value(xsender_core::config::Config::default()).unwrap();
+            s.slots.insert("config".into(), cfg.clone());
+            s.slots.insert("canned:config_get".into(), cfg);
+        }
         App::with_backend(&cc.egui_ctx, be, tab, None)
     });
     h.run_steps(3);
@@ -57,4 +63,36 @@ pub fn clear(h: &Harness<'static, App>) {
 pub fn last(h: &Harness<'static, App>, op: &str) -> Value {
     let r = recorded(h);
     r.iter().rev().find(|(o, _)| o == op).map(|(_, a)| a.clone()).unwrap_or_else(|| panic!("no `{op}` call; recorded: {r:?}"))
+}
+
+/// Changes xsender settings as the daemon would after `config_set` (merge).
+pub fn patch_config(h: &mut Harness<'static, App>, patch: Value) {
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        let cfg = s.slots.get_mut("config").unwrap();
+        merge(cfg, &patch);
+    }
+    h.run_steps(2);
+}
+
+fn merge(a: &mut Value, b: &Value) {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (a, b) => *a = b.clone(),
+    }
+}
+
+/// All recorded calls to `op`.
+pub fn calls(h: &Harness<'static, App>, op: &str) -> Vec<Value> {
+    recorded(h).into_iter().filter(|(o, _)| o == op).map(|(_, a)| a).collect()
+}
+
+/// Presses a key chord (down and up) and lets the window react.
+pub fn chord(h: &mut Harness<'static, App>, mods: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(mods, key);
+    h.run_steps(3);
 }

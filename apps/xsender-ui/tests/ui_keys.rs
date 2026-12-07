@@ -1,0 +1,123 @@
+//! Window tests: default shortcuts, turning shortcuts off, the shortcut table.
+
+mod common;
+use common::*;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+use xsender_ui::app::Tab;
+use xsender_ui::viewport::View;
+
+fn idle() -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+    let mut m = machine("Idle");
+    m.status.a = Some(0.0);
+    harness(Tab::Control, status(&m))
+}
+
+#[test]
+fn default_bindings_follow_gsender() {
+    let mut h = idle();
+    let shift = Modifiers::SHIFT;
+    for (k, axes) in [(Key::Q, json!({ "axes": "X" })), (Key::W, json!({ "axes": "Y" })), (Key::E, json!({ "axes": "Z" })), (Key::Y, json!({ "axes": "A" }))] {
+        chord(&mut h, shift, k);
+        assert_eq!(last(&h, "zero"), axes);
+    }
+    chord(&mut h, shift, Key::R);
+    assert_eq!(last(&h, "zero"), json!({}));
+    for (k, axes) in [(Key::A, "X"), (Key::S, "Y"), (Key::D, "Z"), (Key::F, "XY")] {
+        chord(&mut h, shift, k);
+        assert_eq!(last(&h, "goto_zero"), json!({ "axes": axes }));
+    }
+    chord(&mut h, shift, Key::T);
+    assert_eq!(last(&h, "console_send"), json!({ "line": "G90 G0 A0" }));
+    for (k, v) in [(Key::N, View::Top), (Key::P, View::Front), (Key::O, View::Right), (Key::B, View::Iso)] {
+        chord(&mut h, shift, k);
+        assert_eq!(h.state().viewport().current, v);
+    }
+    chord(&mut h, shift, Key::M);
+    assert!(h.state().viewport().lightweight);
+    chord(&mut h, shift, Key::K);
+    last(&h, "file_unload");
+    chord(&mut h, Modifiers::CTRL, Key::X);
+    last(&h, "soft_reset");
+    chord(&mut h, Modifiers::NONE, Key::Backtick);
+    last(&h, "status_full");
+    chord(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::H);
+    last(&h, "home");
+    chord(&mut h, Modifiers::CTRL, Key::Num6);
+    assert_eq!(last(&h, "jog")["a"], json!(10.0));
+    chord(&mut h, shift, Key::Plus);
+    assert_eq!(last(&h, "override"), json!({ "target": "feed", "action": "plus10" }));
+}
+
+#[test]
+fn shortcuts_can_be_switched_off_one_by_one_or_all() {
+    let mut h = idle();
+    patch_config(&mut h, json!({ "shortcuts_disabled": ["zero_x"] }));
+    chord(&mut h, Modifiers::SHIFT, Key::Q);
+    assert!(calls(&h, "zero").is_empty());
+    chord(&mut h, Modifiers::SHIFT, Key::W);
+    assert_eq!(calls(&h, "zero").len(), 1);
+    // Shift+6 turns all off; it still works while off so it can turn them on.
+    chord(&mut h, Modifiers::SHIFT, Key::Num6);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts_enabled": false } }));
+    patch_config(&mut h, json!({ "shortcuts_enabled": false }));
+    chord(&mut h, Modifiers::SHIFT, Key::W);
+    assert_eq!(calls(&h, "zero").len(), 1);
+    chord(&mut h, Modifiers::SHIFT, Key::Num6);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts_enabled": true } }));
+}
+
+#[test]
+fn shortcut_table_filters_records_clears_and_toggles() {
+    let mut h = idle();
+    h.get_by_label("Settings").click();
+    h.run_steps(2);
+    h.get_by_label("Keyboard").click();
+    h.run_steps(2);
+    // Category filter.
+    h.get_by_label("View").click();
+    h.run_steps(2);
+    h.get_by_label("Top view");
+    assert!(h.query_by_label("Zero X").is_none());
+    h.get_by_label("All").click();
+    h.run_steps(2);
+    // Record a new key for "Zero X".
+    h.get_by_label("Shift+Q").click();
+    h.run_steps(2);
+    h.get_by_label("Press keys…");
+    chord(&mut h, Modifiers::CTRL, Key::Num9);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts": { "zero_x": "Ctrl+9" } } }));
+    assert!(calls(&h, "zero").is_empty(), "recording does not run the action");
+    // Clear and switch off.
+    h.get_by_label("Remove the key for Zero X").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts": { "zero_x": "" } } }));
+    h.get_by_label("Zero X on or off").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts_disabled": ["zero_x"] } }));
+    h.get_by_label("Disable all").click();
+    h.run_steps(2);
+    assert!(last(&h, "config_set")["patch"]["shortcuts_disabled"].as_array().unwrap().len() >= 58);
+    h.get_by_label("Enable all").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts_disabled": [] } }));
+    // Keyboard map overlay lights bound keys.
+    h.get_by_label("Keyboard map").click();
+    h.run_steps(2);
+    h.get_by_label("PgUp");
+    h.get_by_label("Esc");
+}
+
+#[test]
+fn window_actions_are_bindable() {
+    let mut h = idle();
+    patch_config(&mut h, json!({ "shortcuts": { "tab_info": "Ctrl+I", "tab_probe": "Ctrl+P", "toggle_console": "Ctrl+J" } }));
+    chord(&mut h, Modifiers::CTRL, Key::I);
+    assert_eq!(h.state().tab(), Tab::Info);
+    chord(&mut h, Modifiers::CTRL, Key::P);
+    assert_eq!(h.state().tab(), Tab::Probe);
+    let open = h.state().console_open();
+    chord(&mut h, Modifiers::CTRL, Key::J);
+    assert_eq!(h.state().console_open(), !open);
+}

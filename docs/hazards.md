@@ -20,6 +20,10 @@ simulator (`scripts/fetch-refs.sh sim`).
 | H8 | Bad G-code mid-job | Controller rejects a line and the rest of the job runs out of context | A job line error holds the machine and pauses the job with the line number; `job_dry_run check=true` streams the file through controller check mode first | `sim_service::dry_run_check_mode_finds_bad_lines` |
 | H9 | Probe misses the plate | Bit drives into the plate or stock | Probing uses `G38.2` with a bounded distance; no touch = alarm and the routine stops before setting any offset | `sim_service::probe_fails_cleanly_without_contact` |
 | H10 | Start-from-line in the wrong state | Spindle off, wrong units or a plunge at the wrong place | Start-from-line restores units, plane, distance mode, WCS, feed, spindle and coolant, lifts to safe height, moves in XY, then plunges at feed | `sim_service::start_from_line_restores_state` |
+| H11 | Unlock after a limit alarm | `$X` after a hard or soft limit leaves the controller waiting ("Reset to continue"), or a person unlocks a machine whose position is lost | `unlock` sends a soft reset first for alarms 1, 2 and 10; alarm 11 (homing required) offers Home instead of Unlock in the window | `parity_position::soft_limit_alarm_has_plain_description_and_unlock`, `parity_position::homing_required_alarm_is_reported`, `ui_info::alarm_shows_description_and_offers_unlock_or_home` |
+| H12 | Wrong work offset after a job | M2/M30 switch grbl back to G54, so the next job in G55 cuts at the G54 zero | xsender puts back the work offset the job started in (option `revert_wcs_at_end` keeps the firmware behaviour) | `parity_position::work_offsets_select_and_restore_after_m30` |
+| H13 | Stuck hold-to-jog in the window | A lost button or key release leaves a continuous jog running | The window sends `jog_stop` on release and keep-alives only while held; the core dead-man cancels the jog 0.5 s after the last keep-alive | `ui_jog::holding_a_button_jogs_until_release`, `ui_jog::keyboard_tap_steps_and_hold_jogs_continuously`, `sim_service::continuous_jog_stops_without_keepalive` |
+| H14 | Feed faster than the machine | A typed or agent feed above the axis maximum stalls motors | Jog and go-to feeds are capped to the slowest of `$110-$112` | `parity_jog::a_axis_jog_is_sent_without_clamping` |
 
 ## Approval flow for agents
 
@@ -51,3 +55,11 @@ xsender policy-off            # connected machine
   check clearance.
 - **The emergency stop is the physical E-stop.** Software hold and reset depend on
   a working link.
+- **Hold latency is proven only on the simulator.** xsender writes the hold byte
+  within 100 ms even with a full queue (tested). The simulator itself reads
+  real-time bytes slowly, so there the machine reaches Hold up to about 10 s
+  later. Real boards act on the byte in milliseconds, but this is not tested on
+  hardware here.
+- **A board that never says what it is** is treated as the fallback firmware
+  (default grbl). grblHAL-only features are then off; the Info tab marks the
+  firmware as "assumed".

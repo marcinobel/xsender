@@ -1,0 +1,104 @@
+//! Window tests: state chip, alarm handling, spindle chip, machine info tab.
+
+mod common;
+use common::*;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+use xsender_core::state::AlarmInfo;
+use xsender_ui::app::Tab;
+
+#[test]
+fn state_chip_names_every_controller_state() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    for st in ["Run", "Hold", "Jog", "Check", "Home", "Sleep", "Tool", "Door", "Idle"] {
+        set_status(&mut h, status(&machine(st)));
+        assert!(h.get_all_by_label(st).count() >= 1, "{st}");
+    }
+}
+
+#[test]
+fn alarm_shows_description_and_offers_unlock_or_home() {
+    let mut m = machine("Alarm");
+    m.alarm = Some(AlarmInfo { code: 2, title: "Soft limit".into(), help: "Target is outside travel.".into() });
+    let mut h = harness(Tab::Info, status(&m));
+    h.get_by_label("Alarm 2 · Soft limit");
+    h.get_by_label("Target is outside travel.");
+    h.get_by_label("Unlock").click();
+    h.run_steps(2);
+    last(&h, "unlock");
+    // Alarm 11: home first, so no Unlock.
+    m.alarm = Some(AlarmInfo { code: 11, title: "Homing required".into(), help: String::new() });
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label("Unlock").is_none());
+    h.get_by_label("Home").click();
+    h.run_steps(2);
+    last(&h, "home");
+}
+
+#[test]
+fn spindle_or_laser_chip_in_top_bar() {
+    let mut m = machine("Run");
+    m.status.accessories.spindle_cw = true;
+    m.status.spindle_rpm = 12000.0;
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Spindle 12000");
+    m.settings.insert(32, "1".into());
+    set_status(&mut h, status(&m));
+    h.get_by_label("Laser 12000");
+    m.status.accessories.spindle_cw = false;
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label_contains("Laser 1").is_none());
+}
+
+#[test]
+fn info_tab_shows_modes_pins_tool_and_controller_actions() {
+    let mut m = machine("Idle");
+    m.modal = Some("G1 G55 G17 G21 G90 G94 M3 M8 T2 F500 S12000.".into());
+    m.status.pins = "XP".into();
+    m.status.tool = Some(2);
+    m.connection.firmware = Some(xsender_core::protocol::Firmware::GrblHal);
+    m.connection.version = Some("1.1f".into());
+    m.settings.insert(1, "25".into());
+    let mut h = harness(Tab::Info, status(&m));
+    for t in ["G55", "G17 XY", "G21 mm", "G90 absolute", "M3 on CW", "M8 flood", "T2", "X limit", "Probe", "Door"] {
+        assert!(h.get_all_by_label(t).count() >= 1, "{t}");
+    }
+    // Two pins are on (X limit and probe).
+    assert_eq!(h.get_all_by_label("on").count(), 2);
+    // Top bar and info tab.
+    assert_eq!(h.get_all_by_label_contains("GrblHal 1.1f").count(), 2);
+    for (b, op) in [("Full report", "status_full"), ("Sleep", "sleep"), ("Reboot", "reboot")] {
+        h.get_by_label(b).click_accesskit();
+        h.run_steps(2);
+        last(&h, op);
+    }
+    h.get_by_label("Keep motors powered when idle").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "steppers_lock"), json!({ "enabled": true }));
+    // The tab stays as chosen while the machine changes.
+    set_status(&mut h, status(&machine("Run")));
+    assert_eq!(h.state().tab(), Tab::Info);
+    h.get_by_label("Full report");
+}
+
+#[test]
+fn reboot_needs_grblhal() {
+    let mut m = machine("Idle");
+    m.connection.firmware = Some(xsender_core::protocol::Firmware::Grbl);
+    let mut h = harness(Tab::Info, status(&m));
+    h.get_by_label("Reboot").click_accesskit();
+    h.run_steps(2);
+    assert!(calls(&h, "reboot").is_empty());
+}
+
+#[test]
+fn hold_offers_resume() {
+    let mut h = harness(Tab::Control, status(&machine("Hold")));
+    h.get_by_label("Resume").click();
+    h.run_steps(2);
+    last(&h, "cycle_start");
+    set_status(&mut h, status(&machine("Run")));
+    h.get_by_label("Hold").click();
+    h.run_steps(2);
+    last(&h, "feed_hold");
+}

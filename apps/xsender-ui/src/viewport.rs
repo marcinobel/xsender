@@ -4,7 +4,7 @@ use crate::theme::T;
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use xsender_gcode::{SegKind, Segment};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
     Iso,
     Top,
@@ -30,12 +30,18 @@ pub struct Viewport {
     pan: Vec2,
     pub follow_fit: bool,
     fitted_for: u64,
+    /// Last preset view chosen.
+    pub current: View,
+    /// Draw only the program's bounding box (fast on big files and slow machines).
+    pub lightweight: bool,
+    /// Toolpath segments drawn in the last frame.
+    pub drawn: usize,
 }
 
 impl Default for Viewport {
     fn default() -> Self {
         let (yaw, pitch) = View::Iso.angles();
-        Viewport { yaw, pitch, zoom: 3.0, pan: Vec2::ZERO, follow_fit: true, fitted_for: u64::MAX }
+        Viewport { yaw, pitch, zoom: 3.0, pan: Vec2::ZERO, follow_fit: true, fitted_for: u64::MAX, current: View::Iso, lightweight: false, drawn: 0 }
     }
 }
 
@@ -54,6 +60,7 @@ pub struct Scene<'a> {
 impl Viewport {
     pub fn set_view(&mut self, v: View) {
         let (y, p) = v.angles();
+        self.current = v;
         self.yaw = y;
         self.pitch = p;
         self.follow_fit = true;
@@ -145,10 +152,27 @@ impl Viewport {
 
         // Toolpath: join runs of connected segments that share a colour.
         let mut shapes: Vec<Shape> = Vec::new();
+        self.drawn = 0;
+        if self.lightweight && !scene.segments.is_empty() {
+            let mut lo = [f64::MAX; 3];
+            let mut hi = [f64::MIN; 3];
+            for p in pts() {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            let c = [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]], [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]]];
+            for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                painter.line_segment([self.to_screen(rect, self.project(c[a])), self.to_screen(rect, self.project(c[b]))], Stroke::new(1.4, T.cut));
+            }
+        }
+        let segs: &[Segment] = if self.lightweight { &[] } else { scene.segments };
+        self.drawn = segs.len();
         let mut run: Vec<Pos2> = Vec::new();
         let mut run_stroke = Stroke::NONE;
         let mut last_to: Option<[f64; 3]> = None;
-        for s in scene.segments {
+        for s in segs {
             let done = (s.line as usize) < scene.done_line;
             let stroke = match (s.kind, done) {
                 (_, true) => Stroke::new(1.2, T.done),

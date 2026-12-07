@@ -143,11 +143,14 @@ async fn trace_log_writes_traffic_to_disk() {
     let sim = xsender_core::sim::Sim::start(1.0, None).unwrap();
     call(&svc, "connect", json!({ "tcp": sim.address() })).await;
     call(&svc, "console_send", json!({ "line": "G4 P0" })).await;
+    let seq = svc.controller().state().status.seq;
+    svc.controller().wait_for(Duration::from_secs(5), |s| s.status.seq > seq + 1).await.unwrap();
     call(&svc, "disconnect", json!({})).await;
     svc.call("config_set", json!({ "patch": { "trace_log": false } }), Origin::Ui).await.unwrap();
     let dir = home.join("logs");
     let text: String = std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
     assert!(text.contains("> G4 P0"), "{text}");
     assert!(text.contains("< ok"));
+    assert!(text.contains("> $I"), "the connect handshake is traced: {text}");
     assert!(text.contains("< <Idle"), "status reports are traced too: {text}");
 }
