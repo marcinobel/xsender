@@ -1,0 +1,269 @@
+//! `xsender` – command line, daemon and MCP server for Grbl/grblHAL CNC machines.
+//!
+//! Every operation in the catalogue is a command:
+//!
+//! ```sh
+//! xsender connect tcp=127.0.0.1:23            # key=value arguments (values parsed as JSON when they can be)
+//! xsender jog x=-10 feed=1000
+//! xsender call job_run '{"start_line": 120}'  # raw JSON arguments
+//! xsender ops                                  # list operations with their argument schemas
+//! xsender mcp                                  # MCP server on stdio, for AI agents
+//! ```
+
+mod mcp;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use serde_json::{json, Map, Value};
+use std::io::{BufRead, Write};
+use xsender_core::rpc::{self, Client};
+use xsender_core::service::{catalog, Origin, Service};
+use xsender_core::Controller;
+
+#[derive(Parser)]
+#[command(name = "xsender", version, about = "CNC sender for Grbl/grblHAL – CLI, daemon and MCP server", long_about = None)]
+struct Cli {
+    /// Print compact JSON (one line) instead of pretty JSON.
+    #[arg(long, global = true)]
+    compact: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon in the foreground (owns the machine connection).
+    Daemon,
+    /// Run the MCP server on stdio (for Claude Code and other agents).
+    Mcp,
+    /// List operations. With a name, show its argument schema.
+    Ops { name: Option<String> },
+    /// Call an operation with JSON arguments.
+    Call { op: String, args: Option<String> },
+    /// Show requests from agents that wait for a person.
+    Approvals,
+    /// Approve an agent request (asks for confirmation on the terminal).
+    Approve { id: u64 },
+    /// Deny an agent request.
+    Deny { id: u64 },
+    /// Print controller events as JSON lines until interrupted.
+    Watch,
+    /// Start the grblHAL simulator (for trying xsender without a machine).
+    Sim {
+        /// TCP port.
+        #[arg(long, default_value_t = 23000)]
+        port: u16,
+        /// Touch plate block for probing: xmin,xmax,ymin,ymax,ztop (machine mm).
+        #[arg(long)]
+        probe: Option<String>,
+    },
+    /// Turn agent motion approval off for the connected machine (asks first).
+    PolicyOff,
+    /// Turn agent motion approval back on for the connected machine.
+    PolicyOn,
+    /// Any catalogue operation: `xsender <op> key=value ...`
+    #[command(external_subcommand)]
+    Op(Vec<String>),
+}
+
+fn print(v: &Value, compact: bool) {
+    if compact {
+        println!("{v}");
+    } else {
+        println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    }
+}
+
+/// Parses `key=value` pairs; values are JSON when possible, otherwise strings.
+/// Dotted keys build objects: `policy.agent_confirm_motion=false`.
+fn kv_args(items: &[String]) -> Result<Value> {
+    let mut m = Map::new();
+    for it in items {
+        let (k, v) = it.split_once('=').ok_or_else(|| anyhow!("argument `{it}` is not key=value"))?;
+        let val: Value = serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.to_string()));
+        let mut parts = k.split('.').peekable();
+        let mut cur = &mut m;
+        while let Some(p) = parts.next() {
+            if parts.peek().is_none() {
+                cur.insert(p.to_string(), val.clone());
+            } else {
+                cur = cur.entry(p.to_string()).or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| anyhow!("`{k}` mixes a value and an object"))?;
+            }
+        }
+    }
+    Ok(Value::Object(m))
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    // Read from the terminal itself, not stdin, so a script or agent cannot answer.
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").context("approval needs an interactive terminal (no /dev/tty)")?;
+    let mut w = tty.try_clone()?;
+    write!(w, "{question} [y/N] ")?;
+    w.flush()?;
+    let mut line = String::new();
+    std::io::BufReader::new(tty).read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+async fn client(origin: Origin) -> Result<Client> {
+    let exe = std::env::current_exe()?;
+    rpc::connect_or_spawn(&exe, origin).await
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Daemon => {
+            tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
+            let svc = Service::new(Controller::spawn());
+            let path = rpc::socket_path();
+            eprintln!("xsender daemon listening on {}", path.display());
+            // Reconnect to the last machine if asked to.
+            let cfg = svc.config();
+            if cfg.auto_reconnect && cfg.last_target.is_some() {
+                let s2 = svc.clone();
+                tokio::spawn(async move {
+                    let _ = s2.call("connect", json!({}), Origin::Cli).await;
+                });
+            }
+            tokio::select! {
+                r = rpc::serve(svc, &path) => r?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            let _ = std::fs::remove_file(&path);
+            Ok(())
+        }
+        Cmd::Mcp => {
+            let c = client(Origin::Agent).await?;
+            mcp::run(c).await
+        }
+        Cmd::Ops { name } => {
+            let ops = catalog();
+            match name {
+                Some(n) => {
+                    let o = ops.iter().find(|o| o.name == n).ok_or_else(|| anyhow!("no operation `{n}`"))?;
+                    print(&json!(o), cli.compact);
+                }
+                None => {
+                    for o in &ops {
+                        let risk = format!("{:?}", o.risk).to_lowercase();
+                        println!("{:<26} {:<9} {}", o.name, risk, o.summary);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Call { op, args } => {
+            let a: Value = match args {
+                Some(s) => serde_json::from_str(&s).context("arguments must be JSON")?,
+                None => json!({}),
+            };
+            refuse_reserved(&op)?;
+            let c = client(Origin::Cli).await?;
+            print(&c.call(&op, a).await?, cli.compact);
+            Ok(())
+        }
+        Cmd::Approvals => {
+            let c = client(Origin::Cli).await?;
+            print(&c.call("approvals_list", json!({})).await?, cli.compact);
+            Ok(())
+        }
+        Cmd::Approve { id } => {
+            let c = client(Origin::Cli).await?;
+            let list = c.call("approvals_list", json!({})).await?;
+            let item = list.as_array().and_then(|a| a.iter().find(|x| x["id"] == json!(id)).cloned()).ok_or_else(|| anyhow!("no pending request {id}"))?;
+            let q = format!("Approve agent request {id}: {}?", item["summary"].as_str().unwrap_or(""));
+            if !confirm(&q)? {
+                bail!("not approved");
+            }
+            print(&c.call("approve", json!({ "id": id })).await?, cli.compact);
+            Ok(())
+        }
+        Cmd::Deny { id } => {
+            let c = client(Origin::Cli).await?;
+            print(&c.call("deny", json!({ "id": id })).await?, cli.compact);
+            Ok(())
+        }
+        Cmd::Watch => {
+            let _ = client(Origin::Cli).await?;
+            let mut rx = Client::subscribe(&rpc::socket_path()).await?;
+            while let Some(e) = rx.recv().await {
+                println!("{}", serde_json::to_string(&e)?);
+            }
+            Ok(())
+        }
+        Cmd::Sim { port, probe } => {
+            let bin = xsender_core::sim::Sim::binary().ok_or_else(|| anyhow!("simulator not built: run scripts/fetch-refs.sh sim (or set XSENDER_SIM)"))?;
+            let dir = xsender_core::config::home_dir().join("sim");
+            std::fs::create_dir_all(&dir)?;
+            eprintln!("grblHAL simulator on 127.0.0.1:{port} – connect with: xsender connect tcp=127.0.0.1:{port}");
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(["-n", "-p", &port.to_string(), "-t", "1", "-s", "/dev/null", "-b", "/dev/null", "-e"]).arg(dir.join("EEPROM.DAT")).current_dir(&dir);
+            if let Some(p) = probe {
+                cmd.env("XSENDER_SIM_PROBE", p);
+            }
+            let status = cmd.status()?;
+            if !status.success() {
+                bail!("simulator exited with {status}");
+            }
+            Ok(())
+        }
+        Cmd::PolicyOff | Cmd::PolicyOn => {
+            let off = matches!(cli.cmd, Cmd::PolicyOff);
+            let c = client(Origin::Cli).await?;
+            let cur = c.call("policy_get", json!({})).await?;
+            let machine = cur["machine"].as_str().unwrap_or("").to_string();
+            if machine.is_empty() {
+                bail!("connect to a machine first");
+            }
+            if off && !confirm(&format!("Let agents move {machine} without asking you each time?"))? {
+                bail!("unchanged");
+            }
+            let mut p = cur["policy"].clone();
+            p["agent_confirm_motion"] = json!(!off);
+            print(&c.call("policy_set", json!({ "machine": machine, "policy": p })).await?, cli.compact);
+            Ok(())
+        }
+        Cmd::Op(items) => {
+            let (op, rest) = items.split_first().ok_or_else(|| anyhow!("missing operation"))?;
+            let op = op.replace('-', "_");
+            if !catalog().iter().any(|o| o.name == op) {
+                bail!("unknown command `{op}`; see `xsender ops`");
+            }
+            refuse_reserved(&op)?;
+            let a = kv_args(rest)?;
+            let c = client(Origin::Cli).await?;
+            print(&c.call(&op, a).await?, cli.compact);
+            Ok(())
+        }
+    }
+}
+
+/// `approve` goes through the terminal prompt; do not allow it by other paths.
+fn refuse_reserved(op: &str) -> Result<()> {
+    if op == "approve" {
+        bail!("use `xsender approve <id>`, which asks you on the terminal");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kv() {
+        let v = kv_args(&["x=-10".into(), "feed=1000".into(), "tcp=127.0.0.1:23".into(), "policy.agent_confirm_motion=false".into()]).unwrap();
+        assert_eq!(v["x"], json!(-10));
+        assert_eq!(v["tcp"], json!("127.0.0.1:23"));
+        assert_eq!(v["policy"]["agent_confirm_motion"], json!(false));
+    }
+}

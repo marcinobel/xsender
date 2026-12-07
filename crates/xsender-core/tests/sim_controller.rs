@@ -31,7 +31,7 @@ fn job(name: &str, text: &str) -> JobSpec {
 
 #[tokio::test]
 async fn connect_reads_firmware_and_settings() {
-    let sim = Sim::start(0.0, None).unwrap();
+    let sim = Sim::start(1.0, None).unwrap();
     let c = connect(&sim).await;
     let s = c.state();
     assert_eq!(s.connection.state, ConnState::Connected);
@@ -98,7 +98,7 @@ async fn stop_halts_and_resets() {
 
 #[tokio::test]
 async fn tool_change_pauses_then_resumes() {
-    let sim = Sim::start(0.0, None).unwrap();
+    let sim = Sim::start(1.0, None).unwrap();
     let c = connect(&sim).await;
     home(&c).await;
     c.load(job("tc", "G91\nG1 X-5 F1000\nT2 M6\nG1 X-5\n")).await.unwrap();
@@ -115,7 +115,7 @@ async fn tool_change_pauses_then_resumes() {
 
 #[tokio::test]
 async fn probe_reports_touch() {
-    let sim = Sim::start(0.0, Some("-1000,1000,-1000,1000,-40")).unwrap();
+    let sim = Sim::start(1.0, Some("-1000,1000,-1000,1000,-40")).unwrap();
     let c = connect(&sim).await;
     home(&c).await;
     c.send_line("G91 G38.2 Z-100 F500", T).await.unwrap();

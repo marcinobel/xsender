@@ -1,5 +1,5 @@
 diff --git a/src/simulator.c b/src/simulator.c
-index a73f110..17876fb 100644
+index a73f110..714de19 100644
 --- a/src/simulator.c
 +++ b/src/simulator.c
 @@ -60,6 +60,44 @@ void shutdown_simulator (void)
@@ -41,7 +41,7 @@ index a73f110..17876fb 100644
 +    bool contact = x >= xs_box[0] && x <= xs_box[1] && y >= xs_box[2] && y <= xs_box[3] && z <= xs_box[4];
 +    if(settings.probe.invert_probe_pin)
 +        contact = !contact;
-+    mcu_gpio_in(&gpio[PROBE_PORT], contact ? PROBE_BIT : 0, PROBE_BIT);
++    mcu_gpio_in(&gpio[PROBE_PORT], (contact ? PROBE_BIT : 0) | PROBE_CONNECTED_BIT, PROBE_MASK);
 +}
 +
  void simulate_hardware (bool do_serial)

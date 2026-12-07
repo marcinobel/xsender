@@ -6,8 +6,13 @@
 //! * [`rpc`] – the local daemon protocol so several front ends share one machine.
 
 pub mod codes;
+pub mod config;
 pub mod controller;
+pub mod generators;
+pub mod safety;
+pub mod service;
 pub mod protocol;
+pub mod rpc;
 pub mod state;
 pub mod transport;
 
@@ -15,4 +20,5 @@ pub mod sim;
 
 pub use controller::{Controller, Event, JobSpec, RunOptions, ToolChangeMode};
 pub use state::MachineState;
+pub use service::{Origin, Service};
 pub use transport::Target;

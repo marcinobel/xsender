@@ -30,6 +30,8 @@ pub enum Event {
     Probe { mpos: [f64; 3], ok: bool },
     Job { state: JobState, message: Option<String> },
     Connection { state: ConnState, message: Option<String> },
+    /// An agent asked for motion and waits for a person (`state`: pending, approved, denied, expired).
+    Approval { id: u64, op: String, summary: String, state: String },
 }
 
 /// How M6 tool changes in a job are handled.
@@ -77,7 +79,7 @@ enum Cmd {
     Connect(Target, oneshot::Sender<Result<()>>),
     Disconnect(oneshot::Sender<()>),
     Line(String, oneshot::Sender<Result<Reply>>),
-    Load(JobSpec),
+    Load(JobSpec, oneshot::Sender<()>),
     Unload,
     Run(RunOptions, oneshot::Sender<Result<()>>),
     Pause(oneshot::Sender<Result<()>>),
@@ -149,7 +151,7 @@ impl Controller {
         }
     }
     pub async fn load(&self, job: JobSpec) -> Result<()> {
-        self.cmd.send(Cmd::Load(job)).await.map_err(|_| anyhow!("controller task stopped"))
+        self.ask(|tx| Cmd::Load(job, tx)).await
     }
     pub async fn unload(&self) -> Result<()> {
         self.cmd.send(Cmd::Unload).await.map_err(|_| anyhow!("controller task stopped"))
@@ -493,7 +495,8 @@ impl Actor {
                 }
                 self.pending.push_back((line, SentKind::User(Some(reply), vec![])));
             }
-            Cmd::Load(spec) => {
+            Cmd::Load(spec, reply) => {
+                let _ = reply.send(());
                 if self.st.job_active() {
                     return;
                 }
@@ -827,6 +830,8 @@ impl Actor {
     }
 
     async fn on_line(&mut self, line: String) {
+        // Any reply proves the link is alive (a busy controller may answer `?` late).
+        self.last_status = Instant::now();
         let msg = protocol::parse_line(&line);
         if !matches!(msg, Incoming::Status(_)) {
             self.emit(Event::Console { dir: "in".into(), text: line.clone() });
@@ -872,7 +877,10 @@ impl Actor {
                             self.emit(Event::Probe { mpos: p, ok });
                         }
                     }
-                    "GC" => self.st.modal = Some(value.clone()),
+                    "GC" => {
+                        self.st.modal = Some(value.clone());
+                        self.recompute_wco();
+                    }
                     "MSG" => {
                         if !value.is_empty() {
                             self.emit(Event::Message { text: value.clone() });
@@ -899,6 +907,7 @@ impl Actor {
                     k if k.starts_with('G') || k == "TLO" || k == "HOME" => {
                         if let Some(p) = protocol::parse_coords(&value) {
                             self.st.offsets.insert(k.to_string(), p);
+                            self.recompute_wco();
                         }
                     }
                     _ => {}
@@ -989,6 +998,24 @@ impl Actor {
         }
     }
 
+    /// Work offset from `$#` data: active G54-G59 + G92 + tool length offset.
+    /// Status reports carry WCO only now and then; this keeps it fresh after zeroing.
+    fn recompute_wco(&mut self) {
+        let wcs = self
+            .st
+            .modal
+            .as_deref()
+            .and_then(|m| m.split_whitespace().find(|w| w.starts_with("G5") && w.len() == 3 && w != &"G53").map(|w| w.to_string()))
+            .unwrap_or_else(|| "G54".into());
+        let Some(base) = self.st.offsets.get(&wcs).copied() else { return };
+        let g92 = self.st.offsets.get("G92").copied().unwrap_or([0.0; 3]);
+        let tlo = self.st.offsets.get("TLO").copied().unwrap_or([0.0; 3]);
+        let wco = [base[0] + g92[0] + tlo[0], base[1] + g92[1] + tlo[1], base[2] + g92[2] + tlo[2]];
+        let st = &mut self.st.status;
+        st.wco = wco;
+        st.wpos = [st.mpos[0] - wco[0], st.mpos[1] - wco[1], st.mpos[2] - wco[2]];
+    }
+
     fn pending_hold(&mut self) {
         self.want_hold = true;
     }
@@ -1007,6 +1034,7 @@ impl Actor {
     async fn on_status(&mut self, s: protocol::StatusReport) {
         self.last_status = Instant::now();
         let st = &mut self.st.status;
+        st.seq += 1;
         st.state = s.state.clone();
         st.substate = s.substate;
         if let Some(w) = s.wco {

@@ -1,0 +1,53 @@
+# Hazards and guards
+
+xsender lets AI agents drive a real CNC router through MCP and the CLI. A router
+has a spinning cutter and strong motors. This page lists what can go wrong, the
+guard for each hazard, where the guard lives, and the test that proves it.
+
+All guards live in `crates/xsender-core`, below every front end, so the UI, CLI
+and MCP server get them in the same way. Tests run against the patched grblHAL
+simulator (`scripts/fetch-refs.sh sim`).
+
+| # | Hazard | What can happen | Guard (in the core) | Test |
+|---|--------|-----------------|---------------------|------|
+| H1 | Wrong work zero | Job cuts in the wrong place, into clamps or the spoilboard, or air-cuts | Pre-run check warns when an axis zero was not set since homing (`zero_not_set_x/y/z`) and shows the envelope in work and machine coordinates; zero tracking in `ZeroTracker` | `safety::tests::warns_on_unset_zero_and_spindle`, `sim_service::preflight_blocks_out_of_bounds_and_reports_envelope` |
+| H2 | Crash into stock, clamps or machine end | Toolpath leaves machine travel; motors stall or hit the frame | `safety::preflight` converts the file envelope to machine coordinates with the live work offset and compares it with travel (`$130-$132`, `$23`); out-of-bounds runs are **blocked** (`block_out_of_bounds`, default on). Agents can never `force` a blocked run. `goto` refuses targets outside travel. `job_outline` refuses an outline outside travel | `safety::tests::blocks_out_of_bounds`, `sim_service::preflight_blocks_out_of_bounds_and_reports_envelope`, `sim_service::agent_motion_waits_for_approval` |
+| H3 | Runaway jog | A jog keeps going (lost key-up, lost network) or is far too long | Jogs are clamped to travel with a 0.5 mm inset (`safety::clamp_jog`); agents get distance jogs only, capped by `agent_max_jog_mm` (default 100 mm); continuous jog exists only for people and needs a keep-alive every 0.5 s, else a dead-man sends jog-cancel | `safety::tests::jog_clamp`, `sim_service::jog_is_clamped_to_travel`, `sim_service::continuous_jog_stops_without_keepalive`, `sim_service::agent_motion_waits_for_approval` |
+| H4 | Lost connection mid-job | Controller keeps cutting what is buffered, or position becomes unknown | Missing status reports for 5 s or a closed link marks the machine disconnected and the job failed; nothing auto-resumes; the next pre-run check warns `connection_lost` until the machine is homed again | `sim_controller::lost_connection_is_reported` |
+| H5 | Spindle on during setup | Hand near a spinning bit while probing, homing or jogging | `probe` and `home` refuse while the spindle runs; agent `jog`, `goto` and `job_outline` refuse while the spindle runs; spindle-on and coolant-on are motion-class actions that need approval for agents | `sim_service::probe_xyz_sets_zero_on_the_plate` (refusal part) |
+| H6 | Agent acts without a person | An agent moves the machine while nobody watches | Every motion-class operation (jog, goto, home, run, resume, probe, spindle on, macro, motion console lines) from an agent waits for a person to approve it in the UI or with `xsender approve <id>` (`agent_confirm_motion`, default on, per machine). Settings changes from agents always need approval. Agents cannot call `approve`, `deny`, `policy_set` or `config_set` | `sim_service::agent_motion_waits_for_approval` |
+| H7 | Hold or stop is late | Stop waits behind queued lines while the machine keeps moving | Real-time bytes (hold, resume, reset, jog cancel, overrides) use their own channel and are written before any queued line (`controller::Actor::run`, biased select). Stop = hold, wait for the hold to finish, then soft reset and drop the queue. Hold and stop never need approval | `sim_service::hold_and_reset_work_with_a_full_queue`, `sim_controller::stop_halts_and_resets` |
+| H8 | Bad G-code mid-job | Controller rejects a line and the rest of the job runs out of context | A job line error holds the machine and pauses the job with the line number; `job_dry_run check=true` streams the file through controller check mode first | `sim_service::dry_run_check_mode_finds_bad_lines` |
+| H9 | Probe misses the plate | Bit drives into the plate or stock | Probing uses `G38.2` with a bounded distance; no touch = alarm and the routine stops before setting any offset | `sim_service::probe_fails_cleanly_without_contact` |
+| H10 | Start-from-line in the wrong state | Spindle off, wrong units or a plunge at the wrong place | Start-from-line restores units, plane, distance mode, WCS, feed, spindle and coolant, lifts to safe height, moves in XY, then plunges at feed | `sim_service::start_from_line_restores_state` |
+
+## Approval flow for agents
+
+1. The agent calls a motion tool, for example `jog`.
+2. xsender creates an approval request and shows it in the UI and in
+   `xsender approvals`. The MCP call waits up to two minutes.
+3. A person approves (UI button, or `xsender approve <id>`, which asks on the
+   terminal) or denies.
+4. If the wait ran out, the tool returns `APPROVAL_PENDING id=N`; the agent calls
+   the same tool again with `approval_id: N` after the person approves.
+
+To turn approval off for one machine (for example the simulator), a person runs:
+
+```sh
+xsender policy-off            # connected machine
+```
+
+## Residual risks
+
+- **A local agent with shell access can reach the daemon socket directly** and so
+  bypass the "agents cannot approve" rule. The rule stops an agent that uses the
+  MCP tools as intended; it is not a sandbox. Run agents without shell access, or
+  in a sandbox without access to `~/.xsender/xsender.sock`, when this matters.
+- **Machine travel comes from firmware settings.** Wrong `$130-$132` or `$23`
+  values make the bounds check wrong. Without homing, the check cannot run (the
+  pre-run report says so).
+- **Clamps and fixtures are invisible to xsender.** The envelope check protects
+  the machine frame, not the clamps; the outline and dry-run report help a person
+  check clearance.
+- **The emergency stop is the physical E-stop.** Software hold and reset depend on
+  a working link.

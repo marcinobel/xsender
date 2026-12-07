@@ -1,0 +1,1842 @@
+//! The operation catalogue: every action xsender can take, in one place.
+//!
+//! The CLI, the MCP server and the desktop UI all call [`Service::call`] with an
+//! operation name and JSON arguments, so what one front end can do, all can.
+//! Agent calls ([`Origin::Agent`]) pass through the approval gate for motion.
+
+use crate::codes;
+use crate::config::{self, Config, HistoryEntry, Macro, MachinePolicy, MaintenanceTask};
+use crate::controller::{Controller, Event, JobSpec, RunOptions};
+use crate::generators::{self, Corner, OutlineStyle, ProbeKind, ProbeStep, SurfacingParams};
+use crate::protocol::{self, rt};
+use crate::safety::{self, Preflight, Risk, ZeroTracker};
+use crate::state::{ConnState, JobState, MachineState};
+use crate::transport::{self, Target};
+use anyhow::{anyhow, bail, Context, Result};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::oneshot;
+use xsender_gcode::{fmt_num, AnalyzeOptions, FileInfo, Segment};
+
+/// Who is asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Ui,
+    Cli,
+    Agent,
+}
+
+/// One entry of the catalogue.
+#[derive(Debug, Clone, Serialize)]
+pub struct OpSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// Default risk; some operations raise or lower it from their arguments.
+    pub risk: Risk,
+    /// False for operations an agent must never call (approving its own requests,
+    /// changing safety rules).
+    pub agent_allowed: bool,
+    pub schema: Value,
+}
+
+fn schema<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(json!({"type": "object"}))
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Default)]
+pub struct NoArgs {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConnectArgs {
+    /// Serial port, e.g. /dev/tty.usbmodem1101 or COM3.
+    pub port: Option<String>,
+    /// Baud rate for serial (default 115200).
+    pub baud: Option<u32>,
+    /// host:port for a network controller or the simulator.
+    pub tcp: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AxesArgs {
+    /// Axis letters, e.g. "XYZ", "XY", "Z". Default: all.
+    pub axes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LineArgs {
+    /// One G-code line or $ command.
+    pub line: String,
+    /// Seconds to wait for the reply (default 30).
+    pub timeout_s: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LimitArgs {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct JogArgs {
+    /// Relative distances in mm.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+    /// Feed in mm/min (default: active jog preset).
+    pub feed: Option<f64>,
+    /// Wait until the move finishes (default true).
+    pub wait: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct JogContinuousArgs {
+    /// "x", "y" or "z"
+    pub axis: String,
+    /// +1 or -1
+    pub direction: f64,
+    pub feed: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GotoArgs {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+    /// Coordinates are machine coordinates (G53) instead of work coordinates.
+    #[serde(default)]
+    pub machine: bool,
+    /// Feed in mm/min; omitted = rapid.
+    pub feed: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetPosArgs {
+    /// Make the current position read these work coordinates.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WcsArgs {
+    /// 1 = G54 ... 6 = G59
+    pub wcs: u8,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OverrideArgs {
+    /// "feed", "rapid" or "spindle"
+    pub target: String,
+    /// "reset", "plus10", "minus10", "plus1", "minus1"; for rapid: "100", "50", "25".
+    /// Or give `value` (percent) instead.
+    pub action: Option<String>,
+    pub value: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SpindleArgs {
+    /// "cw", "ccw" or "off"
+    pub state: String,
+    pub rpm: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CoolantArgs {
+    pub flood: Option<bool>,
+    pub mist: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LaserTestArgs {
+    /// Spindle S value (power) for the test.
+    pub power: f64,
+    /// Seconds to fire.
+    pub seconds: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EnabledArgs {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PathArgs {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TextFileArgs {
+    pub name: String,
+    pub gcode: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FileLinesArgs {
+    /// 1-based first line (default 1).
+    pub from: Option<usize>,
+    /// Number of lines (default 50, max 2000).
+    pub count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FileSaveArgs {
+    /// Path to write; default the loaded file's path.
+    pub path: Option<String>,
+    /// New program text; default the loaded program.
+    pub gcode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DryRunArgs {
+    /// Also stream the file through controller check mode ($C) to catch errors.
+    #[serde(default)]
+    pub check: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunArgs {
+    /// 1-based line to start from (default 1). Modal state is restored first.
+    pub start_line: Option<usize>,
+    /// Run even when the pre-run check blocks (not available to agents).
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OutlineArgs {
+    /// "square" (default) or "detailed"
+    pub style: Option<OutlineStyle>,
+    /// mm/min; 0 = rapid. Default from settings.
+    pub feed: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeArgs {
+    /// z, xyz, xy, x or y
+    pub kind: ProbeKind,
+    /// Stock corner the plate sits on (default front_left).
+    pub corner: Option<Corner>,
+    /// Override plate Z thickness (mm).
+    pub z_thickness: Option<f64>,
+    /// Override plate XY wall thickness (mm).
+    pub xy_thickness: Option<f64>,
+    /// Override bit diameter (mm).
+    pub bit_diameter: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NameArgs {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MacroSaveArgs {
+    pub name: String,
+    pub gcode: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FilterArgs {
+    /// Text to match in setting number, name or help.
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsSetArgs {
+    /// Setting number, e.g. 110.
+    pub key: u32,
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PatchArgs {
+    /// JSON object merged into the stored settings.
+    pub patch: Value,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PolicySetArgs {
+    /// Machine key (connection string); default the connected machine.
+    pub machine: Option<String>,
+    pub policy: MachinePolicy,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SurfacingArgs {
+    #[serde(flatten)]
+    pub params: SurfacingParams,
+    /// Load the result as the current file (default true).
+    pub load: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CalibrateArgs {
+    /// "x", "y" or "z"
+    pub axis: String,
+    /// Distance the machine was told to move (mm).
+    pub commanded_mm: f64,
+    /// Distance it really moved (mm), measured.
+    pub measured_mm: f64,
+    /// Write the new steps/mm to the firmware.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SquaringArgs {
+    /// Measured diagonal from point 1 to point 3 (mm).
+    pub diagonal_a: f64,
+    /// Measured diagonal from point 2 to point 4 (mm).
+    pub diagonal_b: f64,
+    /// Side lengths of the marked rectangle (mm).
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CodeArgs {
+    pub code: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct IdArgs {
+    pub id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MaintenanceArgs {
+    pub tasks: Vec<MaintenanceTask>,
+}
+
+/// Every operation, in catalogue order.
+pub fn catalog() -> Vec<OpSpec> {
+    use Risk::*;
+    macro_rules! op {
+        ($name:literal, $args:ty, $risk:expr, $agent:expr, $sum:literal) => {
+            OpSpec { name: $name, summary: $sum, risk: $risk, agent_allowed: $agent, schema: schema::<$args>() }
+        };
+    }
+    vec![
+        op!("ports_list", NoArgs, Safe, true, "List serial/USB ports."),
+        op!("connect", ConnectArgs, Safe, true, "Connect to a controller by serial port or TCP address (default: last used)."),
+        op!("disconnect", NoArgs, Safe, true, "Disconnect from the controller."),
+        op!("status", NoArgs, Safe, true, "Full machine state: connection, position, job, alarm, loaded file, pending approvals."),
+        op!("home", AxesArgs, Motion, true, "Home the machine ($H) or single axes ($HX...)."),
+        op!("unlock", NoArgs, Safe, true, "Clear an alarm lock ($X). Use only when the position is known to be right."),
+        op!("soft_reset", NoArgs, Safe, true, "Soft reset the controller (stops everything immediately)."),
+        op!("feed_hold", NoArgs, Safe, true, "Feed hold: decelerate and pause motion."),
+        op!("cycle_start", NoArgs, Motion, true, "Cycle start: resume from a hold."),
+        op!("sleep", NoArgs, Safe, true, "Put the controller to sleep ($SLP)."),
+        op!("console_send", LineArgs, Safe, true, "Send one line to the controller and return its reply. Motion lines need approval for agents."),
+        op!("console_log", LimitArgs, Safe, true, "Recent console traffic (sent and received)."),
+        op!("jog", JogArgs, Motion, true, "Jog by a relative distance (mm). Clamped to machine travel."),
+        op!("jog_continuous", JogContinuousArgs, Motion, false, "Start a continuous jog that stops unless jog_keepalive is called every 0.5 s (UI hold-to-jog)."),
+        op!("jog_keepalive", NoArgs, Safe, false, "Keep a continuous jog going."),
+        op!("jog_stop", NoArgs, Safe, true, "Cancel any jog now."),
+        op!("goto", GotoArgs, Motion, true, "Move to a position. Lifts to safe height first, then XY, then Z."),
+        op!("goto_zero", AxesArgs, Motion, true, "Move to work zero on the given axes (default XY), safe height first."),
+        op!("park", NoArgs, Motion, true, "Move to the saved park position."),
+        op!("park_set", NoArgs, Safe, true, "Save the current machine position as the park position."),
+        op!("zero", AxesArgs, Safe, true, "Set work zero at the current position for the given axes (default all)."),
+        op!("set_position", SetPosArgs, Safe, true, "Make the current position read the given work coordinates."),
+        op!("wcs_select", WcsArgs, Safe, true, "Select work coordinate system 1-6 (G54-G59)."),
+        op!("offsets", NoArgs, Safe, true, "Read all work offsets ($#)."),
+        op!("override", OverrideArgs, Safe, true, "Feed, rapid or spindle override."),
+        op!("spindle", SpindleArgs, Motion, true, "Spindle on (cw/ccw) at rpm, or off."),
+        op!("coolant", CoolantArgs, Motion, true, "Flood/mist coolant on or off."),
+        op!("laser_test", LaserTestArgs, Motion, true, "Fire the laser at low power for a few seconds (laser mode)."),
+        op!("laser_mode", EnabledArgs, Settings, true, "Switch laser mode ($32) on or off."),
+        op!("file_load", PathArgs, Safe, true, "Load a G-code file from disk and analyse it."),
+        op!("file_load_text", TextFileArgs, Safe, true, "Load G-code given as text."),
+        op!("file_info", NoArgs, Safe, true, "Loaded file summary: size, bounds, time, tools, warnings."),
+        op!("file_lines", FileLinesArgs, Safe, true, "Read lines of the loaded program."),
+        op!("file_save", FileSaveArgs, Safe, true, "Save (edited) G-code to disk and reload it."),
+        op!("file_unload", NoArgs, Safe, true, "Unload the current file."),
+        op!("recent_files", NoArgs, Safe, true, "Recently loaded files."),
+        op!("job_dry_run", DryRunArgs, Safe, true, "Pre-run check with no motion: work envelope, machine limits, warnings; optional controller check mode."),
+        op!("job_run", RunArgs, Motion, true, "Run the loaded file (optionally from a line). Blocked if the pre-run check fails."),
+        op!("job_pause", NoArgs, Safe, true, "Pause the job (feed hold)."),
+        op!("job_resume", NoArgs, Motion, true, "Resume a paused job."),
+        op!("job_stop", NoArgs, Safe, true, "Stop the job: hold, then reset."),
+        op!("job_status", NoArgs, Safe, true, "Job progress: state, lines, time, pause reason, errors."),
+        op!("job_outline", OutlineArgs, Motion, true, "Trace the job outline at safe height."),
+        op!("probe", ProbeArgs, Motion, true, "Probe with a touch plate: z, xyz, xy, x or y. Sets work zero."),
+        op!("probe_test", NoArgs, Safe, true, "Report whether the probe input is triggered now (continuity check)."),
+        op!("macro_list", NoArgs, Safe, true, "List macros."),
+        op!("macro_save", MacroSaveArgs, Safe, true, "Create or replace a macro."),
+        op!("macro_delete", NameArgs, Safe, true, "Delete a macro."),
+        op!("macro_run", NameArgs, Motion, true, "Run a macro. Variables: [posx] [posy] [posz] [mposx] [mposy] [mposz] [xmin] [xmax] [ymin] [ymax] [zmin] [zmax] [tool]; a line `%wait` waits for idle."),
+        op!("macro_export", PathArgs, Safe, true, "Export macros to a JSON file."),
+        op!("macro_import", PathArgs, Safe, true, "Import macros from a JSON file (merged by name)."),
+        op!("settings_list", FilterArgs, Safe, true, "Firmware $ settings with names and help."),
+        op!("settings_set", SettingsSetArgs, Settings, true, "Change one firmware setting."),
+        op!("settings_export", PathArgs, Safe, true, "Save firmware settings to a file."),
+        op!("settings_import", PathArgs, Settings, true, "Apply firmware settings from a file."),
+        op!("settings_restore_defaults", NoArgs, Settings, true, "Restore firmware settings to firmware defaults ($RST=$)."),
+        op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, units, shortcuts...)."),
+        op!("config_set", PatchArgs, Safe, false, "Change xsender settings (JSON merge)."),
+        op!("policy_get", NoArgs, Safe, true, "Safety rules for the connected machine."),
+        op!("policy_set", PolicySetArgs, Safe, false, "Change safety rules for a machine (e.g. turn agent motion approval off)."),
+        op!("approvals_list", NoArgs, Safe, true, "Agent requests waiting for a person."),
+        op!("approve", IdArgs, Safe, false, "Approve an agent request."),
+        op!("deny", IdArgs, Safe, false, "Deny an agent request."),
+        op!("surfacing_generate", SurfacingArgs, Safe, true, "Generate a surfacing job (zigzag or spiral) and load it."),
+        op!("calibrate_steps", CalibrateArgs, Safe, true, "Compute corrected steps/mm from a measured move; optionally apply."),
+        op!("squaring_calc", SquaringArgs, Safe, true, "Compute XY skew from measured diagonals."),
+        op!("alarm_help", CodeArgs, Safe, true, "Explain an alarm code (or list all)."),
+        op!("error_help", CodeArgs, Safe, true, "Explain an error code (or list all)."),
+        op!("stats", NoArgs, Safe, true, "Job totals: count, cutting time, average, longest, per machine."),
+        op!("history", LimitArgs, Safe, true, "Job, alarm and error history."),
+        op!("history_clear", NoArgs, Safe, false, "Clear history."),
+        op!("maintenance_list", NoArgs, Safe, true, "Maintenance tasks and hours since last service."),
+        op!("maintenance_set", MaintenanceArgs, Safe, true, "Replace the maintenance task list."),
+        op!("maintenance_reset", NameArgs, Safe, true, "Mark a maintenance task done (reset its timer)."),
+        op!("diagnostics", PathArgs, Safe, true, "Write a diagnostics bundle (state, settings, alarms, console, file info) to a JSON file."),
+    ]
+}
+
+pub fn find_op(name: &str) -> Option<OpSpec> {
+    catalog().into_iter().find(|o| o.name == name)
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConsoleLine {
+    /// Unix milliseconds.
+    pub t: u64,
+    pub dir: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ApprovalInfo {
+    pub id: u64,
+    pub op: String,
+    pub summary: String,
+    pub args: Value,
+    pub age_s: f64,
+    /// pending, approved
+    pub state: String,
+}
+
+struct Approval {
+    id: u64,
+    op: String,
+    summary: String,
+    args: Value,
+    created: Instant,
+    approved: bool,
+    waiter: Option<oneshot::Sender<bool>>,
+}
+
+/// The loaded program.
+#[derive(Clone)]
+pub struct LoadedFile {
+    pub name: String,
+    pub path: Option<String>,
+    pub lines: Arc<Vec<String>>,
+    pub info: FileInfo,
+    pub segments: Arc<Vec<Segment>>,
+}
+
+struct Inner {
+    ctl: Controller,
+    cfg: Mutex<Config>,
+    file: Mutex<Option<LoadedFile>>,
+    zeros: Mutex<ZeroTracker>,
+    approvals: Mutex<Vec<Approval>>,
+    console: Mutex<VecDeque<ConsoleLine>>,
+    next_id: AtomicU64,
+    jog_deadline: Mutex<Option<Instant>>,
+    file_rev: AtomicU64,
+}
+
+#[derive(Clone)]
+pub struct Service {
+    inner: Arc<Inner>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
+    let v = if v.is_null() { json!({}) } else { v };
+    serde_json::from_value(v).map_err(|e| anyhow!("bad arguments: {e}"))
+}
+
+const T30: Duration = Duration::from_secs(30);
+
+impl Service {
+    pub fn new(ctl: Controller) -> Self {
+        let inner = Arc::new(Inner {
+            ctl,
+            cfg: Mutex::new(Config::load()),
+            file: Mutex::new(None),
+            zeros: Mutex::new(ZeroTracker::default()),
+            approvals: Mutex::new(vec![]),
+            console: Mutex::new(VecDeque::new()),
+            next_id: AtomicU64::new(1),
+            jog_deadline: Mutex::new(None),
+            file_rev: AtomicU64::new(0),
+        });
+        let svc = Service { inner };
+        svc.spawn_watchers();
+        svc
+    }
+
+    pub fn controller(&self) -> &Controller {
+        &self.inner.ctl
+    }
+    pub fn config(&self) -> Config {
+        self.inner.cfg.lock().unwrap().clone()
+    }
+    pub fn loaded_file(&self) -> Option<LoadedFile> {
+        self.inner.file.lock().unwrap().clone()
+    }
+    /// Increments each time a different program is loaded (for the UI cache).
+    pub fn file_revision(&self) -> u64 {
+        self.inner.file_rev.load(Ordering::Relaxed)
+    }
+
+    fn spawn_watchers(&self) {
+        let me = self.clone();
+        let mut ev = self.inner.ctl.subscribe();
+        tokio::spawn(async move {
+            let mut job_started: Option<(Instant, String)> = None;
+            loop {
+                let e = match ev.recv().await {
+                    Ok(e) => e,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                match &e {
+                    Event::Console { dir, text } => {
+                        let mut c = me.inner.console.lock().unwrap();
+                        c.push_back(ConsoleLine { t: now_ms(), dir: dir.clone(), text: text.clone() });
+                        while c.len() > 2000 {
+                            c.pop_front();
+                        }
+                    }
+                    Event::Alarm { code, title, .. } => {
+                        config::append_history(&HistoryEntry {
+                            at: now_ms() / 1000,
+                            kind: "alarm".into(),
+                            name: format!("ALARM:{code} {title}"),
+                            state: "alarm".into(),
+                            seconds: 0.0,
+                            machine: me.machine_key(),
+                        });
+                    }
+                    Event::Job { state, .. } => match state {
+                        JobState::Running if job_started.is_none() => {
+                            let name = me.inner.ctl.state().job.name.unwrap_or_default();
+                            job_started = Some((Instant::now(), name));
+                        }
+                        JobState::Completed | JobState::Stopped | JobState::Failed => {
+                            let st = me.inner.ctl.state();
+                            let secs = st.job.elapsed_seconds;
+                            let (_, name) = job_started.take().unwrap_or((Instant::now(), st.job.name.clone().unwrap_or_default()));
+                            if st.connection.state == ConnState::Disconnected {
+                                me.inner.zeros.lock().unwrap().connection_lost_during_job = true;
+                            }
+                            config::append_history(&HistoryEntry {
+                                at: now_ms() / 1000,
+                                kind: "job".into(),
+                                name,
+                                state: format!("{state:?}").to_lowercase(),
+                                seconds: secs,
+                                machine: me.machine_key(),
+                            });
+                            if !st.job.check_mode {
+                                let mut m = config::load_maintenance();
+                                for t in &mut m {
+                                    t.hours_since_reset += secs / 3600.0;
+                                }
+                                let _ = config::save_maintenance(&m);
+                            }
+                            let stop = me.config().automations.on_stop;
+                            if !stop.trim().is_empty() && st.connection.state == ConnState::Connected {
+                                let m2 = me.clone();
+                                tokio::spawn(async move {
+                                    let _ = m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await;
+                                    for l in stop.lines() {
+                                        let l = xsender_gcode::clean_line(l);
+                                        if !l.is_empty() {
+                                            let _ = m2.inner.ctl.send_line(l, T30).await;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        });
+        // Dead-man for continuous jogs.
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let expired = {
+                    let mut d = me.inner.jog_deadline.lock().unwrap();
+                    match *d {
+                        Some(t) if Instant::now() > t => {
+                            *d = None;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if expired {
+                    let _ = me.inner.ctl.realtime(rt::JOG_CANCEL);
+                }
+            }
+        });
+    }
+
+    fn machine_key(&self) -> String {
+        self.inner.ctl.state().connection.target.map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    fn policy(&self) -> MachinePolicy {
+        let t = self.inner.ctl.state().connection.target;
+        self.inner.cfg.lock().unwrap().policy(t.as_ref())
+    }
+
+    /// Risk of a specific call (some ops depend on their arguments).
+    fn risk_of(&self, spec: &OpSpec, a: &Value) -> Risk {
+        match spec.name {
+            "console_send" => safety::classify_line(a.get("line").and_then(|v| v.as_str()).unwrap_or("")),
+            "spindle" if a.get("state").and_then(|v| v.as_str()) == Some("off") => Risk::Safe,
+            "coolant" if a.get("flood") != Some(&json!(true)) && a.get("mist") != Some(&json!(true)) => Risk::Safe,
+            "calibrate_steps" if a.get("apply") == Some(&json!(true)) => Risk::Settings,
+            _ => spec.risk,
+        }
+    }
+
+    /// Runs one operation.
+    pub async fn call(&self, name: &str, a: Value, origin: Origin) -> Result<Value> {
+        let spec = find_op(name).ok_or_else(|| anyhow!("unknown operation `{name}` (see `xsender ops`)"))?;
+        if origin == Origin::Agent && !spec.agent_allowed {
+            bail!("`{name}` is reserved for a person (UI or CLI); agents cannot call it");
+        }
+        let mut a = if a.is_null() { json!({}) } else { a };
+        let approval_id = a.as_object_mut().and_then(|o| o.remove("approval_id")).and_then(|v| v.as_u64());
+        if origin == Origin::Agent {
+            let risk = self.risk_of(&spec, &a);
+            let policy = self.policy();
+            let needs = match risk {
+                Risk::Safe => false,
+                Risk::Motion => policy.agent_confirm_motion,
+                Risk::Settings => true,
+            };
+            if needs {
+                self.gate(name, &a, approval_id, &policy).await?;
+            }
+        }
+        self.dispatch(name, a, origin).await
+    }
+
+    async fn gate(&self, op: &str, a: &Value, approval_id: Option<u64>, policy: &MachinePolicy) -> Result<()> {
+        // A request approved earlier: consume it if it matches.
+        if let Some(id) = approval_id {
+            let mut ap = self.inner.approvals.lock().unwrap();
+            if let Some(pos) = ap.iter().position(|x| x.id == id) {
+                if ap[pos].op == op && &ap[pos].args == a {
+                    if ap[pos].approved {
+                        ap.remove(pos);
+                        return Ok(());
+                    }
+                } else {
+                    bail!("approval {id} was for a different request");
+                }
+            } else {
+                bail!("approval {id} not found (expired, denied or already used)");
+            }
+        }
+        let summary = self.describe(op, a);
+        let (tx, rx) = oneshot::channel();
+        let id = match approval_id {
+            Some(id) => {
+                let mut ap = self.inner.approvals.lock().unwrap();
+                let x = ap.iter_mut().find(|x| x.id == id).unwrap();
+                x.waiter = Some(tx);
+                id
+            }
+            None => {
+                let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+                self.inner.approvals.lock().unwrap().push(Approval {
+                    id,
+                    op: op.into(),
+                    summary: summary.clone(),
+                    args: a.clone(),
+                    created: Instant::now(),
+                    approved: false,
+                    waiter: Some(tx),
+                });
+                self.inner.ctl.emit(Event::Approval { id, op: op.into(), summary: summary.clone(), state: "pending".into() });
+                id
+            }
+        };
+        let wait = Duration::from_secs(policy.approval_timeout_s.min(120));
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(true)) => {
+                self.inner.approvals.lock().unwrap().retain(|x| x.id != id);
+                Ok(())
+            }
+            Ok(_) => bail!("a person denied this request (approval {id}): {summary}"),
+            Err(_) => {
+                let expired = {
+                    let mut ap = self.inner.approvals.lock().unwrap();
+                    let old = ap.iter().find(|x| x.id == id).map(|x| x.created.elapsed().as_secs() > policy.approval_timeout_s).unwrap_or(true);
+                    if old {
+                        ap.retain(|x| x.id != id);
+                    }
+                    old
+                };
+                if expired {
+                    self.inner.ctl.emit(Event::Approval { id, op: op.into(), summary: summary.clone(), state: "expired".into() });
+                    bail!("approval {id} expired with no answer: {summary}");
+                }
+                bail!(
+                    "APPROVAL_PENDING id={id}: a person must approve \"{summary}\" in the xsender window or with `xsender approve {id}`. \
+                     Then call `{op}` again with the same arguments plus \"approval_id\": {id}."
+                )
+            }
+        }
+    }
+
+    fn describe(&self, op: &str, a: &Value) -> String {
+        let st = self.inner.ctl.state();
+        let pos = st.status.wpos;
+        match op {
+            "job_run" => {
+                let f = self.loaded_file();
+                match f {
+                    Some(f) => {
+                        let b = f.info.bounds.map(|b| {
+                            format!(
+                                "X {}..{} Y {}..{} Z {}..{}",
+                                fmt_num(b.min[0]), fmt_num(b.max[0]), fmt_num(b.min[1]), fmt_num(b.max[1]), fmt_num(b.min[2]), fmt_num(b.max[2])
+                            )
+                        });
+                        format!(
+                            "run '{}' from line {} – work envelope {} – about {:.0} min",
+                            f.name,
+                            a.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1),
+                            b.unwrap_or_else(|| "none".into()),
+                            f.info.estimated_seconds / 60.0
+                        )
+                    }
+                    None => "run job (no file loaded)".into(),
+                }
+            }
+            _ => format!(
+                "{op} {} (machine at work X{} Y{} Z{}, state {})",
+                serde_json::to_string(a).unwrap_or_default(),
+                fmt_num(pos[0]),
+                fmt_num(pos[1]),
+                fmt_num(pos[2]),
+                st.status.state
+            ),
+        }
+    }
+
+    pub fn approvals(&self) -> Vec<ApprovalInfo> {
+        self.inner
+            .approvals
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x| ApprovalInfo {
+                id: x.id,
+                op: x.op.clone(),
+                summary: x.summary.clone(),
+                args: x.args.clone(),
+                age_s: x.created.elapsed().as_secs_f64(),
+                state: if x.approved { "approved".into() } else { "pending".into() },
+            })
+            .collect()
+    }
+
+    fn decide(&self, id: u64, yes: bool) -> Result<Value> {
+        let mut ap = self.inner.approvals.lock().unwrap();
+        let pos = ap.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("no pending approval {id}"))?;
+        let op = ap[pos].op.clone();
+        let summary = ap[pos].summary.clone();
+        if yes {
+            ap[pos].approved = true;
+            if let Some(w) = ap[pos].waiter.take() {
+                let _ = w.send(true);
+            }
+        } else {
+            let mut x = ap.remove(pos);
+            if let Some(w) = x.waiter.take() {
+                let _ = w.send(false);
+            }
+        }
+        drop(ap);
+        let state = if yes { "approved" } else { "denied" };
+        self.inner.ctl.emit(Event::Approval { id, op, summary, state: state.into() });
+        Ok(json!({ "id": id, "state": state }))
+    }
+
+    async fn send(&self, line: &str) -> Result<crate::controller::Reply> {
+        self.inner.ctl.send_line(line, T30).await
+    }
+
+    /// Waits until queued motion is done and the machine is idle.
+    async fn sync(&self) -> Result<()> {
+        self.inner.ctl.send_line("G4 P0", Duration::from_secs(120)).await?;
+        // The dwell is acknowledged once motion is done; wait for a status report
+        // sent after that so position and state are current.
+        let seq = self.inner.ctl.state().status.seq;
+        let _ = self.inner.ctl.realtime(rt::STATUS);
+        self.inner.ctl.wait_for(Duration::from_secs(120), |s| s.status.seq > seq && (s.is_idle() || s.status.state == "Alarm")).await?;
+        if self.inner.ctl.state().status.state == "Alarm" {
+            bail!("machine went into alarm");
+        }
+        Ok(())
+    }
+
+    fn require_connected(&self) -> Result<MachineState> {
+        let st = self.inner.ctl.state();
+        if st.connection.state != ConnState::Connected {
+            bail!("not connected");
+        }
+        Ok(st)
+    }
+
+    fn require_spindle_off(&self, st: &MachineState, what: &str) -> Result<()> {
+        if st.status.accessories.spindle_cw || st.status.accessories.spindle_ccw {
+            bail!("refusing to {what} while the spindle is on; turn it off first (spindle state=off)");
+        }
+        Ok(())
+    }
+
+    fn limits(&self, st: &MachineState) -> Option<xsender_gcode::Bounds> {
+        let homing = st.setting_f64(22).map(|v| v != 0.0).unwrap_or(false);
+        if homing && !st.status.homed {
+            return None;
+        }
+        safety::machine_limits(st)
+    }
+
+    /// Machine Z for "safe height", if travel is known.
+    fn safe_machine_z(&self, st: &MachineState) -> Option<f64> {
+        let l = self.limits(st)?;
+        if !st.status.homed {
+            return None;
+        }
+        Some(l.max[2] - self.config().safe_height)
+    }
+
+    async fn lift_to_safe(&self) -> Result<()> {
+        let st = self.inner.ctl.state();
+        if let Some(z) = self.safe_machine_z(&st) {
+            if st.status.mpos[2] < z {
+                self.send(&format!("G53 G0 Z{}", fmt_num(z))).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn load_text(&self, name: String, path: Option<String>, text: &str) -> Result<FileInfo> {
+        let st = self.inner.ctl.state();
+        if st.job_active() {
+            bail!("cannot load a file while a job is running");
+        }
+        let rapid = st.setting_f64(110).unwrap_or(3000.0).min(st.setting_f64(111).unwrap_or(3000.0));
+        let an = xsender_gcode::analyze(text, &AnalyzeOptions { rapid_rate: rapid.max(100.0), keep_segments: true });
+        let info = an.info.clone();
+        let lines = Arc::new(an.lines);
+        let lf = LoadedFile { name: name.clone(), path: path.clone(), lines: lines.clone(), info: info.clone(), segments: Arc::new(an.segments) };
+        *self.inner.file.lock().unwrap() = Some(lf);
+        self.inner.file_rev.fetch_add(1, Ordering::Relaxed);
+        if let Some(p) = path {
+            let mut c = self.inner.cfg.lock().unwrap();
+            c.recent_files.retain(|x| x != &p);
+            c.recent_files.insert(0, p);
+            c.recent_files.truncate(10);
+            let _ = c.save();
+        }
+        let spec = JobSpec { name, lines, estimated_seconds: info.estimated_seconds };
+        self.inner.ctl.load(spec).await?;
+        Ok(info)
+    }
+
+    fn file_summary(&self) -> Value {
+        match self.loaded_file() {
+            Some(f) => json!({ "name": f.name, "path": f.path, "info": f.info }),
+            None => Value::Null,
+        }
+    }
+
+    fn preflight(&self) -> Result<Preflight> {
+        let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+        let st = self.inner.ctl.state();
+        let z = self.inner.zeros.lock().unwrap().clone();
+        Ok(safety::preflight(&f.info, &st, &self.policy(), &z))
+    }
+
+    async fn dispatch(&self, name: &str, a: Value, origin: Origin) -> Result<Value> {
+        let ctl = &self.inner.ctl;
+        match name {
+            "ports_list" => Ok(json!(transport::list_ports())),
+            "connect" => {
+                let x: ConnectArgs = args(a)?;
+                let target = if let Some(t) = x.tcp {
+                    Target::Tcp { address: t }
+                } else if let Some(p) = x.port {
+                    Target::Serial { port: p, baud: x.baud.unwrap_or(115200) }
+                } else {
+                    self.config().last_target.ok_or_else(|| anyhow!("give `port` or `tcp` (no previous connection saved)"))?
+                };
+                ctl.connect(target.clone()).await?;
+                {
+                    let mut c = self.inner.cfg.lock().unwrap();
+                    c.last_target = Some(target);
+                    let _ = c.save();
+                }
+                *self.inner.zeros.lock().unwrap() = ZeroTracker::default();
+                let st = ctl.state();
+                Ok(json!({ "connected": true, "firmware": st.connection.firmware, "version": st.connection.version, "state": st.status.state, "alarm": st.alarm }))
+            }
+            "disconnect" => {
+                ctl.disconnect().await?;
+                Ok(json!({ "connected": false }))
+            }
+            "status" => {
+                let st = ctl.state();
+                Ok(json!({
+                    "machine": st,
+                    "file": self.file_summary(),
+                    "zeroed_since_home": self.inner.zeros.lock().unwrap().zeroed_since_home,
+                    "approvals": self.approvals(),
+                    "policy": self.policy(),
+                }))
+            }
+            "home" => {
+                let x: AxesArgs = args(a)?;
+                let st = self.require_connected()?;
+                self.require_spindle_off(&st, "home")?;
+                let cmd = match x.axes.as_deref().map(|s| s.to_uppercase()) {
+                    Some(ax) if !ax.is_empty() && ax != "XYZ" => {
+                        let mut last = None;
+                        for c in ax.chars().filter(|c| "XYZA".contains(*c)) {
+                            last = Some(ctl.send_line(format!("$H{c}"), Duration::from_secs(180)).await?);
+                        }
+                        let _ = last;
+                        String::new()
+                    }
+                    _ => "$H".into(),
+                };
+                if !cmd.is_empty() {
+                    ctl.send_line(cmd, Duration::from_secs(180)).await?;
+                }
+                let st = ctl.wait_for(T30, |s| s.status.state != "Home").await?;
+                if st.status.state == "Alarm" {
+                    bail!("homing failed: {:?}", st.alarm);
+                }
+                self.inner.zeros.lock().unwrap().zeroed_since_home = [false; 3];
+                self.inner.zeros.lock().unwrap().connection_lost_during_job = false;
+                Ok(json!({ "homed": true, "mpos": st.status.mpos }))
+            }
+            "unlock" => {
+                self.require_connected()?;
+                let r = self.send("$X").await?;
+                Ok(json!({ "reply": r.lines }))
+            }
+            "soft_reset" => {
+                ctl.realtime(rt::RESET)?;
+                Ok(json!({ "sent": "soft reset" }))
+            }
+            "feed_hold" => {
+                ctl.realtime(rt::HOLD)?;
+                if ctl.state().job.state == JobState::Running {
+                    ctl.pause().await?;
+                }
+                Ok(json!({ "sent": "feed hold" }))
+            }
+            "cycle_start" => {
+                if ctl.state().job.state == JobState::Paused {
+                    ctl.resume().await?;
+                } else {
+                    ctl.realtime(rt::RESUME)?;
+                }
+                Ok(json!({ "sent": "cycle start" }))
+            }
+            "sleep" => {
+                self.send("$SLP").await?;
+                Ok(json!({ "sleeping": true }))
+            }
+            "console_send" => {
+                let x: LineArgs = args(a)?;
+                self.require_connected()?;
+                let line = x.line.trim().to_string();
+                if line.len() == 1 && matches!(line.as_bytes()[0], b'!' | b'~' | b'?') {
+                    ctl.realtime(line.as_bytes()[0])?;
+                    return Ok(json!({ "sent_realtime": line }));
+                }
+                if safety::classify_line(&line) == Risk::Motion {
+                    let st = ctl.state();
+                    if line.to_uppercase().starts_with("$H") {
+                        self.require_spindle_off(&st, "home")?;
+                    }
+                }
+                let t = Duration::from_secs_f64(x.timeout_s.unwrap_or(30.0).clamp(0.1, 3600.0));
+                let r = ctl.send_line(line.clone(), t).await?;
+                if line.to_uppercase().starts_with("G10") || line.to_uppercase().starts_with("G92") {
+                    self.mark_zeroed(&line);
+                }
+                Ok(json!({ "reply": r.lines }))
+            }
+            "console_log" => {
+                let x: LimitArgs = args(a)?;
+                let n = x.limit.unwrap_or(100).min(2000);
+                let c = self.inner.console.lock().unwrap();
+                let v: Vec<&ConsoleLine> = c.iter().rev().take(n).collect::<Vec<_>>().into_iter().rev().collect();
+                Ok(json!(v))
+            }
+            "jog" => {
+                let x: JogArgs = args(a)?;
+                let st = self.require_connected()?;
+                let delta = [x.x.unwrap_or(0.0), x.y.unwrap_or(0.0), x.z.unwrap_or(0.0)];
+                if delta.iter().all(|d| *d == 0.0) {
+                    bail!("give at least one of x, y, z");
+                }
+                let policy = self.policy();
+                if origin == Origin::Agent {
+                    self.require_spindle_off(&st, "jog")?;
+                    let len = (delta[0].powi(2) + delta[1].powi(2) + delta[2].powi(2)).sqrt();
+                    if len > policy.agent_max_jog_mm {
+                        bail!("jog of {len:.1} mm is longer than this machine allows agents ({} mm); use goto or several jogs", policy.agent_max_jog_mm);
+                    }
+                }
+                let cfg = self.config();
+                let limits = if cfg.jog.clamp_to_limits { self.limits(&st) } else { None };
+                let d = safety::clamp_jog(st.status.mpos, delta, limits);
+                let clamped = d != delta;
+                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed));
+                let mut cmd = String::from("$J=G21 G91");
+                for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
+                    if d[i] != 0.0 {
+                        cmd.push_str(&format!(" {l}{}", fmt_num(d[i])));
+                    }
+                }
+                if d.iter().all(|v| v.abs() < 1e-9) {
+                    return Ok(json!({ "moved": false, "reason": "already at the travel limit" }));
+                }
+                cmd.push_str(&format!(" F{}", fmt_num(feed)));
+                self.send(&cmd).await?;
+                if x.wait.unwrap_or(true) {
+                    ctl.wait_for(Duration::from_millis(600), |s| s.status.state == "Jog").await.ok();
+                    ctl.wait_for(Duration::from_secs(300), |s| s.status.state != "Jog").await?;
+                }
+                let st = ctl.state();
+                Ok(json!({ "moved": true, "clamped_to_limits": clamped, "delta": d, "wpos": st.status.wpos, "mpos": st.status.mpos }))
+            }
+            "jog_continuous" => {
+                let x: JogContinuousArgs = args(a)?;
+                let st = self.require_connected()?;
+                let axis = match x.axis.to_lowercase().as_str() { "x" => 0, "y" => 1, "z" => 2, _ => bail!("axis must be x, y or z") };
+                let mut delta = [0.0; 3];
+                delta[axis] = x.direction.signum() * 10000.0;
+                let limits = self.limits(&st);
+                let d = if limits.is_some() { safety::clamp_jog(st.status.mpos, delta, limits) } else { let mut d = [0.0; 3]; d[axis] = x.direction.signum() * 1000.0; d };
+                if d[axis].abs() < 1e-6 {
+                    return Ok(json!({ "moved": false, "reason": "at travel limit" }));
+                }
+                let cfg = self.config();
+                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed));
+                *self.inner.jog_deadline.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
+                let l = ['X', 'Y', 'Z'][axis];
+                self.send(&format!("$J=G21 G91 {l}{} F{}", fmt_num(d[axis]), fmt_num(feed))).await?;
+                Ok(json!({ "jogging": true, "axis": l.to_string(), "watchdog_ms": 500 }))
+            }
+            "jog_keepalive" => {
+                let mut dl = self.inner.jog_deadline.lock().unwrap();
+                if dl.is_some() {
+                    *dl = Some(Instant::now() + Duration::from_millis(500));
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "jog_stop" => {
+                *self.inner.jog_deadline.lock().unwrap() = None;
+                ctl.realtime(rt::JOG_CANCEL)?;
+                Ok(json!({ "sent": "jog cancel" }))
+            }
+            "goto" => {
+                let x: GotoArgs = args(a)?;
+                let st = self.require_connected()?;
+                if origin == Origin::Agent {
+                    self.require_spindle_off(&st, "move")?;
+                }
+                if x.x.is_none() && x.y.is_none() && x.z.is_none() {
+                    bail!("give at least one of x, y, z");
+                }
+                // Check the target against travel.
+                if let Some(l) = self.limits(&st) {
+                    let base = if x.machine { [0.0; 3] } else { st.status.wco };
+                    for (i, v) in [x.x, x.y, x.z].iter().enumerate() {
+                        if let Some(v) = v {
+                            let m = v + base[i];
+                            if m < l.min[i] - 1e-3 || m > l.max[i] + 1e-3 {
+                                bail!("target {} = {} is outside machine travel ({}..{} machine)", ['X', 'Y', 'Z'][i], v, l.min[i], l.max[i]);
+                            }
+                        }
+                    }
+                }
+                let pre = if x.machine { "G53 " } else { "G90 " };
+                let mv = match x.feed { Some(f) => format!("G1 F{}", fmt_num(self.cap_feed(&st, f))), None => "G0".into() };
+                if x.x.is_some() || x.y.is_some() {
+                    self.lift_to_safe().await?;
+                    let mut l = format!("{pre}{mv}");
+                    if let Some(v) = x.x { l.push_str(&format!(" X{}", fmt_num(v))); }
+                    if let Some(v) = x.y { l.push_str(&format!(" Y{}", fmt_num(v))); }
+                    self.send(&l).await?;
+                }
+                if let Some(z) = x.z {
+                    self.send(&format!("{pre}{mv} Z{}", fmt_num(z))).await?;
+                }
+                self.sync().await?;
+                let st = ctl.state();
+                Ok(json!({ "wpos": st.status.wpos, "mpos": st.status.mpos }))
+            }
+            "goto_zero" => {
+                let x: AxesArgs = args(a)?;
+                let axes = x.axes.unwrap_or_else(|| "XY".into()).to_uppercase();
+                let mut g = json!({});
+                for c in axes.chars() {
+                    match c { 'X' => g["x"] = json!(0.0), 'Y' => g["y"] = json!(0.0), 'Z' => g["z"] = json!(0.0), _ => {} }
+                }
+                Box::pin(self.dispatch("goto", g, origin)).await
+            }
+            "park" => {
+                let p = self.config().park.ok_or_else(|| anyhow!("no park position saved (use park_set)"))?;
+                Box::pin(self.dispatch("goto", json!({"x": p[0], "y": p[1], "z": p[2], "machine": true}), origin)).await
+            }
+            "park_set" => {
+                let st = self.require_connected()?;
+                let mut c = self.inner.cfg.lock().unwrap();
+                c.park = Some(st.status.mpos);
+                c.save()?;
+                Ok(json!({ "park": st.status.mpos }))
+            }
+            "zero" => {
+                let x: AxesArgs = args(a)?;
+                self.require_connected()?;
+                let axes = x.axes.unwrap_or_else(|| "XYZ".into()).to_uppercase();
+                let words: String = axes.chars().filter(|c| "XYZA".contains(*c)).map(|c| format!(" {c}0")).collect();
+                if words.is_empty() {
+                    bail!("no valid axes in `{axes}`");
+                }
+                let line = format!("G10 L20 P0{words}");
+                self.send(&line).await?;
+                self.mark_zeroed(&line);
+                let _ = self.send("$#").await;
+                let st = ctl.wait_for(Duration::from_secs(2), |_| true).await?;
+                Ok(json!({ "zeroed": axes, "wpos": st.status.wpos, "wco": st.status.wco }))
+            }
+            "set_position" => {
+                let x: SetPosArgs = args(a)?;
+                self.require_connected()?;
+                let mut line = "G10 L20 P0".to_string();
+                if let Some(v) = x.x { line.push_str(&format!(" X{}", fmt_num(v))); }
+                if let Some(v) = x.y { line.push_str(&format!(" Y{}", fmt_num(v))); }
+                if let Some(v) = x.z { line.push_str(&format!(" Z{}", fmt_num(v))); }
+                if line.len() == 10 {
+                    bail!("give at least one of x, y, z");
+                }
+                self.send(&line).await?;
+                self.mark_zeroed(&line);
+                let _ = self.send("$#").await;
+                Ok(json!({ "set": line }))
+            }
+            "wcs_select" => {
+                let x: WcsArgs = args(a)?;
+                if !(1..=6).contains(&x.wcs) {
+                    bail!("wcs must be 1-6");
+                }
+                self.send(&format!("G{}", 53 + x.wcs as u32)).await?;
+                let _ = self.send("$G").await;
+                Ok(json!({ "wcs": format!("G{}", 53 + x.wcs as u32) }))
+            }
+            "offsets" => {
+                self.require_connected()?;
+                self.send("$#").await?;
+                Ok(json!(ctl.state().offsets))
+            }
+            "override" => {
+                let x: OverrideArgs = args(a)?;
+                self.require_connected()?;
+                let target = x.target.to_lowercase();
+                if let Some(v) = x.value {
+                    let cur = ctl.state().status.overrides;
+                    let (now, reset, p10, m10, p1, m1) = match target.as_str() {
+                        "feed" => (cur.feed, rt::FEED_100, rt::FEED_PLUS_10, rt::FEED_MINUS_10, rt::FEED_PLUS_1, rt::FEED_MINUS_1),
+                        "spindle" => (cur.spindle, rt::SPINDLE_100, rt::SPINDLE_PLUS_10, rt::SPINDLE_MINUS_10, rt::SPINDLE_PLUS_1, rt::SPINDLE_MINUS_1),
+                        "rapid" => {
+                            let b = match v { 0..=37 => rt::RAPID_25, 38..=75 => rt::RAPID_50, _ => rt::RAPID_100 };
+                            ctl.realtime(b)?;
+                            return Ok(json!({ "rapid": v }));
+                        }
+                        _ => bail!("target must be feed, rapid or spindle"),
+                    };
+                    let v = v.clamp(10, 200) as i64;
+                    let _ = now;
+                    ctl.realtime(reset)?;
+                    let mut diff = v - 100;
+                    while diff >= 10 { ctl.realtime(p10)?; diff -= 10; }
+                    while diff <= -10 { ctl.realtime(m10)?; diff += 10; }
+                    while diff > 0 { ctl.realtime(p1)?; diff -= 1; }
+                    while diff < 0 { ctl.realtime(m1)?; diff += 1; }
+                    return Ok(json!({ target: v }));
+                }
+                let act = x.action.unwrap_or_else(|| "reset".into()).to_lowercase();
+                let b = match (target.as_str(), act.as_str()) {
+                    ("feed", "reset") => rt::FEED_100,
+                    ("feed", "plus10") => rt::FEED_PLUS_10,
+                    ("feed", "minus10") => rt::FEED_MINUS_10,
+                    ("feed", "plus1") => rt::FEED_PLUS_1,
+                    ("feed", "minus1") => rt::FEED_MINUS_1,
+                    ("spindle", "reset") => rt::SPINDLE_100,
+                    ("spindle", "plus10") => rt::SPINDLE_PLUS_10,
+                    ("spindle", "minus10") => rt::SPINDLE_MINUS_10,
+                    ("spindle", "plus1") => rt::SPINDLE_PLUS_1,
+                    ("spindle", "minus1") => rt::SPINDLE_MINUS_1,
+                    ("rapid", "reset" | "100") => rt::RAPID_100,
+                    ("rapid", "50") => rt::RAPID_50,
+                    ("rapid", "25") => rt::RAPID_25,
+                    _ => bail!("unknown override {target} {act}"),
+                };
+                ctl.realtime(b)?;
+                Ok(json!({ "sent": crate::controller::rt_name(b) }))
+            }
+            "spindle" => {
+                let x: SpindleArgs = args(a)?;
+                self.require_connected()?;
+                let line = match x.state.to_lowercase().as_str() {
+                    "off" => "M5".to_string(),
+                    "cw" => format!("M3 S{}", fmt_num(x.rpm.ok_or_else(|| anyhow!("rpm is required"))?)),
+                    "ccw" => format!("M4 S{}", fmt_num(x.rpm.ok_or_else(|| anyhow!("rpm is required"))?)),
+                    _ => bail!("state must be cw, ccw or off"),
+                };
+                self.send(&line).await?;
+                Ok(json!({ "sent": line }))
+            }
+            "coolant" => {
+                let x: CoolantArgs = args(a)?;
+                self.require_connected()?;
+                let mut sent = vec![];
+                if x.flood == Some(false) || x.mist == Some(false) {
+                    self.send("M9").await?;
+                    sent.push("M9");
+                }
+                if x.flood == Some(true) { self.send("M8").await?; sent.push("M8"); }
+                if x.mist == Some(true) { self.send("M7").await?; sent.push("M7"); }
+                Ok(json!({ "sent": sent }))
+            }
+            "laser_test" => {
+                let x: LaserTestArgs = args(a)?;
+                let st = self.require_connected()?;
+                if st.setting_f64(32).unwrap_or(0.0) == 0.0 {
+                    bail!("laser mode ($32) is off; turn it on with laser_mode first");
+                }
+                let secs = x.seconds.clamp(0.0, 10.0);
+                self.send(&format!("G1 F1 M3 S{}", fmt_num(x.power))).await?;
+                self.send(&format!("G4 P{}", fmt_num(secs))).await?;
+                self.send("M5 S0").await?;
+                self.sync().await?;
+                Ok(json!({ "fired_seconds": secs, "power": x.power }))
+            }
+            "laser_mode" => {
+                let x: EnabledArgs = args(a)?;
+                self.require_connected()?;
+                let line = format!("$32={}", if x.enabled { 1 } else { 0 });
+                self.send(&line).await?;
+                let off = self.config().laser_offset;
+                if off != [0.0, 0.0] {
+                    // Shift the work zero so the laser lands where the spindle was zeroed.
+                    let s = if x.enabled { 1.0 } else { -1.0 };
+                    self.send(&format!("G10 L20 P0 X{} Y{}", fmt_num(ctl.state().status.wpos[0] - s * off[0]), fmt_num(ctl.state().status.wpos[1] - s * off[1]))).await?;
+                }
+                let _ = self.send("$$").await;
+                Ok(json!({ "laser_mode": x.enabled }))
+            }
+            "file_load" => {
+                let x: PathArgs = args(a)?;
+                let text = std::fs::read_to_string(&x.path).with_context(|| format!("read {}", x.path))?;
+                let name = std::path::Path::new(&x.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| x.path.clone());
+                let info = self.load_text(name.clone(), Some(x.path.clone()), &text).await?;
+                Ok(json!({ "name": name, "info": info }))
+            }
+            "file_load_text" => {
+                let x: TextFileArgs = args(a)?;
+                let info = self.load_text(x.name.clone(), None, &x.gcode).await?;
+                Ok(json!({ "name": x.name, "info": info }))
+            }
+            "file_info" => {
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                Ok(json!({ "name": f.name, "path": f.path, "info": f.info }))
+            }
+            "file_lines" => {
+                let x: FileLinesArgs = args(a)?;
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                let from = x.from.unwrap_or(1).max(1);
+                let count = x.count.unwrap_or(50).min(2000);
+                let lines: Vec<Value> = f.lines.iter().enumerate().skip(from - 1).take(count).map(|(i, l)| json!({ "line": i + 1, "text": l })).collect();
+                Ok(json!({ "total": f.lines.len(), "lines": lines }))
+            }
+            "file_save" => {
+                let x: FileSaveArgs = args(a)?;
+                let f = self.loaded_file();
+                let path = x.path.or_else(|| f.as_ref().and_then(|f| f.path.clone())).ok_or_else(|| anyhow!("give a path"))?;
+                let text = match x.gcode {
+                    Some(g) => g,
+                    None => f.as_ref().map(|f| f.lines.join("\n")).ok_or_else(|| anyhow!("no program to save"))?,
+                };
+                std::fs::write(&path, &text).with_context(|| format!("write {path}"))?;
+                let name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let info = self.load_text(name, Some(path.clone()), &text).await?;
+                Ok(json!({ "saved": path, "info": info }))
+            }
+            "file_unload" => {
+                *self.inner.file.lock().unwrap() = None;
+                self.inner.file_rev.fetch_add(1, Ordering::Relaxed);
+                ctl.unload().await?;
+                Ok(json!({ "unloaded": true }))
+            }
+            "recent_files" => Ok(json!(self.config().recent_files)),
+            "job_dry_run" => {
+                let x: DryRunArgs = args(a)?;
+                let p = self.preflight()?;
+                let mut out = json!(p);
+                if x.check {
+                    let r = self.check_mode_run().await?;
+                    out["check_mode"] = r;
+                }
+                Ok(out)
+            }
+            "job_run" => {
+                let x: RunArgs = args(a)?;
+                if origin == Origin::Agent && x.force {
+                    bail!("agents cannot force a run past the pre-run check");
+                }
+                let st = self.require_connected()?;
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                let p = self.preflight()?;
+                if !p.ok && !x.force {
+                    return Err(anyhow!("pre-run check blocked the run: {}", serde_json::to_string(&p.blocking)?));
+                }
+                let cfg = self.config();
+                let start = x.start_line.unwrap_or(1).max(1);
+                if start > f.lines.len() {
+                    bail!("start_line {start} is past the end ({} lines)", f.lines.len());
+                }
+                let mut preamble = vec![];
+                if start > 1 {
+                    let (m, pos) = xsender_gcode::state_before_line(&f.lines, start);
+                    preamble.extend(m.to_gcode());
+                    let top = f.info.bounds.map(|b| b.max[2]).unwrap_or(5.0).max(cfg.safe_height);
+                    preamble.push("G21".into());
+                    preamble.push(format!("G90 G0 Z{}", fmt_num(top)));
+                    preamble.push(format!("G0 X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1])));
+                    match m.spindle {
+                        xsender_gcode::SpindleDir::Cw => preamble.push(format!("M3 S{}", fmt_num(m.speed))),
+                        xsender_gcode::SpindleDir::Ccw => preamble.push(format!("M4 S{}", fmt_num(m.speed))),
+                        _ => {}
+                    }
+                    if m.flood { preamble.push("M8".into()); }
+                    if m.mist { preamble.push("M7".into()); }
+                    if m.spindle != xsender_gcode::SpindleDir::Off && cfg.spindle_delay_s > 0.0 {
+                        preamble.push(format!("G4 P{}", fmt_num(cfg.spindle_delay_s)));
+                    }
+                    let feed = if m.feed > 0.0 { m.feed } else { 200.0 };
+                    preamble.push(format!("G1 Z{} F{}", fmt_num(pos[2]), fmt_num(feed)));
+                    preamble.extend(m.to_gcode().into_iter().filter(|l| l.starts_with('G') && (l == "G20" || l == "G91" || l == "G90")));
+                    if m.units == xsender_gcode::Units::Inch { preamble.push("G20".into()); }
+                }
+                if st.status.state != "Idle" {
+                    bail!("machine must be Idle (now {})", st.status.state);
+                }
+                for l in cfg.automations.on_start.lines() {
+                    let l = xsender_gcode::clean_line(l);
+                    if !l.is_empty() {
+                        self.send(&l).await?;
+                    }
+                }
+                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.tool_change.clone() }).await?;
+                Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
+            }
+            "job_pause" => {
+                ctl.pause().await?;
+                Ok(json!({ "paused": true }))
+            }
+            "job_resume" => {
+                ctl.resume().await?;
+                Ok(json!({ "resumed": true }))
+            }
+            "job_stop" => {
+                ctl.stop().await?;
+                Ok(json!({ "stopping": true }))
+            }
+            "job_status" => Ok(json!(ctl.state().job)),
+            "job_outline" => {
+                let x: OutlineArgs = args(a)?;
+                let st = self.require_connected()?;
+                if origin == Origin::Agent {
+                    self.require_spindle_off(&st, "trace the outline")?;
+                }
+                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+                let cfg = self.config();
+                let safe = f.info.bounds.map(|b| b.max[2]).unwrap_or(0.0).max(cfg.safe_height);
+                let lines = generators::outline(&f.segments, x.style.unwrap_or(OutlineStyle::Square), safe, x.feed.unwrap_or(cfg.outline_feed));
+                if lines.is_empty() {
+                    bail!("the file has no moves");
+                }
+                // Check the outline corners fit.
+                let p = self.preflight()?;
+                if p.blocking.iter().any(|b| b.id.starts_with("out_of_bounds")) {
+                    bail!("outline would leave machine travel: {}", serde_json::to_string(&p.blocking)?);
+                }
+                for l in &lines {
+                    self.send(l).await?;
+                }
+                self.sync().await?;
+                Ok(json!({ "traced": lines.len() - 2, "gcode": lines }))
+            }
+            "probe" => {
+                let x: ProbeArgs = args(a)?;
+                let st = self.require_connected()?;
+                self.require_spindle_off(&st, "probe")?;
+                if st.status.state != "Idle" {
+                    bail!("machine must be Idle to probe (now {})", st.status.state);
+                }
+                let mut pc = self.config().probe;
+                if let Some(v) = x.z_thickness { pc.z_thickness = v; }
+                if let Some(v) = x.xy_thickness { pc.xy_thickness = v; }
+                if let Some(v) = x.bit_diameter { pc.bit_diameter = v; }
+                self.run_probe(x.kind, x.corner.unwrap_or_default(), &pc).await
+            }
+            "probe_test" => {
+                let st = self.require_connected()?;
+                Ok(json!({ "triggered": st.status.pins.contains('P'), "pins": st.status.pins }))
+            }
+            "macro_list" => Ok(json!(config::load_macros())),
+            "macro_save" => {
+                let x: MacroSaveArgs = args(a)?;
+                let mut m = config::load_macros();
+                m.retain(|x2| x2.name != x.name);
+                m.push(Macro { name: x.name.clone(), description: x.description.unwrap_or_default(), gcode: x.gcode });
+                config::save_macros(&m)?;
+                Ok(json!({ "saved": x.name }))
+            }
+            "macro_delete" => {
+                let x: NameArgs = args(a)?;
+                let mut m = config::load_macros();
+                let n = m.len();
+                m.retain(|x2| x2.name != x.name);
+                if m.len() == n {
+                    bail!("no macro named `{}`", x.name);
+                }
+                config::save_macros(&m)?;
+                Ok(json!({ "deleted": x.name }))
+            }
+            "macro_run" => {
+                let x: NameArgs = args(a)?;
+                self.require_connected()?;
+                let m = config::load_macros().into_iter().find(|m| m.name == x.name).ok_or_else(|| anyhow!("no macro named `{}`", x.name))?;
+                let st = ctl.state();
+                let text = self.expand_macro(&m.gcode, &st);
+                let mut sent = vec![];
+                for l in text.lines() {
+                    if l.trim().eq_ignore_ascii_case("%wait") {
+                        self.sync().await?;
+                        continue;
+                    }
+                    let c = xsender_gcode::clean_line(l);
+                    if c.is_empty() {
+                        continue;
+                    }
+                    self.send(&c).await?;
+                    sent.push(c);
+                }
+                self.sync().await?;
+                Ok(json!({ "ran": m.name, "sent": sent }))
+            }
+            "macro_export" => {
+                let x: PathArgs = args(a)?;
+                std::fs::write(&x.path, serde_json::to_string_pretty(&config::load_macros())?)?;
+                Ok(json!({ "exported": x.path }))
+            }
+            "macro_import" => {
+                let x: PathArgs = args(a)?;
+                let new: Vec<Macro> = serde_json::from_str(&std::fs::read_to_string(&x.path)?)?;
+                let mut m = config::load_macros();
+                for n in &new {
+                    m.retain(|o| o.name != n.name);
+                    m.push(n.clone());
+                }
+                config::save_macros(&m)?;
+                Ok(json!({ "imported": new.len() }))
+            }
+            "settings_list" => {
+                let x: FilterArgs = args(a)?;
+                let st = self.require_connected()?;
+                let _ = st;
+                self.send("$$").await?;
+                let st = ctl.state();
+                let f = x.filter.map(|s| s.to_lowercase());
+                let v: Vec<Value> = st
+                    .settings
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let h = codes::setting(*k);
+                        let row = json!({ "key": k, "value": v, "name": h.as_ref().map(|h| h.name), "unit": h.as_ref().map(|h| h.unit), "help": h.as_ref().map(|h| h.help) });
+                        match &f {
+                            Some(f) if !row.to_string().to_lowercase().contains(f.as_str()) => None,
+                            _ => Some(row),
+                        }
+                    })
+                    .collect();
+                Ok(json!(v))
+            }
+            "settings_set" => {
+                let x: SettingsSetArgs = args(a)?;
+                self.require_connected()?;
+                let line = format!("${}={}", x.key, x.value.trim());
+                self.send(&line).await?;
+                let _ = self.send("$$").await;
+                Ok(json!({ "set": line }))
+            }
+            "settings_export" => {
+                let x: PathArgs = args(a)?;
+                self.require_connected()?;
+                self.send("$$").await?;
+                let st = ctl.state();
+                let text: String = st.settings.iter().map(|(k, v)| format!("${k}={v}\n")).collect();
+                std::fs::write(&x.path, text)?;
+                Ok(json!({ "exported": st.settings.len(), "path": x.path }))
+            }
+            "settings_import" => {
+                let x: PathArgs = args(a)?;
+                self.require_connected()?;
+                let text = std::fs::read_to_string(&x.path)?;
+                let mut n = 0;
+                let mut errors = vec![];
+                for l in text.lines() {
+                    let l = l.trim();
+                    if let protocol::Incoming::Setting(k, v) = protocol::parse_line(l) {
+                        match self.send(&format!("${k}={v}")).await {
+                            Ok(_) => n += 1,
+                            Err(e) => errors.push(format!("${k}: {e}")),
+                        }
+                    }
+                }
+                let _ = self.send("$$").await;
+                Ok(json!({ "applied": n, "errors": errors }))
+            }
+            "settings_restore_defaults" => {
+                self.require_connected()?;
+                self.send("$RST=$").await?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = self.send("$$").await;
+                Ok(json!({ "restored": true }))
+            }
+            "config_get" => Ok(json!(self.config())),
+            "config_set" => {
+                let x: PatchArgs = args(a)?;
+                let mut c = self.inner.cfg.lock().unwrap();
+                let mut v = serde_json::to_value(&*c)?;
+                merge(&mut v, &x.patch);
+                let new: Config = serde_json::from_value(v).map_err(|e| anyhow!("invalid settings: {e}"))?;
+                *c = new;
+                c.save()?;
+                Ok(json!(*c))
+            }
+            "policy_get" => Ok(json!({ "machine": self.machine_key(), "policy": self.policy() })),
+            "policy_set" => {
+                let x: PolicySetArgs = args(a)?;
+                let key = x.machine.unwrap_or_else(|| self.machine_key());
+                if key.is_empty() {
+                    bail!("not connected: give `machine`");
+                }
+                let mut c = self.inner.cfg.lock().unwrap();
+                c.machines.insert(key.clone(), x.policy.clone());
+                c.save()?;
+                Ok(json!({ "machine": key, "policy": x.policy }))
+            }
+            "approvals_list" => Ok(json!(self.approvals())),
+            "approve" => {
+                let x: IdArgs = args(a)?;
+                self.decide(x.id, true)
+            }
+            "deny" => {
+                let x: IdArgs = args(a)?;
+                self.decide(x.id, false)
+            }
+            "surfacing_generate" => {
+                let x: SurfacingArgs = args(a)?;
+                let g = generators::surfacing(&x.params)?;
+                let info = if x.load.unwrap_or(true) { Some(self.load_text("surfacing.nc".into(), None, &g).await?) } else { None };
+                Ok(json!({ "gcode": g, "loaded": info.is_some(), "info": info }))
+            }
+            "calibrate_steps" => {
+                let x: CalibrateArgs = args(a)?;
+                let st = self.require_connected()?;
+                let axis = match x.axis.to_lowercase().as_str() { "x" => 0, "y" => 1, "z" => 2, _ => bail!("axis must be x, y or z") };
+                if x.measured_mm <= 0.0 || x.commanded_mm <= 0.0 {
+                    bail!("distances must be positive");
+                }
+                let cur = st.setting_f64(100 + axis as u32).ok_or_else(|| anyhow!("steps/mm not known"))?;
+                let new = cur * x.commanded_mm / x.measured_mm;
+                if x.apply {
+                    self.send(&format!("${}={:.3}", 100 + axis, new)).await?;
+                    let _ = self.send("$$").await;
+                }
+                Ok(json!({ "current": cur, "new": (new * 1000.0).round() / 1000.0, "applied": x.apply }))
+            }
+            "squaring_calc" => {
+                let x: SquaringArgs = args(a)?;
+                let ideal = (x.width.powi(2) + x.height.powi(2)).sqrt();
+                let diff = x.diagonal_a - x.diagonal_b;
+                // Small-angle skew estimate from the diagonal difference.
+                let skew_rad = diff / (2.0 * x.width * x.height / ideal);
+                let skew_deg = skew_rad.to_degrees();
+                let offset_mm = skew_rad * x.height;
+                Ok(json!({
+                    "ideal_diagonal": ideal,
+                    "difference_mm": diff,
+                    "skew_degrees": skew_deg,
+                    "y_gantry_offset_mm_over_height": offset_mm,
+                    "square": diff.abs() < 0.5,
+                    "advice": if diff.abs() < 0.5 { "Within 0.5 mm: square enough for most work." } else if diff > 0.0 { "Diagonal A is longer: advance the right side of the gantry by the offset shown, or adjust dual-motor homing offset." } else { "Diagonal B is longer: advance the left side of the gantry by the offset shown." },
+                }))
+            }
+            "alarm_help" => {
+                let x: CodeArgs = args(a)?;
+                Ok(match x.code { Some(c) => json!(codes::alarm(c)), None => json!(codes::all_alarms()) })
+            }
+            "error_help" => {
+                let x: CodeArgs = args(a)?;
+                Ok(match x.code { Some(c) => json!(codes::error(c)), None => json!(codes::all_errors()) })
+            }
+            "stats" => {
+                let h = config::read_history();
+                let jobs: Vec<&HistoryEntry> = h.iter().filter(|e| e.kind == "job").collect();
+                let total: f64 = jobs.iter().map(|e| e.seconds).sum();
+                let longest = jobs.iter().map(|e| e.seconds).fold(0.0, f64::max);
+                let mut per: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+                for j in &jobs {
+                    let e = per.entry(j.machine.clone()).or_default();
+                    e.0 += 1;
+                    e.1 += j.seconds;
+                }
+                let completed = jobs.iter().filter(|e| e.state == "completed").count();
+                Ok(json!({
+                    "jobs": jobs.len(),
+                    "completed": completed,
+                    "cancelled_or_failed": jobs.len() - completed,
+                    "cutting_seconds": total,
+                    "average_seconds": if jobs.is_empty() { 0.0 } else { total / jobs.len() as f64 },
+                    "longest_seconds": longest,
+                    "alarms": h.iter().filter(|e| e.kind == "alarm").count(),
+                    "per_machine": per.into_iter().map(|(k, (n, s))| json!({ "machine": k, "jobs": n, "seconds": s })).collect::<Vec<_>>(),
+                }))
+            }
+            "history" => {
+                let x: LimitArgs = args(a)?;
+                let h = config::read_history();
+                let n = x.limit.unwrap_or(50);
+                Ok(json!(h.into_iter().rev().take(n).collect::<Vec<_>>()))
+            }
+            "history_clear" => {
+                config::clear_history()?;
+                Ok(json!({ "cleared": true }))
+            }
+            "maintenance_list" => {
+                let m = config::load_maintenance();
+                let v: Vec<Value> = m.iter().map(|t| json!({ "task": t, "due": t.hours_since_reset >= t.interval_hours })).collect();
+                Ok(json!(v))
+            }
+            "maintenance_set" => {
+                let x: MaintenanceArgs = args(a)?;
+                config::save_maintenance(&x.tasks)?;
+                Ok(json!({ "saved": x.tasks.len() }))
+            }
+            "maintenance_reset" => {
+                let x: NameArgs = args(a)?;
+                let mut m = config::load_maintenance();
+                let t = m.iter_mut().find(|t| t.name == x.name).ok_or_else(|| anyhow!("no task `{}`", x.name))?;
+                t.hours_since_reset = 0.0;
+                config::save_maintenance(&m)?;
+                Ok(json!({ "reset": x.name }))
+            }
+            "diagnostics" => {
+                let x: PathArgs = args(a)?;
+                let st = ctl.state();
+                let alarms: Vec<HistoryEntry> = config::read_history().into_iter().filter(|e| e.kind != "job").rev().take(50).collect();
+                let console: Vec<ConsoleLine> = self.inner.console.lock().unwrap().iter().rev().take(500).cloned().collect();
+                let bundle = json!({
+                    "xsender_version": env!("CARGO_PKG_VERSION"),
+                    "os": std::env::consts::OS,
+                    "machine": st,
+                    "file": self.file_summary(),
+                    "recent_alarms": alarms,
+                    "console": console,
+                    "config": self.config(),
+                });
+                std::fs::write(&x.path, serde_json::to_string_pretty(&bundle)?)?;
+                Ok(json!({ "written": x.path }))
+            }
+            other => bail!("operation `{other}` is in the catalogue but not implemented"),
+        }
+    }
+
+    fn active_preset(&self, cfg: &Config) -> config::JogPreset {
+        match cfg.jog.active.as_str() {
+            "rapid" => cfg.jog.rapid.clone(),
+            "precise" => cfg.jog.precise.clone(),
+            _ => cfg.jog.normal.clone(),
+        }
+    }
+
+    fn cap_feed(&self, st: &MachineState, f: f64) -> f64 {
+        let max = [110, 111, 112].iter().filter_map(|k| st.setting_f64(*k)).fold(f64::MAX, f64::min);
+        if max.is_finite() && max > 0.0 && max < f64::MAX { f.min(max).max(1.0) } else { f.max(1.0) }
+    }
+
+    fn mark_zeroed(&self, line: &str) {
+        let b = xsender_gcode::parse_line(line);
+        let mut z = self.inner.zeros.lock().unwrap();
+        for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
+            if b.get(*l).is_some() {
+                z.zeroed_since_home[i] = true;
+            }
+        }
+    }
+
+    fn expand_macro(&self, text: &str, st: &MachineState) -> String {
+        let b = self.loaded_file().and_then(|f| f.info.bounds);
+        let mut vars: Vec<(&str, f64)> = vec![
+            ("posx", st.status.wpos[0]),
+            ("posy", st.status.wpos[1]),
+            ("posz", st.status.wpos[2]),
+            ("mposx", st.status.mpos[0]),
+            ("mposy", st.status.mpos[1]),
+            ("mposz", st.status.mpos[2]),
+            ("tool", st.status.tool.unwrap_or(0) as f64),
+        ];
+        if let Some(b) = b {
+            vars.extend([("xmin", b.min[0]), ("xmax", b.max[0]), ("ymin", b.min[1]), ("ymax", b.max[1]), ("zmin", b.min[2]), ("zmax", b.max[2])]);
+        }
+        let mut out = text.to_string();
+        for (k, v) in vars {
+            out = out.replace(&format!("[{k}]"), &fmt_num(v));
+        }
+        out
+    }
+
+    async fn run_probe(&self, kind: ProbeKind, corner: Corner, pc: &config::ProbeConfig) -> Result<Value> {
+        let steps = generators::probe_steps(kind, corner, pc);
+        let wcs = self
+            .inner
+            .ctl
+            .state()
+            .modal
+            .and_then(|m| m.split_whitespace().find(|w| w.starts_with("G5") && w.len() == 3).map(|w| w[1..].parse::<u32>().unwrap_or(54)))
+            .unwrap_or(54)
+            - 53;
+        let mut last = [0.0f64; 3];
+        let mut result = serde_json::Map::new();
+        let res: Result<()> = async {
+            for s in &steps {
+                match s {
+                    ProbeStep::Send(l) => {
+                        self.send(l).await?;
+                    }
+                    ProbeStep::Sync => self.sync().await?,
+                    ProbeStep::Touch { line, axis, slow } => {
+                        let r = self.inner.ctl.send_line(line.clone(), Duration::from_secs(120)).await?;
+                        let prb = r
+                            .lines
+                            .iter()
+                            .find_map(|l| l.strip_prefix("[PRB:").and_then(|v| protocol::parse_probe(v.trim_end_matches(']'))));
+                        let (p, ok) = match prb {
+                            Some(x) => x,
+                            None => {
+                                self.inner.ctl.wait_for(Duration::from_secs(5), |s| s.probe.is_some()).await?;
+                                let pr = self.inner.ctl.state().probe.unwrap();
+                                (pr.mpos, pr.ok)
+                            }
+                        };
+                        if !ok || self.inner.ctl.state().status.state == "Alarm" {
+                            bail!("probe did not touch the plate on {} (check the plate and clip, move closer)", ['X', 'Y', 'Z'][*axis]);
+                        }
+                        if *slow {
+                            last[*axis] = p[*axis];
+                        }
+                    }
+                    ProbeStep::SetFromTouch { axis, value } => {
+                        let l = ['X', 'Y', 'Z'][*axis];
+                        let origin = last[*axis] - value;
+                        self.send(&format!("G10 L2 P{wcs} {l}{}", fmt_num(origin))).await?;
+                        result.insert(l.to_ascii_lowercase().to_string(), json!({ "touch_mpos": last[*axis], "work_offset": origin }));
+                        self.inner.zeros.lock().unwrap().zeroed_since_home[*axis] = true;
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        // Always return to absolute mode.
+        let _ = self.send("G90").await;
+        res?;
+        self.sync().await?;
+        let _ = self.send("$#").await;
+        Ok(json!({ "probed": format!("{kind:?}").to_lowercase(), "wcs": format!("G{}", 53 + wcs), "axes": result, "wpos": self.inner.ctl.state().status.wpos }))
+    }
+
+    /// Streams the loaded file through controller check mode ($C).
+    async fn check_mode_run(&self) -> Result<Value> {
+        let ctl = &self.inner.ctl;
+        let st = self.require_connected()?;
+        if st.status.state != "Idle" {
+            bail!("machine must be Idle for a check-mode run");
+        }
+        let cfg = self.config();
+        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.tool_change }).await?;
+        let s = ctl
+            .wait_for(Duration::from_secs(3600), |s| matches!(s.job.state, JobState::Completed | JobState::Failed | JobState::Stopped))
+            .await?;
+        // Leaving check mode soft-resets grbl; wait until it is back.
+        let _ = ctl.wait_for(Duration::from_secs(10), |s| s.is_idle()).await;
+        let errors = s.job.errors.clone();
+        let _ = ctl.load(JobSpec {
+            name: s.job.name.clone().unwrap_or_default(),
+            lines: self.loaded_file().map(|f| f.lines).unwrap_or_default(),
+            estimated_seconds: s.job.estimated_seconds,
+        }).await;
+        Ok(json!({ "state": s.job.state, "errors": errors, "message": s.job.message, "alarm": s.alarm, "lines_checked": s.job.acked }))
+    }
+}
+
+fn merge(a: &mut Value, b: &Value) {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (a, b) => *a = b.clone(),
+    }
+}

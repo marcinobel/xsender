@@ -70,6 +70,8 @@ pub struct Status {
     pub accessories: Accessories,
     pub homed: bool,
     pub tool: Option<u32>,
+    /// Counts status reports received (lets callers wait for a fresh one).
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
