@@ -47,3 +47,41 @@ fn every_done_row_names_a_real_test() {
     eprintln!("{done} done rows checked");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+fn ids(doc: &str) -> std::collections::BTreeSet<String> {
+    doc.lines()
+        .filter(|l| l.starts_with("| ") && !l.starts_with("| ID"))
+        .filter_map(|l| l.split('|').nth(1).map(|c| c.trim().to_string()))
+        .filter(|c| !c.is_empty() && !c.starts_with('-'))
+        .collect()
+}
+
+/// The parity matrix has exactly the rows of the gSender inventory, and the
+/// inventory names every gSender feature folder and package (or says why a
+/// folder has no user-facing feature). The folder check runs when the gSender
+/// sources are in .refs (scripts/fetch-refs.sh).
+#[test]
+fn inventory_covers_every_gsender_feature_folder() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let inv = std::fs::read_to_string(root.join("docs/gsender-inventory.md")).unwrap();
+    let par = std::fs::read_to_string(root.join("docs/parity.md")).unwrap();
+    let (a, b) = (ids(&inv), ids(&par));
+    assert!(a.len() > 250, "inventory rows: {}", a.len());
+    assert_eq!(a.difference(&b).collect::<Vec<_>>(), Vec::<&String>::new(), "inventory rows missing from parity.md");
+    assert_eq!(b.difference(&a).collect::<Vec<_>>(), Vec::<&String>::new(), "parity rows not in the inventory");
+    let refs = root.join(".refs/gsender");
+    if !refs.exists() {
+        eprintln!("gSender sources not fetched; folder check skipped");
+        return;
+    }
+    let mut missing = vec![];
+    for dir in ["src/app/src/features", "packages"] {
+        for e in std::fs::read_dir(refs.join(dir)).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().to_string();
+            if !inv.contains(&name) {
+                missing.push(format!("{dir}/{name}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "gSender folders the inventory does not name: {missing:?}");
+}

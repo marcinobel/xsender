@@ -11,6 +11,11 @@ Notes column legend:
 
 Settings keys like `workspace.x` refer to the app config store (`src/app/src/store/defaultState/index.ts`). `$N` = firmware EEPROM setting.
 
+Code folders with no user-facing feature of their own (checked by
+`parity_doc::inventory_covers_every_gsender_feature_folder`):
+- `src/app/src/features/Location` – only places the DRO and Jogging panels together (sections 2 and 3).
+- `src/app/src/features/WidgetConfig` – stores panel settings; no feature of its own.
+
 ---
 
 ## 1. Connection
