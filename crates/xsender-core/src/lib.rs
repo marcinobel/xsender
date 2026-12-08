@@ -9,6 +9,7 @@ pub mod codes;
 pub mod config;
 pub mod controller;
 pub mod fwinfo;
+pub mod macros;
 pub mod generators;
 pub mod safety;
 pub mod service;

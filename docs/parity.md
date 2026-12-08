@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 156 · open 88 · out of scope 54**
+**Total 298 · done 169 · open 75 · out of scope 54**
 
 ## 1. Connection
 
@@ -258,24 +258,24 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| macro-run | Run a macro with one click | open |  |
-| macro-add-edit-delete | Add, edit, delete macros (name, description, G-code) | open |  |
-| macro-variables | Insert variables/expressions (`%wait`, `[posx]`, globals, JS logic) | open |  |
-| macro-import-export | Import/export macros as a file | open |  |
-| macro-reorder | Drag macros between/within columns | open |  |
-| macro-shortcut | Bind macros to keyboard/gamepad shortcuts | open |  |
-| macro-portrait-bar | Quick-access macro bar in portrait layout | open |  |
+| macro-run | Run a macro with one click | done | crates/xsender-core/tests/parity_macros.rs::macros_with_math_globals_conditions_and_waits_run_on_the_machine;apps/xsender-ui/tests/ui_macros.rs::run_move_and_delete_with_a_confirm;apps/xsender-ui/tests/ui_macros.rs::macros_are_running_only_when_idle |
+| macro-add-edit-delete | Add, edit, delete macros (name, description, G-code) | done | crates/xsender-core/tests/parity_macros.rs::macros_are_checked_renamed_moved_exported_and_deleted;apps/xsender-ui/tests/ui_macros.rs::add_and_edit_with_rename_and_variables;apps/xsender-ui/tests/ui_macros.rs::run_move_and_delete_with_a_confirm |
+| macro-variables | Insert variables/expressions (`%wait`, `[posx]`, globals, JS logic) – xsender: a small safe language (math, `%if`/`%else`, globals), no JavaScript | done | crates/xsender-core/src/macros.rs::expressions_globals_conditions_and_waits;crates/xsender-core/src/macros.rs::mistakes_are_reported_with_the_line;crates/xsender-core/tests/parity_macros.rs::macros_with_math_globals_conditions_and_waits_run_on_the_machine;apps/xsender-ui/tests/ui_macros.rs::add_and_edit_with_rename_and_variables |
+| macro-import-export | Import/export macros as a file | done | crates/xsender-core/tests/parity_macros.rs::macros_are_checked_renamed_moved_exported_and_deleted |
+| macro-reorder | Drag macros between/within columns | done | crates/xsender-core/tests/parity_macros.rs::macros_are_checked_renamed_moved_exported_and_deleted;apps/xsender-ui/tests/ui_macros.rs::run_move_and_delete_with_a_confirm |
+| macro-shortcut | Bind macros to keyboard/gamepad shortcuts – keyboard only (gamepad out of scope) | done | apps/xsender-ui/tests/ui_macros.rs::macro_shortcut_runs_the_macro |
+| macro-portrait-bar | Quick-access macro bar in portrait layout | done | apps/xsender-ui/tests/ui_macros.rs::quick_macro_bar |
 
 ## 15. Console
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| console-terminal | Terminal showing controller output | open |  |
-| console-send | Send typed commands (MDI) | open |  |
-| console-history | Up/down arrow command history | open |  |
-| console-copy-clear | Copy recent output and clear console | open |  |
-| console-popout | Open console in a separate window | open |  |
-| console-mdi-api | Saved MDI command list (server API) | open |  |
+| console-terminal | Terminal showing controller output | done | crates/xsender-core/tests/parity_macros.rs::console_sends_lines_keeps_saved_commands_and_clears;apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
+| console-send | Send typed commands (MDI) | done | crates/xsender-core/tests/parity_macros.rs::console_sends_lines_keeps_saved_commands_and_clears;apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
+| console-history | Up/down arrow command history | done | apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
+| console-copy-clear | Copy recent output and clear console | done | crates/xsender-core/tests/parity_macros.rs::console_sends_lines_keeps_saved_commands_and_clears;apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
+| console-popout | Open console in a separate window – xsender: a movable, resizable window inside the app | done | apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
+| console-mdi-api | Saved MDI command list (server API) | done | crates/xsender-core/tests/parity_macros.rs::console_sends_lines_keeps_saved_commands_and_clears;apps/xsender-ui/tests/ui_macros.rs::console_send_history_saved_commands_copy_clear_and_pop_out |
 
 ## 16. Settings (app and firmware)
 

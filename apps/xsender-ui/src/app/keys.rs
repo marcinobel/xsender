@@ -64,6 +64,13 @@ impl App {
     /// Runs one bindable action (also used by tests and the shortcut table).
     pub fn run_action(&mut self, action: &str, m: &Option<MachineState>, key: Option<egui::Key>) {
         let connected = m.as_ref().is_some_and(|m| m.connection.state == xsender_core::state::ConnState::Connected);
+        if let Some(name) = action.strip_prefix("macro:") {
+            let idle = connected && m.as_ref().is_some_and(|m| m.status.state == "Idle");
+            if idle {
+                self.be.call("macro_run", json!({ "name": name }));
+            }
+            return;
+        }
         if let Some(d) = jog_dirs(action) {
             if connected {
                 match key {

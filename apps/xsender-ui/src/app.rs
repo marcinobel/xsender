@@ -15,6 +15,8 @@ mod info;
 mod job;
 mod firmware;
 mod calibrate;
+mod console;
+mod macros;
 mod spindle;
 mod keys;
 mod prefs;
@@ -145,6 +147,12 @@ pub struct App {
     // Macros.
     macro_name: String,
     macro_code: String,
+    macro_desc: String,
+    macro_old: Option<String>,
+    confirm_macro_delete: Option<String>,
+    console_hist: Vec<String>,
+    console_hist_pos: Option<usize>,
+    console_popout: bool,
     // Surfacing.
     surf: Value,
     // Settings.
@@ -228,6 +236,12 @@ impl App {
             probe_bit: 6.35,
             macro_name: String::new(),
             macro_code: String::new(),
+            macro_desc: String::new(),
+            macro_old: None,
+            confirm_macro_delete: None,
+            console_hist: vec![],
+            console_hist_pos: None,
+            console_popout: false,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0 }),
             settings_filter: String::new(),
             settings_edit: Default::default(),
@@ -390,7 +404,7 @@ impl eframe::App for App {
         self.status_bar(&ctx, full, &status, &machine);
         self.program_card(&ctx, full, &status, &machine);
         self.machine_card(&ctx, full, &machine);
-        self.console_card(&ctx, full);
+        self.console_card(&ctx, full, &machine);
         self.view_buttons(&ctx, full);
         self.approvals(&ctx, full, &status);
         self.toasts(&ctx, full);
@@ -587,49 +601,6 @@ impl App {
         });
     }
 
-    fn tab_macros(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
-        if !self.be.shared.lock().unwrap().slots.contains_key("macros") && !self.be.busy("macro_list") && self.be.connected() {
-            self.be.fetch("macros", "macro_list", json!({}));
-        }
-        section(ui, "Macros");
-        let list = self.be.shared.lock().unwrap().slots.get("macros").cloned().unwrap_or(json!([]));
-        for mac in list.as_array().into_iter().flatten() {
-            let name = mac["name"].as_str().unwrap_or("").to_string();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(idle, egui::Button::new("Run").small()).on_hover_text("Run this macro").clicked() {
-                    self.be.call("macro_run", json!({ "name": name }));
-                }
-                ui.label(RichText::new(&name).strong()).on_hover_text(mac["gcode"].as_str().unwrap_or(""));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Delete").clicked() {
-                        let be = self.be.clone();
-                        self.be.call_then("macro_delete", json!({ "name": name }), None, Some(move |s: &mut Shared, _: &Value| {
-                            s.slots.remove("macros");
-                            let _ = be;
-                        }));
-                    }
-                    if ui.small_button("Edit").clicked() {
-                        self.macro_name = name.clone();
-                        self.macro_code = mac["gcode"].as_str().unwrap_or("").to_string();
-                    }
-                });
-            });
-        }
-        if list.as_array().is_none_or(|a| a.is_empty()) {
-            ui.label(RichText::new("No macros yet.").small().color(T.dim));
-        }
-        ui.separator();
-        section(ui, "New or edit");
-        ui.add(egui::TextEdit::singleline(&mut self.macro_name).hint_text("Name"));
-        ui.add(egui::TextEdit::multiline(&mut self.macro_code).code_editor().desired_rows(5).hint_text("G-code, e.g. G0 Z10"));
-        if btn(ui, "Save macro", !self.macro_name.is_empty() && !self.macro_code.is_empty()) {
-            self.be.call_then("macro_save", json!({ "name": self.macro_name, "gcode": self.macro_code }), None, Some(|s: &mut Shared, _: &Value| {
-                s.slots.remove("macros");
-            }));
-        }
-    }
-
     fn tab_tools(&mut self, ui: &mut egui::Ui, _m: &MachineState) {
         section(ui, "Surfacing");
         ui.label(RichText::new("Flattens the stock from work zero. Generates a program you can check, then run.").small().color(T.dim));
@@ -719,58 +690,6 @@ impl App {
         } else {
             ui.label(RichText::new("Connect to set rules for this machine.").small().color(T.dim));
         }
-    }
-
-    fn console_card(&mut self, ctx: &egui::Context, full: Rect) {
-        let left = full.min.x + 10.0 + 312.0 + 10.0;
-        let right = full.max.x - 360.0 - 10.0;
-        let w = (right - left).max(200.0);
-        let h = if self.console_open { 190.0 } else { 34.0 };
-        let pos = Pos2::new(left, full.max.y - 26.0 - 10.0 - h);
-        egui::Area::new(Id::unique("console_card")).fixed_pos(pos).order(Order::Middle).show(ctx, |ui| {
-            card_frame().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.set_width(w - 20.0);
-                ui.set_height(h - 12.0);
-                ui.horizontal(|ui| {
-                    let arrow = if self.console_open { "−" } else { "+" };
-                    if ui.add(egui::Button::new(RichText::new(format!("{arrow} Console")).strong()).frame(false)).clicked() {
-                        self.console_open = !self.console_open;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.be.shared.lock().unwrap().console.clear();
-                        }
-                    });
-                });
-                if !self.console_open {
-                    return;
-                }
-                let lines: Vec<(String, String)> = self.be.shared.lock().unwrap().console.iter().cloned().collect();
-                egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(h - 74.0).show_rows(ui, 15.0, lines.len(), |ui, range| {
-                    for (dir, text) in &lines[range] {
-                        let (pre, c) = match dir.as_str() {
-                            "out" => ("›", T.accent),
-                            _ if text.starts_with("error") || text.starts_with("ALARM") => ("‹", T.err),
-                            _ => ("‹", T.dim),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.set_height(15.0);
-                            ui.label(RichText::new(pre).monospace().size(11.0).color(c));
-                            ui.label(RichText::new(text).monospace().size(11.0).color(if dir == "out" { T.text } else { T.dim }));
-                        });
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.console_input).desired_width(w - 100.0).font(egui::TextStyle::Monospace).hint_text("G-code or $ command"));
-                    let send = ui.button("Send").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if send && !self.console_input.trim().is_empty() {
-                        self.be.call("console_send", json!({ "line": self.console_input.trim() }));
-                        self.console_input.clear();
-                        r.request_focus();
-                    }
-                });
-            });
-        });
     }
 
     fn view_buttons(&mut self, ctx: &egui::Context, full: Rect) {

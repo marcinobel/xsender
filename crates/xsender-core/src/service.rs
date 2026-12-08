@@ -288,6 +288,21 @@ pub struct MacroSaveArgs {
     pub name: String,
     pub gcode: String,
     pub description: Option<String>,
+    /// The macro's old name when it is renamed.
+    pub old_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MdiArgs {
+    pub name: String,
+    pub command: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MacroMoveArgs {
+    pub name: String,
+    /// New place in the list (0 = first).
+    pub index: usize,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -442,7 +457,13 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("macro_list", NoArgs, Safe, true, "List macros."),
         op!("macro_save", MacroSaveArgs, Safe, true, "Create or replace a macro."),
         op!("macro_delete", NameArgs, Safe, true, "Delete a macro."),
-        op!("macro_run", NameArgs, Motion, true, "Run a macro. Variables: [posx] [posy] [posz] [mposx] [mposy] [mposz] [xmin] [xmax] [ymin] [ymax] [zmin] [zmax] [tool]; a line `%wait` waits for idle."),
+        op!("macro_run", NameArgs, Motion, true, "Run a macro. `[expr]` is math with names posx/posy/posz, mposx…, xmin/xmax…, tool, feedrate, spindle, modal.units/distance/wcs/plane/spindle/coolant and saved globals; `%name = expr` saves a global; `%wait` waits for idle; `%if expr` / `%else` / `%endif`."),
+        op!("macro_move", MacroMoveArgs, Safe, true, "Move a macro to another place in the list."),
+        op!("mdi_list", NoArgs, Safe, true, "Saved console commands (name and G-code line)."),
+        op!("mdi_save", MdiArgs, Safe, true, "Save a console command under a name (send it with console_send)."),
+        op!("mdi_delete", NameArgs, Safe, true, "Delete a saved console command."),
+        op!("console_clear", NoArgs, Safe, true, "Clear the console history."),
+        op!("macro_globals", NoArgs, Safe, true, "Values macros saved with `%name = …`."),
         op!("macro_export", PathArgs, Safe, true, "Export macros to a JSON file."),
         op!("macro_import", PathArgs, Safe, true, "Import macros from a JSON file (merged by name)."),
         op!("settings_list", FilterArgs, Safe, true, "Firmware $ settings with names and help."),
@@ -536,6 +557,8 @@ struct Inner {
     file_rev: AtomicU64,
     fw: Mutex<crate::fwinfo::FwInfo>,
     idle_delay_restore: Mutex<Option<String>>,
+    /// Values saved by macros with `%name = …`, kept while xsender runs.
+    globals: Mutex<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Clone)]
@@ -590,6 +613,7 @@ impl Service {
             file_rev: AtomicU64::new(0),
             fw: Mutex::new(Default::default()),
             idle_delay_restore: Mutex::new(None),
+            globals: Mutex::new(Default::default()),
         });
         let svc = Service { inner };
         svc.spawn_watchers();
@@ -1777,11 +1801,62 @@ impl Service {
             "macro_list" => Ok(json!(config::load_macros())),
             "macro_save" => {
                 let x: MacroSaveArgs = args(a)?;
+                if x.name.trim().is_empty() {
+                    bail!("give the macro a name");
+                }
+                // Check the macro language now, not at run time.
+                let vars = self.macro_vars(&ctl.state());
+                let mut g = self.inner.globals.lock().unwrap().clone();
+                if let Err(e) = crate::macros::expand(&x.gcode, &vars, &mut g) {
+                    if !e.to_string().contains("unknown name") {
+                        bail!("macro has a mistake: {e}");
+                    }
+                }
                 let mut m = config::load_macros();
-                m.retain(|x2| x2.name != x.name);
-                m.push(Macro { name: x.name.clone(), description: x.description.unwrap_or_default(), gcode: x.gcode });
+                let old = x.old_name.clone().unwrap_or_else(|| x.name.clone());
+                if old != x.name && m.iter().any(|o| o.name == x.name) {
+                    bail!("a macro named `{}` already exists", x.name);
+                }
+                let new = Macro { name: x.name.clone(), description: x.description.unwrap_or_default(), gcode: x.gcode };
+                // Keep the macro's place when it is edited.
+                match m.iter().position(|o| o.name == old) {
+                    Some(i) => m[i] = new,
+                    None => m.push(new),
+                }
                 config::save_macros(&m)?;
                 Ok(json!({ "saved": x.name }))
+            }
+            "macro_move" => {
+                let x: MacroMoveArgs = args(a)?;
+                let mut m = config::load_macros();
+                let i = m.iter().position(|o| o.name == x.name).ok_or_else(|| anyhow!("no macro named `{}`", x.name))?;
+                let item = m.remove(i);
+                m.insert(x.index.min(m.len()), item);
+                config::save_macros(&m)?;
+                Ok(json!(m.iter().map(|o| o.name.clone()).collect::<Vec<_>>()))
+            }
+            "macro_globals" => Ok(json!(*self.inner.globals.lock().unwrap())),
+            "mdi_list" => Ok(json!(self.config().mdi)),
+            "mdi_save" => {
+                let x: MdiArgs = args(a)?;
+                let mut c = self.inner.cfg.lock().unwrap();
+                match c.mdi.iter_mut().find(|m| m.name == x.name) {
+                    Some(m) => m.command = x.command.clone(),
+                    None => c.mdi.push(config::MdiCommand { name: x.name.clone(), command: x.command.clone() }),
+                }
+                c.save()?;
+                Ok(json!(c.mdi))
+            }
+            "mdi_delete" => {
+                let x: NameArgs = args(a)?;
+                let mut c = self.inner.cfg.lock().unwrap();
+                c.mdi.retain(|m| m.name != x.name);
+                c.save()?;
+                Ok(json!(c.mdi))
+            }
+            "console_clear" => {
+                self.inner.console.lock().unwrap().clear();
+                Ok(json!({ "cleared": true }))
             }
             "macro_delete" => {
                 let x: NameArgs = args(a)?;
@@ -1799,19 +1874,20 @@ impl Service {
                 self.require_connected()?;
                 let m = config::load_macros().into_iter().find(|m| m.name == x.name).ok_or_else(|| anyhow!("no macro named `{}`", x.name))?;
                 let st = ctl.state();
-                let text = self.expand_macro(&m.gcode, &st);
+                let vars = self.macro_vars(&st);
+                let steps = {
+                    let mut g = self.inner.globals.lock().unwrap();
+                    crate::macros::expand(&m.gcode, &vars, &mut g)?
+                };
                 let mut sent = vec![];
-                for l in text.lines() {
-                    if l.trim().eq_ignore_ascii_case("%wait") {
-                        self.sync().await?;
-                        continue;
+                for s in steps {
+                    match s {
+                        crate::macros::Step::Wait => self.sync().await?,
+                        crate::macros::Step::Send(c) => {
+                            self.send(&c).await?;
+                            sent.push(c);
+                        }
                     }
-                    let c = xsender_gcode::clean_line(l);
-                    if c.is_empty() {
-                        continue;
-                    }
-                    self.send(&c).await?;
-                    sent.push(c);
                 }
                 self.sync().await?;
                 Ok(json!({ "ran": m.name, "sent": sent }))
@@ -2243,25 +2319,42 @@ impl Service {
         }
     }
 
-    fn expand_macro(&self, text: &str, st: &MachineState) -> String {
-        let b = self.loaded_file().and_then(|f| f.info.bounds);
-        let mut vars: Vec<(&str, f64)> = vec![
-            ("posx", st.status.wpos[0]),
-            ("posy", st.status.wpos[1]),
-            ("posz", st.status.wpos[2]),
-            ("mposx", st.status.mpos[0]),
-            ("mposy", st.status.mpos[1]),
-            ("mposz", st.status.mpos[2]),
-            ("tool", st.status.tool.unwrap_or(0) as f64),
-        ];
-        if let Some(b) = b {
-            vars.extend([("xmin", b.min[0]), ("xmax", b.max[0]), ("ymin", b.min[1]), ("ymax", b.max[1]), ("zmin", b.min[2]), ("zmax", b.max[2])]);
+    /// Names a macro can use in `[ ]`.
+    fn macro_vars(&self, st: &MachineState) -> std::collections::BTreeMap<String, crate::macros::Val> {
+        use crate::macros::Val;
+        let mut v = std::collections::BTreeMap::new();
+        let n = |v: &mut std::collections::BTreeMap<String, Val>, k: &str, x: f64| {
+            v.insert(k.to_string(), Val::Num(x));
+        };
+        for (i, ax) in ["x", "y", "z"].iter().enumerate() {
+            n(&mut v, &format!("pos{ax}"), st.status.wpos[i]);
+            n(&mut v, &format!("mpos{ax}"), st.status.mpos[i]);
         }
-        let mut out = text.to_string();
-        for (k, v) in vars {
-            out = out.replace(&format!("[{k}]"), &fmt_num(v));
+        if let Some(a) = st.status.a {
+            n(&mut v, "posa", a);
         }
-        out
+        n(&mut v, "tool", st.status.tool.unwrap_or(0) as f64);
+        n(&mut v, "feedrate", st.status.feed);
+        n(&mut v, "spindle", st.status.spindle_rpm);
+        if let Some(b) = self.loaded_file().and_then(|f| f.info.bounds) {
+            for (i, ax) in ["x", "y", "z"].iter().enumerate() {
+                n(&mut v, &format!("{ax}min"), b.min[i]);
+                n(&mut v, &format!("{ax}max"), b.max[i]);
+            }
+        }
+        let modal = st.modal.clone().unwrap_or_default();
+        let pick = |opts: &[&str]| modal.split_whitespace().find(|w| opts.contains(w)).unwrap_or("").to_string();
+        for (k, opts) in [
+            ("modal.units", &["G20", "G21"][..]),
+            ("modal.distance", &["G90", "G91"][..]),
+            ("modal.wcs", &["G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3"][..]),
+            ("modal.plane", &["G17", "G18", "G19"][..]),
+            ("modal.spindle", &["M3", "M4", "M5"][..]),
+            ("modal.coolant", &["M7", "M8", "M9"][..]),
+        ] {
+            v.insert(k.to_string(), Val::Text(pick(opts)));
+        }
+        v
     }
 
     async fn run_probe(&self, kind: ProbeKind, corner: Corner, pc: &config::ProbeConfig) -> Result<Value> {

@@ -181,6 +181,10 @@ pub struct Config {
     pub settings_backup: BackupSchedule,
     /// Last backup time (Unix seconds) per machine.
     pub last_backup: std::collections::BTreeMap<String, u64>,
+    /// Saved console commands.
+    pub mdi: Vec<MdiCommand>,
+    /// Quick macro bar above the console.
+    pub macro_bar: bool,
     pub show_spindle: bool,
     /// Spindle speed as a slider instead of a number box.
     pub spindle_slider: bool,
@@ -233,6 +237,8 @@ impl Default for Config {
             laser_range: [0.0, 1000.0],
             settings_backup: BackupSchedule::Off,
             last_backup: Default::default(),
+            mdi: vec![],
+            macro_bar: false,
             show_spindle: true,
             spindle_slider: false,
             show_coolant: true,
@@ -526,4 +532,10 @@ mod stamp_tests {
         assert_eq!(super::utc_stamp(1_796_738_585), "2026-12-08 14:03:05");
         assert_eq!(super::machine_file("tcp 127.0.0.1:23"), "tcp_127.0.0.1_23");
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct MdiCommand {
+    pub name: String,
+    pub command: String,
 }
