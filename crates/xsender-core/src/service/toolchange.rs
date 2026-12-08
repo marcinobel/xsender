@@ -161,7 +161,7 @@ impl Service {
     }
 
     /// One G38.2 line; returns the machine position of the touch.
-    async fn tc_probe(&self, line: String) -> Result<[f64; 3]> {
+    pub(super) async fn tc_probe(&self, line: String) -> Result<[f64; 3]> {
         let ctl = &self.inner.ctl;
         let r = ctl.send_line(line, Duration::from_secs(120)).await?;
         let prb = r.lines.iter().find_map(|l| l.strip_prefix("[PRB:").and_then(|v| protocol::parse_probe(v.trim_end_matches(']'))));

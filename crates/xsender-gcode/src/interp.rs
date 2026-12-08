@@ -779,3 +779,24 @@ mod tests {
         assert!((p[0] - 25.4).abs() < 1e-9);
     }
 }
+
+#[cfg(test)]
+mod rotary_tests {
+    use super::*;
+
+    #[test]
+    fn a_moves_kinds_and_cylinder_diameter() {
+        let o = AnalyzeOptions { rapid_rate: 3000.0, keep_segments: true };
+        let a = analyze("(Cylinder Dia: 64.38)\nG90 G1 X10 F500\nG1 A90\nG91 G1 A-30 X5\n", &o);
+        assert_eq!(rotary_kind(&a.info), Some("rotary"));
+        assert_eq!(a.info.cylinder_diameter, Some(64.38));
+        let last = a.segments.last().unwrap();
+        assert_eq!(last.a, [90.0, 60.0]);
+        assert_eq!(a.segments[a.segments.len() - 2].a, [0.0, 90.0], "a pure A move is a segment too");
+        let b = analyze("G1 X1 Y1 A5 F100\n", &o);
+        assert_eq!(rotary_kind(&b.info), Some("four_axis"));
+        assert_eq!(rotary_kind(&analyze("G1 X1 Y1 F100\n", &o).info), None);
+        assert_eq!(cylinder_diameter("; cylinder diameter: 30"), Some(30.0));
+        assert_eq!(cylinder_diameter("(no size here)"), None);
+    }
+}

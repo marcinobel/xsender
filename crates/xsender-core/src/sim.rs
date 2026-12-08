@@ -17,12 +17,18 @@ pub struct Sim {
 
 impl Sim {
     pub fn binary() -> Option<PathBuf> {
-        if let Ok(p) = std::env::var("XSENDER_SIM") {
+        Self::binary_for(3)
+    }
+
+    /// The simulator built for `axes` axes (3, or 4 with an A axis: build4).
+    pub fn binary_for(axes: u8) -> Option<PathBuf> {
+        if let Ok(p) = std::env::var(if axes == 4 { "XSENDER_SIM4" } else { "XSENDER_SIM" }) {
             return Some(PathBuf::from(p));
         }
+        let build = if axes == 4 { "build4" } else { "build" };
         let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         loop {
-            let cand = dir.join(".refs/Simulator/build/grblHAL_sim");
+            let cand = dir.join(format!(".refs/Simulator/{build}/grblHAL_sim"));
             if cand.exists() {
                 return Some(cand);
             }
@@ -35,9 +41,14 @@ impl Sim {
     /// Starts a simulator. `time_factor` 1.0 is real time, 0 is as fast as possible.
     /// `probe_box` is `xmin,xmax,ymin,ymax,ztop` in machine mm.
     pub fn start(time_factor: f64, probe_box: Option<&str>) -> Result<Sim> {
+        Self::start_axes(time_factor, probe_box, 3)
+    }
+
+    /// Like [`Sim::start`], with a 3- or 4-axis (XYZA) simulator.
+    pub fn start_axes(time_factor: f64, probe_box: Option<&str>, axes: u8) -> Result<Sim> {
         // Real-time simulators starve each other when many run at once.
         let slot = slots::take();
-        let bin = Self::binary().context("grblHAL simulator not found; run scripts/fetch-refs.sh sim")?;
+        let bin = Self::binary_for(axes).context("grblHAL simulator not found; run scripts/fetch-refs.sh sim")?;
         let port = free_port()?;
         let dir = std::env::temp_dir().join(format!("xsender-sim-{}-{port}", std::process::id()));
         std::fs::create_dir_all(&dir)?;

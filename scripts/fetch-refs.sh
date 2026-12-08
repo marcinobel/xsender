@@ -41,7 +41,10 @@ build_sim() {
   git -C "$d" apply "$ROOT/sim/patches/0001-virtual-switches-and-probe.patch"
   cmake -S "$d" -B "$d/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
   cmake --build "$d/build" --target grblHAL_sim -j 8 >/dev/null
-  echo "simulator: $d/build/grblHAL_sim"
+  # A 4-axis (XYZA) build for rotary tests.
+  cmake -S "$d" -B "$d/build4" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-DN_AXIS=4" >/dev/null
+  cmake --build "$d/build4" --target grblHAL_sim -j 8 >/dev/null
+  echo "simulator: $d/build/grblHAL_sim (and 4-axis: $d/build4/grblHAL_sim)"
 }
 
 case "${1:-all}" in

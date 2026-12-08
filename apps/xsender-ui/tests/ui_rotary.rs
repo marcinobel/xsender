@@ -1,0 +1,103 @@
+//! Window tests: rotary – the Rotary page in Tools, the rotary file prompt,
+//! the mode shortcut, the A row for a Y-port rotary and the rotary 3D view.
+
+mod common;
+use common::*;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+use xsender_core::state::JobState;
+use xsender_ui::app::Tab;
+
+const ROTARY: &str = "G21 G90\nG1 X10 F500\nG1 A90\nM30\n";
+
+fn a_axis_machine() -> xsender_core::state::MachineState {
+    let mut m = machine("Idle");
+    m.connection.axes = Some("XYZA".into());
+    m.status.a = Some(0.0);
+    m.settings.insert(103, "35.556".into());
+    m
+}
+
+#[test]
+fn rotary_page_shows_on_request_and_sends_its_actions() {
+    let mut h = harness(Tab::Tools, status(&a_axis_machine()));
+    assert!(h.query_by_label("Rotary").is_none(), "hidden by default");
+    // Turned on in Preferences.
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Rotary mode is off");
+    h.get_by_label("Board now: 35.556 steps/°");
+    h.get_by_label("Turn rotary mode on").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_mode"), json!({ "on": true }));
+    h.get_by_label("Steps per degree").set_value_accesskit(35.556);
+    h.run_steps(2);
+    h.get_by_label("Save rotary settings").click();
+    h.run_steps(2);
+    assert!((last(&h, "rotary_settings")["resolution"].as_f64().unwrap() - 35.556).abs() < 1e-6);
+    h.get_by_label("Jog A +10°").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "a": 10.0, "feed": 1000 }));
+    h.get_by_label("Surface above the axis").set_value_accesskit(25.0);
+    h.run_steps(2);
+    h.get_by_label("Probe rotary Z").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_probe_z"), json!({ "offset": 25.0 }));
+    h.get_by_label("Y port").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set")["patch"]["rotary"]["port"], json!("y_port"));
+}
+
+#[test]
+fn rotary_file_prompt_and_shortcut() {
+    let mut h = harness(Tab::Control, status(&a_axis_machine()));
+    let mut st = status(&a_axis_machine());
+    st["file"] = json!({ "name": "cyl.nc", "revision": 3, "info": { "total_lines": 4, "a_used": true, "y_used": false } });
+    set_status(&mut h, st);
+    h.run_steps(3);
+    h.get_by_label("Rotary file loaded");
+    h.get_by_label("Turn rotary mode on").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_mode"), json!({ "on": true }));
+    assert!(h.query_by_label("Rotary file loaded").is_none(), "asked once per file");
+    // Ctrl+5 flips the mode.
+    clear(&h);
+    chord(&mut h, egui::Modifiers::CTRL, egui::Key::Num5);
+    assert_eq!(last(&h, "rotary_mode"), json!({ "on": true }));
+    patch_config(&mut h, json!({ "rotary": { "enabled": true } }));
+    chord(&mut h, egui::Modifiers::CTRL, egui::Key::Num5);
+    assert_eq!(last(&h, "rotary_mode"), json!({ "on": false }));
+}
+
+#[test]
+fn y_port_rotary_shows_an_a_row_and_four_axis_warning() {
+    let mut m = machine("Idle");
+    m.status.wpos = [0.0, -45.0, 0.0];
+    let mut h = harness(Tab::Control, status(&m));
+    assert!(h.query_by_label("Jog A+").is_none() && h.query_by_label("A+").is_none(), "3-axis board, rotary mode off: no A");
+    patch_config(&mut h, json!({ "rotary": { "enabled": true } }));
+    h.run_steps(2);
+    h.get_by_label("A+");
+    h.get_by_label("-45.000");
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "4ax.nc", "revision": 4, "info": { "total_lines": 3, "a_used": true, "y_used": true } });
+    set_status(&mut h, st);
+    h.run_steps(3);
+    h.get_by_label("4-axis file loaded");
+    assert!(h.query_by_label("Turn rotary mode on").is_none());
+}
+
+#[test]
+fn rotary_file_wraps_around_x_in_the_3d_view() {
+    let mut m = a_axis_machine();
+    m.job.state = JobState::Loaded;
+    let mut h = harness(Tab::Control, status(&m));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:file_text".into(), json!({ "text": ROTARY, "revision": 9 }));
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "rot.nc", "revision": 9, "info": { "a_used": true } });
+    set_status(&mut h, st);
+    h.run_steps(4);
+    // 1 X move + a 90° turn split every 5° (18 pieces).
+    assert_eq!(h.state().viewport().drawn, 19);
+}

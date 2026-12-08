@@ -177,6 +177,7 @@ impl App {
             "view_front" => self.view.set_view(View::Front),
             "view_right" => self.view.set_view(View::Right),
             "view_left" => self.view.set_view(View::Left),
+            "rotary_toggle" => self.toggle_rotary(&m),
             "tool_change_ack" => {
                 if m.as_ref().is_some_and(|m| m.status.state == "Tool") {
                     self.be.call("toolchange_ack", json!({}));

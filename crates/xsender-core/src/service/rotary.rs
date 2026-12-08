@@ -1,0 +1,303 @@
+//! Rotary (A axis): mode switch, the A→Y rewrite for a rotary on the Y port,
+//! rotary settings, the rotary Z probe and file checks.
+//!
+//! Two wirings:
+//! - A axis: a 4-axis board with its own A driver (TwoTrees TTC450 Ultra and
+//!   TTC6050, 4-axis grblHAL). A words go to the board as they are; rotary
+//!   settings live in $103 (steps per degree) and $113 (degrees per minute).
+//! - Y port: the rotary motor replaces the Y motor on a 3-axis board. In
+//!   rotary mode xsender writes the rotary values into $101/$111 (and $20/$21),
+//!   sends A moves as Y moves, and puts the saved values back afterwards.
+//!   This follows gSender's rotary mode for grbl.
+
+use super::*;
+use crate::config::{RotaryConfig, RotaryPort};
+
+/// The settings swapped in Y-port rotary mode.
+const Y_PORT_KEYS: [u32; 4] = [101, 111, 20, 21];
+
+/// Rewrites the first A word of a line as a Y word when the line has no Y
+/// word (degrees stay degrees; in inch mode the value is divided by 25.4 so
+/// the firmware's mm-based steps per degree still match). Comments are left
+/// alone.
+pub fn a_to_y(line: &str, inch: bool) -> String {
+    let code_end = line.find(';').unwrap_or(line.len());
+    let mut in_paren = false;
+    let mut a_at = None;
+    let mut has_y = false;
+    for (i, c) in line[..code_end].char_indices() {
+        match c {
+            '(' => in_paren = true,
+            ')' => in_paren = false,
+            'Y' | 'y' if !in_paren => has_y = true,
+            'A' | 'a' if !in_paren && a_at.is_none() => a_at = Some(i),
+            _ => {}
+        }
+    }
+    let Some(i) = a_at else { return line.to_string() };
+    if has_y {
+        return line.to_string();
+    }
+    let rest = &line[i + 1..];
+    let ws = rest.len() - rest.trim_start().len();
+    let num: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+    let Ok(v) = num.parse::<f64>() else { return line.to_string() };
+    let v = if inch { v / 25.4 } else { v };
+    let end = i + 1 + ws + num.len();
+    format!("{}Y{:.3}{}", &line[..i], v, &line[end..])
+}
+
+/// Rewrites a whole program for a Y-port rotary, following G20/G21.
+pub fn program_a_to_y(lines: &[String]) -> Vec<String> {
+    let mut inch = false;
+    lines
+        .iter()
+        .map(|l| {
+            let u = l.to_ascii_uppercase();
+            let code = u.split(';').next().unwrap_or("");
+            if code.contains("G20") {
+                inch = true;
+            }
+            if code.contains("G21") {
+                inch = false;
+            }
+            a_to_y(l, inch)
+        })
+        .collect()
+}
+
+/// The board has an A axis of its own.
+pub fn board_has_a(st: &MachineState) -> bool {
+    st.connection.axes.as_deref().is_some_and(|a| a.contains('A')) || st.status.a.is_some()
+}
+
+/// The wiring in use: "a_axis" or "y_port".
+pub fn effective_port(cfg: &RotaryConfig, st: &MachineState) -> RotaryPort {
+    match cfg.port {
+        RotaryPort::Auto if board_has_a(st) => RotaryPort::AAxis,
+        RotaryPort::Auto => RotaryPort::YPort,
+        p => p,
+    }
+}
+
+impl Service {
+    /// A moves must be sent as Y moves right now.
+    pub(super) fn rotary_y_active(&self) -> bool {
+        let c = self.config().rotary;
+        c.enabled && effective_port(&c, &self.inner.ctl.state()) == RotaryPort::YPort
+    }
+
+    /// The lines the controller streams for the loaded file.
+    pub(super) fn stream_lines(&self, lines: &Arc<Vec<String>>) -> Arc<Vec<String>> {
+        if self.rotary_y_active() {
+            Arc::new(program_a_to_y(lines))
+        } else {
+            lines.clone()
+        }
+    }
+
+    /// Reloads the loaded file into the controller (after a mode change).
+    pub(super) async fn reload_stream(&self) -> Result<()> {
+        let Some(f) = self.loaded_file() else { return Ok(()) };
+        let spec = JobSpec { name: f.name.clone(), lines: self.stream_lines(&f.lines), estimated_seconds: f.info.estimated_seconds };
+        self.inner.ctl.load(spec).await
+    }
+
+    pub(super) fn rotary_status(&self) -> Value {
+        let c = self.config().rotary;
+        let st = self.inner.ctl.state();
+        let port = effective_port(&c, &st);
+        let file = self.loaded_file().map(|f| xsender_gcode::rotary_kind(&f.info));
+        json!({
+            "enabled": c.enabled,
+            "port": port,
+            "board_has_a": board_has_a(&st),
+            "a_sent_as_y": c.enabled && port == RotaryPort::YPort,
+            "resolution": c.resolution,
+            "max_rate": c.max_rate,
+            "firmware": {
+                "steps_per_deg": st.settings.get(&if port == RotaryPort::AAxis { 103 } else { 101 }),
+                "max_rate": st.settings.get(&if port == RotaryPort::AAxis { 113 } else { 111 }),
+            },
+            "file_kind": file.flatten(),
+            "position_deg": if c.enabled && port == RotaryPort::YPort { Some(st.status.wpos[1]) } else { st.status.a },
+        })
+    }
+
+    fn rotary_require_idle(&self) -> Result<MachineState> {
+        let st = self.require_connected()?;
+        if st.job_active() {
+            bail!("a job is running; stop it first");
+        }
+        if st.status.state != "Idle" {
+            bail!("machine must be Idle (now {})", st.status.state);
+        }
+        Ok(st)
+    }
+
+    async fn set_setting(&self, key: u32, value: &str) -> Result<()> {
+        self.send(&format!("${key}={value}")).await?;
+        Ok(())
+    }
+
+    /// Turns rotary mode on or off.
+    pub(super) async fn rotary_mode(&self, on: bool) -> Result<Value> {
+        let st = self.rotary_require_idle()?;
+        let mut c = self.config().rotary;
+        let port = effective_port(&c, &st);
+        let mut sent = vec![];
+        if port == RotaryPort::YPort {
+            if on && !c.enabled {
+                // Keep the machine's own values to put back later.
+                c.saved = Y_PORT_KEYS.iter().filter_map(|k| st.settings.get(k).map(|v| (format!("${k}"), v.trim().to_string()))).collect();
+                if c.saved.len() < Y_PORT_KEYS.len() {
+                    bail!("could not read $101 $111 $20 $21 from the board; read the settings ($$) first");
+                }
+                let values = [
+                    (101, fmt_num(c.resolution)),
+                    (111, fmt_num(c.max_rate)),
+                    (20, if c.force_soft_limits { "1".into() } else { "0".into() }),
+                    (21, if c.force_hard_limits { "1".into() } else { "0".into() }),
+                ];
+                // Y zero at the current angle, so the A angle reads from here.
+                self.send("G10 L20 P1 Y0").await?;
+                sent.push("G10 L20 P1 Y0".to_string());
+                for (k, v) in values {
+                    self.set_setting(k, &v).await?;
+                    sent.push(format!("${k}={v}"));
+                }
+            } else if !on && c.enabled {
+                for (k, v) in c.saved.clone() {
+                    let key: u32 = k.trim_start_matches('$').parse().unwrap_or(0);
+                    self.set_setting(key, &v).await?;
+                    sent.push(format!("{k}={v}"));
+                }
+                c.saved.clear();
+            }
+            let _ = self.send("$$").await;
+            self.send("G4 P0.5").await?;
+        } else if on {
+            // A real A axis: make sure the rotary values are in the firmware.
+            for (k, v) in [(103, c.resolution), (113, c.max_rate)] {
+                let cur = st.setting_f64(k);
+                if cur.is_some_and(|x| (x - v).abs() > 1e-6) {
+                    self.set_setting(k, &fmt_num(v)).await?;
+                    sent.push(format!("${k}={}", fmt_num(v)));
+                }
+            }
+            if !sent.is_empty() {
+                let _ = self.send("$$").await;
+            }
+        }
+        c.enabled = on;
+        {
+            let mut cfg = self.inner.cfg.lock().unwrap();
+            cfg.rotary = c;
+            cfg.save()?;
+        }
+        self.reload_stream().await?;
+        let mut out = self.rotary_status();
+        out["sent"] = json!(sent);
+        Ok(out)
+    }
+
+    /// Saves the rotary resolution and speed and writes them to the firmware
+    /// where they are live (A axis always; Y port while rotary mode is on).
+    pub(super) async fn rotary_settings(&self, resolution: Option<f64>, max_rate: Option<f64>) -> Result<Value> {
+        if resolution.is_some_and(|r| !(r > 0.0 && r < 100_000.0)) {
+            bail!("resolution must be between 0 and 100000 steps per degree");
+        }
+        if max_rate.is_some_and(|r| !(r > 0.0 && r < 1_000_000.0)) {
+            bail!("max_rate must be above 0 degrees per minute");
+        }
+        let st = self.inner.ctl.state();
+        let mut c = self.config().rotary;
+        if let Some(r) = resolution {
+            c.resolution = r;
+        }
+        if let Some(r) = max_rate {
+            c.max_rate = r;
+        }
+        let port = effective_port(&c, &st);
+        let live = st.connection.state == ConnState::Connected && (port == RotaryPort::AAxis || c.enabled);
+        let mut sent = vec![];
+        if live {
+            self.rotary_require_idle()?;
+            let (kr, km) = if port == RotaryPort::AAxis { (103, 113) } else { (101, 111) };
+            for (k, v, given) in [(kr, c.resolution, resolution.is_some()), (km, c.max_rate, max_rate.is_some())] {
+                if given {
+                    self.set_setting(k, &fmt_num(v)).await?;
+                    sent.push(format!("${k}={}", fmt_num(v)));
+                }
+            }
+            let _ = self.send("$$").await;
+        }
+        {
+            let mut cfg = self.inner.cfg.lock().unwrap();
+            cfg.rotary = c;
+            cfg.save()?;
+        }
+        let mut out = self.rotary_status();
+        out["sent"] = json!(sent);
+        Ok(out)
+    }
+
+    /// Probes Z on the rotary: the touched surface becomes `offset` above the
+    /// rotation axis, so work Z 0 is the axis centre (gSender's routine).
+    pub(super) async fn rotary_probe_z(&self, offset: Option<f64>) -> Result<Value> {
+        let st = self.rotary_require_idle()?;
+        self.require_spindle_off(&st, "probe")?;
+        let c = self.config().rotary;
+        if !c.enabled && effective_port(&c, &st) == RotaryPort::YPort {
+            bail!("turn rotary mode on first (the rotary is on the Y port)");
+        }
+        let off = offset.unwrap_or(c.probe_z_offset);
+        if !(0.0..=500.0).contains(&off) {
+            bail!("offset must be 0–500 mm");
+        }
+        let lines = [
+            "G91".to_string(),
+            "G21".into(),
+            "G38.2 Z-30 F150".into(),
+            "G0 Z1".into(),
+            "G38.2 Z-2 F50".into(),
+            "G4 P0.15".into(),
+            format!("G10 L20 P0 Z{}", fmt_num(off)),
+            "G0 Z2".into(),
+            "G90".into(),
+        ];
+        for l in &lines {
+            if l.starts_with("G38") {
+                if let Err(e) = self.tc_probe(l.clone()).await {
+                    let _ = self.send("G90").await;
+                    return Err(e);
+                }
+            } else {
+                self.send(l).await?;
+            }
+        }
+        self.sync().await?;
+        self.inner.zeros.lock().unwrap().zeroed_since_home[2] = true;
+        let _ = self.send("$#").await;
+        Ok(json!({ "z_set_to": off, "gcode": lines }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_words_become_y_words() {
+        assert_eq!(a_to_y("G1 X10 A90 F500", false), "G1 X10 Y90.000 F500");
+        assert_eq!(a_to_y("G0 A-45.5", false), "G0 Y-45.500");
+        assert_eq!(a_to_y("G1 A 12", false), "G1 Y12.000");
+        assert_eq!(a_to_y("G1 A25.4", true), "G1 Y1.000");
+        assert_eq!(a_to_y("G1 Y5 A10", false), "G1 Y5 A10", "a Y word wins: four-axis lines are left alone");
+        assert_eq!(a_to_y("(A comment) G1 X1", false), "(A comment) G1 X1");
+        assert_eq!(a_to_y("G1 X1 ; turn A90", false), "G1 X1 ; turn A90");
+        assert_eq!(a_to_y("$J=G21G91A10F1000", false), "$J=G21G91Y10.000F1000");
+        let p = program_a_to_y(&["G20".into(), "G1 A25.4".into(), "G21".into(), "G1 A25.4".into()]);
+        assert_eq!(p, ["G20", "G1 Y1.000", "G21", "G1 Y25.400"]);
+    }
+}

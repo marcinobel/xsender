@@ -16,6 +16,7 @@ mod job;
 mod firmware;
 mod calibrate;
 mod display;
+mod rotary;
 mod toolchange;
 mod notices;
 mod stats;
@@ -107,6 +108,7 @@ pub struct App {
     info_page: &'static str,
     tc_small: bool,
     display: display::Display,
+    rot: rotary::RotaryUi,
     panel_hidden: bool,
     tool_page: &'static str,
     tc_force_ask: bool,
@@ -213,6 +215,7 @@ impl App {
             info_page: "Machine",
             tc_small: false,
             display: Default::default(),
+            rot: Default::default(),
             panel_hidden: false,
             tool_page: "Surfacing",
             tc_force_ask: false,
@@ -420,17 +423,25 @@ impl eframe::App for App {
 
         // ---- Viewport (background) ----
         {
-            let prog = self.program.lock().unwrap();
+            let program = self.program.clone();
+            let prog = program.lock().unwrap();
+            let rot = prog.as_ref().and_then(|p| self.rotary_scene(p, &status, &machine));
             let travel = machine.as_ref().and_then(|m| {
                 let b = xsender_core::safety::machine_limits(m)?;
                 let w = m.status.wco;
                 Some(([b.min[0] - w[0], b.min[1] - w[1], b.min[2] - w[2]], [b.max[0] - w[0], b.max[1] - w[1], b.max[2] - w[2]]))
             });
             let scene = Scene {
-                segments: prog.as_ref().map(|p| p.segments.as_slice()).unwrap_or(&[]),
+                segments: match &rot {
+                    Some((s, _)) => s.as_slice(),
+                    None => prog.as_ref().map(|p| p.segments.as_slice()).unwrap_or(&[]),
+                },
                 revision: prog.as_ref().map(|p| p.revision).unwrap_or(0),
                 done_line: machine.as_ref().filter(|m| m.job.state != JobState::Loaded && m.job.state != JobState::None).map(|m| m.job.current_line).unwrap_or(0),
-                tool: machine.as_ref().filter(|m| m.connection.state == ConnState::Connected).map(|m| m.status.wpos),
+                tool: match &rot {
+                    Some((_, t)) => *t,
+                    None => machine.as_ref().filter(|m| m.connection.state == ConnState::Connected).map(|m| m.status.wpos),
+                },
                 travel,
                 laser: machine.as_ref().is_some_and(|m| m.settings.get(&32).is_some_and(|v| v.trim() == "1")),
                 name: status.as_ref().and_then(|s| s["file"]["name"].as_str()),
@@ -668,7 +679,11 @@ impl App {
         // Every tool and helper in one place.
         let idle = m.status.state == "Idle";
         ui.horizontal_wrapped(|ui| {
-            for p in ["Surfacing", "Outline", "Calibrate", "Tool change"] {
+            let mut pages = vec!["Surfacing", "Outline", "Calibrate", "Tool change"];
+            if self.cfg()["rotary"]["show_tab"].as_bool().unwrap_or(false) {
+                pages.push("Rotary");
+            }
+            for p in pages {
                 if ui.selectable_label(self.tool_page == p, p).clicked() {
                     self.tool_page = p;
                 }
@@ -688,6 +703,10 @@ impl App {
                         self.open_squaring();
                     }
                 });
+                return;
+            }
+            "Rotary" => {
+                self.rotary_page(ui, m);
                 return;
             }
             "Tool change" => {

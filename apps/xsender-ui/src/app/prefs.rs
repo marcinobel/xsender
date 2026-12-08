@@ -64,6 +64,14 @@ impl App {
         }
 
         section(ui, "Spindle, laser and coolant");
+        let mut rot_tab = c["rotary"]["show_tab"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut rot_tab, "Show the Rotary page in Tools").on_hover_text("Rotary mode, rotary settings and the rotary Z probe. Default: off").changed() {
+            self.cfg_set(json!({ "rotary": { "show_tab": rot_tab } }));
+            // Hiding the page leaves rotary mode, like gSender.
+            if !rot_tab && c["rotary"]["enabled"].as_bool().unwrap_or(false) {
+                self.be.call_toast("rotary_mode", json!({ "on": false }), "Rotary mode off");
+            }
+        }
         for (k, label) in [("show_spindle", "Show the spindle or laser panel"), ("show_coolant", "Show the coolant panel"), ("spindle_slider", "Set spindle speed with a slider")] {
             let mut v = c[k].as_bool().unwrap_or(k != "spindle_slider");
             if ui.checkbox(&mut v, label).changed() {

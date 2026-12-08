@@ -161,6 +161,8 @@ pub struct Config {
     pub probe: ProbeConfig,
     /// What happens at an M6 tool change in a job.
     pub toolchange: ToolChangeConfig,
+    /// Rotary (A axis) settings and mode.
+    pub rotary: RotaryConfig,
     /// Safe Z for go-to moves, in mm below machine Z top (machine coordinates).
     pub safe_height: f64,
     /// Outline feed (mm/min); 0 = rapid.
@@ -265,6 +267,7 @@ impl Default for Config {
             jog: JogConfig::default(),
             probe: ProbeConfig::default(),
             toolchange: ToolChangeConfig::default(),
+            rotary: RotaryConfig::default(),
             safe_height: 5.0,
             outline_feed: 0.0,
             laser_outline_power: 0.0,
@@ -395,6 +398,7 @@ pub fn default_shortcuts() -> BTreeMap<String, String> {
         ("view_lightweight", "Shift+M"),
         ("view_left", ""),
         ("tool_change_ack", "Ctrl+Alt+Cmd+A"),
+        ("rotary_toggle", "Ctrl+5"),
         ("view_cycle", ""),
         ("view_zoom_in", ""),
         ("view_zoom_out", ""),
@@ -644,6 +648,63 @@ pub enum FirstTool {
     ProbeOnly,
     /// Ask each time.
     Prompt,
+}
+
+/// Where the rotary motor is plugged in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RotaryPort {
+    /// A axis when the board reports one (AXS or $103), else the Y port.
+    #[default]
+    Auto,
+    /// A real A axis (4-axis board, e.g. TwoTrees TTC450 Ultra, TTC6050).
+    AAxis,
+    /// The rotary replaces the Y motor (3-axis grbl boards): A moves are sent as Y.
+    YPort,
+}
+
+/// Rotary (A axis) settings.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct RotaryConfig {
+    /// Rotary mode is on.
+    pub enabled: bool,
+    /// Show the Rotary page in Tools.
+    pub show_tab: bool,
+    pub port: RotaryPort,
+    /// Steps per degree of the rotary ($103 on an A axis, $101 on the Y port).
+    pub resolution: f64,
+    /// Maximum speed in degrees per minute ($113 or $111).
+    pub max_rate: f64,
+    /// Y port: keep soft limits ($20) on in rotary mode.
+    pub force_soft_limits: bool,
+    /// Y port: keep hard limits ($21) on in rotary mode.
+    pub force_hard_limits: bool,
+    /// Height of the touched surface above the rotation axis for the rotary
+    /// Z probe (mm). For a round stock of diameter D this is D/2.
+    pub probe_z_offset: f64,
+    /// 3D view: shift Z by half the cylinder diameter for files zeroed on the
+    /// stock surface (diameter read from a "Cylinder Dia:" comment).
+    pub diameter_offset: bool,
+    /// Y port: firmware values saved when rotary mode started ($101 $111 $20 $21).
+    pub saved: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for RotaryConfig {
+    fn default() -> Self {
+        RotaryConfig {
+            enabled: false,
+            show_tab: false,
+            port: RotaryPort::Auto,
+            resolution: 19.75308642,
+            max_rate: 8000.0,
+            force_soft_limits: false,
+            force_hard_limits: false,
+            probe_z_offset: 39.0,
+            diameter_offset: false,
+            saved: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]

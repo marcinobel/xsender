@@ -25,6 +25,8 @@ use xsender_gcode::{fmt_num, AnalyzeOptions, FileInfo, Segment};
 
 /// Who is asking.
 mod toolchange;
+mod rotary;
+pub use rotary::{a_to_y, program_a_to_y};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -300,6 +302,27 @@ pub struct TcStepArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RotaryModeArgs {
+    /// true = rotary mode on, false = off.
+    pub on: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RotarySettingsArgs {
+    /// Steps per degree ($103 on an A axis, $101 on the Y port in rotary mode).
+    pub resolution: Option<f64>,
+    /// Maximum speed in degrees per minute ($113 or $111).
+    pub max_rate: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RotaryProbeArgs {
+    /// Height of the touched surface above the rotation axis (mm); default
+    /// from settings (rotary.probe_z_offset). For round stock: diameter / 2.
+    pub offset: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TcContinueArgs {
     /// Go on even if Z for the new tool was not set.
     pub force: Option<bool>,
@@ -480,6 +503,10 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("macro_delete", NameArgs, Safe, true, "Delete a macro."),
         op!("macro_run", NameArgs, Motion, true, "Run a macro. `[expr]` is math with names posx/posy/posz, mposx…, xmin/xmax…, tool, feedrate, spindle, modal.units/distance/wcs/plane/spindle/coolant and saved globals; `%name = expr` saves a global; `%wait` waits for idle; `%if expr` / `%else` / `%endif`."),
         op!("macro_move", MacroMoveArgs, Safe, true, "Move a macro to another place in the list."),
+        op!("rotary_status", NoArgs, Safe, true, "Rotary: mode on or off, wiring (a_axis or y_port), whether A moves go to the Y motor, steps per degree, speed, A position and the loaded file's rotary kind."),
+        op!("rotary_mode", RotaryModeArgs, Settings, true, "Turn rotary mode on or off. Y port: writes the rotary values into $101/$111/$20/$21 (saved and put back when off) and sends A moves as Y. A axis: makes sure $103/$113 hold the rotary values."),
+        op!("rotary_settings", RotarySettingsArgs, Settings, true, "Set rotary steps per degree and maximum speed (degrees/min); written to the firmware where live."),
+        op!("rotary_probe_z", RotaryProbeArgs, Motion, true, "Probe Z on the rotary: the touched surface becomes `offset` above the rotation axis, so work Z 0 is the axis centre."),
         op!("toolchange_status", NoArgs, Safe, true, "The tool change a job waits at: tool, line, strategy, steps to do and done, reference length."),
         op!("toolchange_step", TcStepArgs, Motion, true, "Do one tool change step: change, manual_location, probe_initial, probe_length, probe_new, probe_plate, zero_here, choose_full, choose_probe_only."),
         op!("toolchange_continue", TcContinueArgs, Motion, true, "Go back to where the job stopped, put the modes back and resume. Refuses until Z for the new tool is set, unless force."),
@@ -1128,7 +1155,7 @@ impl Service {
             c.recent_files.truncate(10);
             let _ = c.save();
         }
-        let spec = JobSpec { name, lines, estimated_seconds: info.estimated_seconds };
+        let spec = JobSpec { name, lines: self.stream_lines(&lines), estimated_seconds: info.estimated_seconds };
         self.inner.ctl.load(spec).await?;
         Ok(info)
     }
@@ -1144,7 +1171,23 @@ impl Service {
         let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
         let st = self.inner.ctl.state();
         let z = self.inner.zeros.lock().unwrap().clone();
-        Ok(safety::preflight(&f.info, &st, &self.policy(), &z))
+        let mut p = safety::preflight(&f.info, &st, &self.policy(), &z);
+        // Rotary files.
+        let rc = self.config().rotary;
+        match xsender_gcode::rotary_kind(&f.info) {
+            Some("four_axis") if rc.enabled && rotary::effective_port(&rc, &st) == crate::config::RotaryPort::YPort => {
+                p.blocking.push(safety::issue(
+                    "rotary_four_axis",
+                    "The program moves A and Y together. With the rotary on the Y port the Y motor turns the rotary, so this program cannot run.",
+                ));
+            }
+            Some(_) if !rc.enabled => {
+                p.warnings.push(safety::issue("rotary_file", "The program turns the A axis (rotary). Turn rotary mode on if the rotary is fitted."));
+            }
+            _ => {}
+        }
+        p.ok = p.blocking.is_empty();
+        Ok(p)
     }
 
     /// Sends a person's automation code line by line; returns the lines sent.
@@ -1289,6 +1332,13 @@ impl Service {
                     }
                 }
                 let t = Duration::from_secs_f64(x.timeout_s.unwrap_or(30.0).clamp(0.1, 3600.0));
+                // Rotary on the Y port: A moves go to the Y motor.
+                let line = if self.rotary_y_active() {
+                    let inch = ctl.state().modal.as_deref().is_some_and(|m| m.split_whitespace().any(|w| w == "G20"));
+                    rotary::a_to_y(&line, inch)
+                } else {
+                    line
+                };
                 let r = ctl.send_line(line.clone(), t).await?;
                 if line.to_uppercase().starts_with("G10") || line.to_uppercase().starts_with("G92") {
                     self.mark_zeroed(&line);
@@ -1329,7 +1379,13 @@ impl Service {
                         cmd.push_str(&format!(" {l}{}", fmt_num(d[i])));
                     }
                 }
-                if da != 0.0 {
+                if da != 0.0 && self.rotary_y_active() {
+                    // Rotary on the Y port: the Y motor turns the rotary (degrees).
+                    if d[1] != 0.0 {
+                        bail!("the rotary is on the Y port: jog Y or A, not both");
+                    }
+                    cmd.push_str(&format!(" Y{}", fmt_num(da)));
+                } else if da != 0.0 {
                     cmd.push_str(&format!(" A{}", fmt_num(da)));
                 }
                 if d.iter().all(|v| v.abs() < 1e-9) && da == 0.0 {
@@ -1375,7 +1431,12 @@ impl Service {
                         cmd.push_str(&format!(" {l}{}", fmt_num(d[i])));
                     }
                 }
-                if dir[3] != 0.0 {
+                if dir[3] != 0.0 && self.rotary_y_active() {
+                    if d[1] != 0.0 {
+                        bail!("the rotary is on the Y port: jog Y or A, not both");
+                    }
+                    cmd.push_str(&format!(" Y{}", fmt_num(dir[3] * 100000.0)));
+                } else if dir[3] != 0.0 {
                     cmd.push_str(&format!(" A{}", fmt_num(dir[3] * 100000.0)));
                 }
                 cmd.push_str(&format!(" F{}", fmt_num(feed)));
@@ -1924,6 +1985,19 @@ impl Service {
             }
             "macro_globals" => Ok(json!(*self.inner.globals.lock().unwrap())),
             "toolchange_status" => Ok(self.tc_status()),
+            "rotary_status" => Ok(self.rotary_status()),
+            "rotary_mode" => {
+                let x: RotaryModeArgs = args(a)?;
+                self.rotary_mode(x.on).await
+            }
+            "rotary_settings" => {
+                let x: RotarySettingsArgs = args(a)?;
+                self.rotary_settings(x.resolution, x.max_rate).await
+            }
+            "rotary_probe_z" => {
+                let x: RotaryProbeArgs = args(a)?;
+                self.rotary_probe_z(x.offset).await
+            }
             "toolchange_step" => {
                 let x: TcStepArgs = args(a)?;
                 self.require_connected()?;

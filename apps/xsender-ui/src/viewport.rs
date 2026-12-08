@@ -487,3 +487,55 @@ mod tests {
         assert!((v.zoom() - 2.0 * z).abs() < 1e-5);
     }
 }
+
+/// Rotary files: wraps each move around the X axis by its A angle (degrees),
+/// relative to the live A position `current_a`, so the drawing turns with the
+/// stock. `z_shift` lifts files zeroed on the stock surface onto the axis
+/// (half the cylinder diameter). Moves are split every 5°.
+pub fn rotary_segments(segs: &[Segment], current_a: f64, z_shift: f64) -> Vec<Segment> {
+    let rot = |p: [f64; 3], a: f64| {
+        let t = (-(a - current_a)).to_radians();
+        let z = p[2] + z_shift;
+        [p[0], p[1] * t.cos() - z * t.sin(), p[1] * t.sin() + z * t.cos()]
+    };
+    let mut out = Vec::with_capacity(segs.len());
+    for s in segs {
+        let da = s.a[1] - s.a[0];
+        let n = ((da.abs() / 5.0).ceil() as usize).max(1);
+        for k in 0..n {
+            let f0 = k as f64 / n as f64;
+            let f1 = (k + 1) as f64 / n as f64;
+            let lerp = |f: f64| [s.from[0] + (s.to[0] - s.from[0]) * f, s.from[1] + (s.to[1] - s.from[1]) * f, s.from[2] + (s.to[2] - s.from[2]) * f];
+            let mut piece = s.clone();
+            piece.from = rot(lerp(f0), s.a[0] + da * f0);
+            piece.to = rot(lerp(f1), s.a[0] + da * f1);
+            out.push(piece);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod rotary_tests {
+    use super::*;
+    use xsender_gcode::SegKind;
+
+    fn seg(from: [f64; 3], to: [f64; 3], a: [f64; 2]) -> Segment {
+        Segment { from, to, kind: SegKind::Feed, line: 0, tool: 0, a }
+    }
+
+    #[test]
+    fn rotary_moves_wrap_around_x() {
+        // A point 10 above the axis, turned 90°, ends level with the axis.
+        let out = rotary_segments(&[seg([0.0, 0.0, 10.0], [0.0, 0.0, 10.0], [0.0, 90.0])], 0.0, 0.0);
+        assert_eq!(out.len(), 18, "split every 5°");
+        let end = out.last().unwrap().to;
+        assert!((end[1] - 10.0).abs() < 1e-9 && end[2].abs() < 1e-9, "{end:?}");
+        // The live A turns the whole drawing back.
+        let out = rotary_segments(&[seg([0.0, 0.0, 10.0], [0.0, 0.0, 10.0], [90.0, 90.0])], 90.0, 0.0);
+        assert!((out[0].to[2] - 10.0).abs() < 1e-9);
+        // Surface-zeroed file: Z 0 sits one radius above the axis.
+        let out = rotary_segments(&[seg([5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0])], 0.0, 32.0);
+        assert_eq!(out[0].to, [5.0, 0.0, 32.0]);
+    }
+}

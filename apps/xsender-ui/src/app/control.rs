@@ -144,7 +144,8 @@ impl App {
         let inch = self.inch();
         let cfg = self.cfg();
         let dec = cfg["dro_decimals"].as_u64().unwrap_or(3).clamp(1, 4) as usize;
-        let has_a = Self::has_a(m);
+        // A Y-port rotary in rotary mode shows its angle as an A row too.
+        let has_a = Self::has_a(m) || super::rotary::y_port_active(&cfg, m);
 
         // DRO header: work offset, units, home mode.
         let wcs = xsender_core::service::active_wcs(m).unwrap_or_else(|| "G54".into());
@@ -172,7 +173,7 @@ impl App {
             for i in 0..n {
                 let ax = AXES[i];
                 let (w, mp, scale) = if i == 3 {
-                    let a = m.status.a.unwrap_or(0.0);
+                    let a = super::rotary::current_a(&cfg, m);
                     (a, a, 1.0)
                 } else {
                     (m.status.wpos[i], m.status.mpos[i], unit)

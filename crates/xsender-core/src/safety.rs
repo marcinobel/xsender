@@ -43,7 +43,7 @@ pub struct Issue {
     pub message: String,
 }
 
-fn issue(id: &str, message: impl Into<String>) -> Issue {
+pub fn issue(id: &str, message: impl Into<String>) -> Issue {
     Issue { id: id.into(), message: message.into() }
 }
 

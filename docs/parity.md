@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 233 · open 10 · out of scope 55**
+**Total 298 · done 243 · open 0 · out of scope 55**
 
 ## 1. Connection
 
@@ -129,7 +129,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | file-check-on-load | Optionally run Check Mode (`$C`) validation whenever a file is loaded | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load;apps/xsender-ui/tests/ui_job.rs::job_settings_check_on_load_and_automations |
 | file-warn-bad-file | Warn about invalid/unsupported commands found when opening | done | crates/xsender-gcode/src/parse.rs::invalid_token_flagged;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
 | file-warn-soft-limits | Warn if the toolpath exceeds machine limits from current zero | done | crates/xsender-core/tests/sim_service.rs::preflight_blocks_out_of_bounds_and_reports_envelope;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
-| file-rotary-detect | Detect rotary/4-axis files and prompt to switch to rotary mode | open |  |
+| file-rotary-detect | Detect rotary/4-axis files and prompt to switch to rotary mode | done | crates/xsender-gcode/src/interp.rs::a_moves_kinds_and_cylinder_diameter;crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a;apps/xsender-ui/tests/ui_rotary.rs::rotary_file_prompt_and_shortcut;apps/xsender-ui/tests/ui_rotary.rs::y_port_rotary_shows_an_a_row_and_four_axis_warning |
 | file-watch-directory | Watch a folder for G-code files (server API; UI component present but not mounted) | done | crates/xsender-core/tests/parity_extras.rs::watch_folder_lists_gcode_newest_first;apps/xsender-ui/tests/ui_display.rs::watched_folder_menu_and_laser_outline_power |
 | file-gcode-download | Download the currently loaded G-code via API | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load |
 
@@ -147,7 +147,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | vis-lightweight-mode | Lightweight mode (feather): Light = 2D/SVG view, Everything = visualizer off | done | apps/xsender-ui/tests/ui_view.rs::lightweight_levels_and_laser_dot;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
 | vis-theme | Visualizer colour theme Light/Dark (independent of app theme) | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name |
 | vis-tool-colours | Colour toolpath segments per tool change | done | apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
-| vis-rotary-render | Render rotary jobs as cylinder; optional diameter offset for non-centre-zero files | open |  |
+| vis-rotary-render | Render rotary jobs as cylinder; optional diameter offset for non-centre-zero files | done | apps/xsender-ui/src/viewport.rs::rotary_moves_wrap_around_x;apps/xsender-ui/tests/ui_rotary.rs::rotary_file_wraps_around_x_in_the_3d_view |
 | vis-file-name | Show loaded file name overlay | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name |
 | vis-web-worker-parse | Parse/render large files in a background worker with loading progress – xsender: background thread with a "Reading the program…" note, no percentage | done | apps/xsender-ui/tests/ui_view.rs::reading_note_while_the_program_loads |
 
@@ -336,17 +336,17 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| rot-mode-toggle | Toggle rotary mode (workspace switches to A-axis behaviour; Ctrl+5) | open |  |
-| rot-tab-toggle | Show/hide Rotary tab | open |  |
-| rot-y-to-a-translation | On grbl, translate A moves into Y (rotary on Y-axis port) | open |  |
-| rot-grbl-a-axis | Use real A-axis on 4-axis grbl builds | open |  |
-| rot-settings | Rotary resolution (steps/deg) and max speed; firmware swap on mode change | open |  |
-| rot-force-limits | Force soft/hard limits when entering rotary mode | open |  |
-| rot-probe-z | Rotary Z-axis probing routine | open |  |
+| rot-mode-toggle | Toggle rotary mode (workspace switches to A-axis behaviour; Ctrl+5) | done | crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y;apps/xsender-ui/tests/ui_rotary.rs::rotary_file_prompt_and_shortcut |
+| rot-tab-toggle | Show/hide Rotary tab | done | apps/xsender-ui/tests/ui_rotary.rs::rotary_page_shows_on_request_and_sends_its_actions |
+| rot-y-to-a-translation | On grbl, translate A moves into Y (rotary on Y-axis port) | done | crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y;crates/xsender-core/src/service/rotary.rs::a_words_become_y_words |
+| rot-grbl-a-axis | Use real A-axis on 4-axis grbl builds | done | crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a |
+| rot-settings | Rotary resolution (steps/deg) and max speed; firmware swap on mode change | done | crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a;crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y;apps/xsender-ui/tests/ui_rotary.rs::rotary_page_shows_on_request_and_sends_its_actions |
+| rot-force-limits | Force soft/hard limits when entering rotary mode | done | crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y |
+| rot-probe-z | Rotary Z-axis probing routine | done | crates/xsender-core/tests/parity_rotary.rs::rotary_probe_z_sets_zero_at_the_axis_centre |
 | rot-y-alignment | Rotary Y-axis alignment routine | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | rot-mounting-setup | Mounting setup: generate drilling job for rotary track mounting holes | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | rot-surfacing | Rotary surfacing: turn square stock round (length, start/final diameter, stepdown, rehoming) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| rot-a-jog-config | A-axis jog test in Config | open |  |
+| rot-a-jog-config | A-axis jog test in Config | done | crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a;apps/xsender-ui/tests/ui_rotary.rs::rotary_page_shows_on_request_and_sends_its_actions |
 
 ## 21. SD card (grblHAL)
 

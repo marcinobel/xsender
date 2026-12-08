@@ -46,6 +46,7 @@ impl App {
                     return;
                 }
                 self.program_facts(ui, &file);
+                self.rotary_prompt(ui, &file, m.as_ref());
                 ui.separator();
                 let Some(m) = m.as_ref() else { return };
                 self.run_controls(ui, m, &file);

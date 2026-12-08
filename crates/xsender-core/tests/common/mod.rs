@@ -31,8 +31,14 @@ pub async fn call(svc: &Service, op: &str, a: Value) -> Value {
 
 /// Simulator + connected service, configured like a small router and homed.
 pub async fn sim_service(probe: Option<&str>, homed: bool) -> (Sim, Service) {
+    sim_service_axes(probe, homed, 3).await
+}
+
+/// Like [`sim_service`], with a 3- or 4-axis (XYZA) simulator.
+#[allow(dead_code)]
+pub async fn sim_service_axes(probe: Option<&str>, homed: bool, axes: u8) -> (Sim, Service) {
     home_dir();
-    let sim = Sim::start(1.0, probe).unwrap();
+    let sim = Sim::start_axes(1.0, probe, axes).unwrap();
     let svc = Service::new(Controller::spawn());
     call(&svc, "connect", json!({ "tcp": sim.address() })).await;
     for (k, v) in [(22, "1"), (20, "1"), (130, "300"), (131, "300"), (132, "100"), (110, "3000"), (111, "3000"), (112, "1500")] {
