@@ -15,6 +15,7 @@ mod info;
 mod job;
 mod firmware;
 mod calibrate;
+mod surfacing;
 mod console;
 mod macros;
 mod spindle;
@@ -242,7 +243,7 @@ impl App {
             console_hist: vec![],
             console_hist_pos: None,
             console_popout: false,
-            surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0 }),
+            surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
             settings_filter: String::new(),
             settings_edit: Default::default(),
             screenshot,
@@ -602,42 +603,7 @@ impl App {
     }
 
     fn tab_tools(&mut self, ui: &mut egui::Ui, _m: &MachineState) {
-        section(ui, "Surfacing");
-        ui.label(RichText::new("Flattens the stock from work zero. Generates a program you can check, then run.").small().color(T.dim));
-        egui::Grid::new("surf").num_columns(2).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
-            for (k, label, unit, speed) in [
-                ("width", "Width (X)", "mm", 1.0),
-                ("length", "Length (Y)", "mm", 1.0),
-                ("depth", "Depth", "mm", 0.05),
-                ("stepdown", "Step down", "mm", 0.05),
-                ("bit_diameter", "Bit diameter", "mm", 0.1),
-                ("stepover", "Step over", "× bit", 0.01),
-                ("feed", "Feed", "mm/min", 10.0),
-                ("rpm", "Spindle", "rpm", 100.0),
-                ("safe_z", "Safe height", "mm", 0.5),
-            ] {
-                ui.label(RichText::new(label).small());
-                let mut v = self.surf[k].as_f64().unwrap_or(0.0);
-                if ui.add(egui::DragValue::new(&mut v).speed(speed).suffix(format!(" {unit}"))).changed() {
-                    self.surf[k] = json!(v);
-                }
-                ui.end_row();
-            }
-            ui.label(RichText::new("Pattern").small());
-            ui.horizontal(|ui| {
-                for p in ["zigzag", "spiral"] {
-                    if ui.selectable_label(self.surf["pattern"] == json!(p), p).clicked() {
-                        self.surf["pattern"] = json!(p);
-                    }
-                }
-            });
-            ui.end_row();
-        });
-        if big_btn(ui, "Generate and load", T.accent, true) {
-            let mut a = self.surf.clone();
-            a["load"] = json!(true);
-            self.be.call_toast("surfacing_generate", a, "Surfacing program loaded");
-        }
+        self.surfacing_panel(ui);
         ui.separator();
         section(ui, "Outline");
         ui.label(RichText::new("Traces the program's outline at safe height so you can check it fits the stock.").small().color(T.dim));

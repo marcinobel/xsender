@@ -349,6 +349,8 @@ pub struct SurfacingArgs {
     pub params: SurfacingParams,
     /// Load the result as the current file (default true).
     pub load: Option<bool>,
+    /// Start at the machine's current X/Y instead of work zero.
+    pub from_current: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2120,7 +2122,11 @@ impl Service {
                 self.decide(x.id, false)
             }
             "surfacing_generate" => {
-                let x: SurfacingArgs = args(a)?;
+                let mut x: SurfacingArgs = args(a)?;
+                if x.from_current.unwrap_or(false) {
+                    let st = self.require_connected()?;
+                    x.params.origin = [st.status.wpos[0], st.status.wpos[1]];
+                }
                 let g = generators::surfacing(&x.params)?;
                 let info = if x.load.unwrap_or(true) { Some(self.load_text("surfacing.nc".into(), None, &g).await?) } else { None };
                 Ok(json!({ "gcode": g, "loaded": info.is_some(), "info": info }))

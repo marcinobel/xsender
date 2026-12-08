@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 169 · open 75 · out of scope 54**
+**Total 298 · done 174 · open 70 · out of scope 54**
 
 ## 1. Connection
 
@@ -326,11 +326,11 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| gen-surfacing | Surfacing generator: width/length, depth & max depth, bit, stepover, feed, RPM | open |  |
-| gen-surfacing-pattern | Zig-zag or spiral pattern, start position, cut direction | open |  |
-| gen-surfacing-options | Spindle dwell, mist/flood coolant options | open |  |
-| gen-surfacing-preview | Preview toolpath and G-code; copy G-code; load into main view and run | open |  |
-| gen-surfacing-machine-pos | Use current machine position as surfacing start | open |  |
+| gen-surfacing | Surfacing generator: width/length, depth & max depth, bit, stepover, feed, RPM | done | crates/xsender-core/src/generators.rs::surfacing_stays_inside_and_reaches_depth;crates/xsender-core/tests/parity_tools.rs::surfacing_from_the_current_position_runs_to_the_end;apps/xsender-ui/tests/ui_tools.rs::surfacing_choices_preview_copy_and_load |
+| gen-surfacing-pattern | Zig-zag or spiral pattern, start position, cut direction | done | crates/xsender-core/src/generators.rs::surfacing_start_direction_and_origin;apps/xsender-ui/tests/ui_tools.rs::surfacing_choices_preview_copy_and_load |
+| gen-surfacing-options | Spindle dwell, mist/flood coolant options | done | crates/xsender-core/src/generators.rs::surfacing_start_direction_and_origin;crates/xsender-core/tests/parity_tools.rs::surfacing_from_the_current_position_runs_to_the_end |
+| gen-surfacing-preview | Preview toolpath and G-code; copy G-code; load into main view and run | done | apps/xsender-ui/tests/ui_tools.rs::surfacing_choices_preview_copy_and_load;crates/xsender-core/tests/parity_tools.rs::surfacing_from_the_current_position_runs_to_the_end |
+| gen-surfacing-machine-pos | Use current machine position as surfacing start | done | crates/xsender-core/tests/parity_tools.rs::surfacing_from_the_current_position_runs_to_the_end;crates/xsender-core/src/generators.rs::surfacing_start_direction_and_origin |
 
 ## 20. Rotary
 

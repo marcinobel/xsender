@@ -12,6 +12,26 @@ pub enum SurfacePattern {
     Spiral,
 }
 
+/// Where the surfaced area sits relative to the start point.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceStart {
+    /// The start point is the lower-left corner.
+    #[default]
+    LowerLeft,
+    /// The start point is the centre.
+    Center,
+}
+
+/// Axis of the long zigzag passes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceAxis {
+    #[default]
+    X,
+    Y,
+}
+
 /// Surfacing (spoilboard / stock flattening) job, starting at work X0 Y0.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SurfacingParams {
@@ -46,6 +66,15 @@ pub struct SurfacingParams {
     /// Seconds to wait for spindle spin-up.
     #[serde(default = "d_dwell")]
     pub spindle_dwell: f64,
+    #[serde(default)]
+    pub start: SurfaceStart,
+    /// Zigzag: the axis of the long passes. Spiral: X goes clockwise first,
+    /// Y goes counter-clockwise first.
+    #[serde(default)]
+    pub direction: SurfaceAxis,
+    /// Work X/Y of the start point (default 0, 0: work zero).
+    #[serde(default)]
+    pub origin: [f64; 2],
 }
 
 fn d_stepdown() -> f64 { 1.0 }
@@ -60,14 +89,34 @@ pub fn surfacing(p: &SurfacingParams) -> anyhow::Result<String> {
     anyhow::ensure!(p.bit_diameter > 0.0, "bit diameter must be positive");
     anyhow::ensure!((0.05..=0.95).contains(&p.stepover), "stepover must be between 0.05 and 0.95");
     anyhow::ensure!(p.feed > 0.0, "feed must be positive");
+    anyhow::ensure!(p.bit_diameter < p.width.min(p.length), "the bit is wider than the area");
     let step = p.bit_diameter * p.stepover;
     let r = p.bit_diameter / 2.0;
+    // Work offset of local (0, 0).
+    let (ox, oy) = match p.start {
+        SurfaceStart::LowerLeft => (p.origin[0], p.origin[1]),
+        SurfaceStart::Center => (p.origin[0] - p.width / 2.0, p.origin[1] - p.length / 2.0),
+    };
+    // Paths are made in (a, b): a is the first axis. With Y, a is Y.
+    let swap = p.direction == SurfaceAxis::Y;
+    let (alen, blen) = if swap { (p.length, p.width) } else { (p.width, p.length) };
+    let w = |a: Option<f64>, b: Option<f64>| -> String {
+        let (x, y) = if swap { (b, a) } else { (a, b) };
+        let mut v = vec![];
+        if let Some(x) = x {
+            v.push(format!("X{}", n(x + ox)));
+        }
+        if let Some(y) = y {
+            v.push(format!("Y{}", n(y + oy)));
+        }
+        v.join(" ")
+    };
     let mut g = vec![
         "(xsender surfacing)".to_string(),
         format!("(size {} x {} mm, depth {} mm, bit {} mm)", n(p.width), n(p.length), n(p.depth), n(p.bit_diameter)),
         "G21 G90 G17 G94".into(),
         format!("G0 Z{}", n(p.safe_z)),
-        "G0 X0 Y0".into(),
+        format!("G0 {}", w(Some(0.0), Some(0.0))),
         format!("M3 S{}", n(p.rpm)),
     ];
     if p.flood { g.push("M8".into()); }
@@ -77,36 +126,34 @@ pub fn surfacing(p: &SurfacingParams) -> anyhow::Result<String> {
     for pass in 1..=passes {
         let z = -(p.stepdown * pass as f64).min(p.depth);
         g.push(format!("(pass {pass} of {passes}, Z{})", n(z)));
+        g.push(format!("G0 {}", w(Some(r), Some(r))));
+        g.push(format!("G1 Z{} F{}", n(z), n(p.feed / 2.0)));
         match p.pattern {
             SurfacePattern::Zigzag => {
-                g.push(format!("G0 X{} Y{}", n(r), n(r)));
-                g.push(format!("G1 Z{} F{}", n(z), n(p.feed / 2.0)));
-                let mut y = r;
-                let mut left = true;
-                let ymax = p.length - r;
+                let mut b = r;
+                let mut fwd = true;
+                let bmax = blen - r;
                 loop {
-                    let x = if left { p.width - r } else { r };
-                    g.push(format!("G1 X{} Y{} F{}", n(x), n(y), n(p.feed)));
-                    left = !left;
-                    if y >= ymax - 1e-9 { break; }
-                    y = (y + step).min(ymax);
-                    g.push(format!("G1 Y{}", n(y)));
+                    let a = if fwd { alen - r } else { r };
+                    g.push(format!("G1 {} F{}", w(Some(a), Some(b)), n(p.feed)));
+                    fwd = !fwd;
+                    if b >= bmax - 1e-9 { break; }
+                    b = (b + step).min(bmax);
+                    g.push(format!("G1 {}", w(None, Some(b))));
                 }
             }
             SurfacePattern::Spiral => {
-                let (mut x0, mut y0, mut x1, mut y1) = (r, r, p.width - r, p.length - r);
-                g.push(format!("G0 X{} Y{}", n(x0), n(y0)));
-                g.push(format!("G1 Z{} F{}", n(z), n(p.feed / 2.0)));
-                while x0 <= x1 && y0 <= y1 {
-                    g.push(format!("G1 X{} Y{} F{}", n(x1), n(y0), n(p.feed)));
-                    g.push(format!("G1 Y{}", n(y1)));
-                    g.push(format!("G1 X{}", n(x0)));
-                    let ny0 = y0 + step;
-                    if ny0 > y1 { break; }
-                    g.push(format!("G1 Y{}", n(ny0)));
-                    x0 += step; y0 = ny0; x1 -= step; y1 -= step;
-                    if x0 > x1 { break; }
-                    g.push(format!("G1 X{}", n(x0)));
+                let (mut a0, mut b0, mut a1, mut b1) = (r, r, alen - r, blen - r);
+                while a0 <= a1 && b0 <= b1 {
+                    g.push(format!("G1 {} F{}", w(Some(a1), Some(b0)), n(p.feed)));
+                    g.push(format!("G1 {}", w(None, Some(b1))));
+                    g.push(format!("G1 {}", w(Some(a0), None)));
+                    let nb0 = b0 + step;
+                    if nb0 > b1 { break; }
+                    g.push(format!("G1 {}", w(None, Some(nb0))));
+                    a0 += step; b0 = nb0; a1 -= step; b1 -= step;
+                    if a0 > a1 { break; }
+                    g.push(format!("G1 {}", w(Some(a0), None)));
                 }
             }
         }
@@ -114,7 +161,7 @@ pub fn surfacing(p: &SurfacingParams) -> anyhow::Result<String> {
     }
     g.push("M5".into());
     if p.flood || p.mist { g.push("M9".into()); }
-    g.push("G0 X0 Y0".into());
+    g.push(format!("G0 {}", w(Some(0.0), Some(0.0))));
     g.push("M30".into());
     Ok(g.join("\n") + "\n")
 }
@@ -347,6 +394,7 @@ mod tests {
         let p = SurfacingParams {
             width: 100.0, length: 50.0, depth: 2.0, stepdown: 1.0, bit_diameter: 20.0, stepover: 0.5,
             feed: 2000.0, rpm: 18000.0, pattern: SurfacePattern::Zigzag, safe_z: 5.0, flood: false, mist: false, spindle_dwell: 1.0,
+            start: SurfaceStart::LowerLeft, direction: SurfaceAxis::X, origin: [0.0, 0.0],
         };
         for pat in [SurfacePattern::Zigzag, SurfacePattern::Spiral] {
             let g = surfacing(&SurfacingParams { pattern: pat, ..p.clone() }).unwrap();
@@ -358,6 +406,36 @@ mod tests {
             assert!(a.info.spindle_used && a.info.program_end);
             assert!(a.info.invalid_lines.is_empty() && a.info.unsupported.is_empty());
         }
+    }
+
+    #[test]
+    fn surfacing_start_direction_and_origin() {
+        let p = SurfacingParams {
+            width: 100.0, length: 50.0, depth: 1.0, stepdown: 1.0, bit_diameter: 20.0, stepover: 0.5,
+            feed: 2000.0, rpm: 18000.0, pattern: SurfacePattern::Zigzag, safe_z: 5.0, flood: true, mist: true, spindle_dwell: 2.0,
+            start: SurfaceStart::Center, direction: SurfaceAxis::X, origin: [0.0, 0.0],
+        };
+        let bounds = |p: &SurfacingParams| xsender_gcode::analyze(&surfacing(p).unwrap(), &Default::default()).info.cut_bounds.unwrap();
+        let b = bounds(&p);
+        assert!((b.min[0] + 40.0).abs() < 1e-9 && (b.max[0] - 40.0).abs() < 1e-9 && (b.min[1] + 15.0).abs() < 1e-9, "{b:?}");
+        // Coolant and spindle wait.
+        let g = surfacing(&p).unwrap();
+        assert!(g.contains("M8\nM7\nG4 P2"), "{g}");
+        // Passes along Y: the first cut moves in Y only.
+        let y = SurfacingParams { direction: SurfaceAxis::Y, start: SurfaceStart::LowerLeft, ..p.clone() };
+        let g = surfacing(&y).unwrap();
+        assert!(g.contains("G1 X10 Y40 F2000"), "{g}");
+        assert_eq!(bounds(&y).max[0], 90.0);
+        // Start at another point (for example the current position).
+        let o = SurfacingParams { origin: [30.0, -20.0], start: SurfaceStart::LowerLeft, ..p.clone() };
+        let b = bounds(&o);
+        assert!((b.min[0] - 40.0).abs() < 1e-9 && (b.min[1] + 10.0).abs() < 1e-9, "{b:?}");
+        // Spiral turns the other way with Y.
+        let s1 = surfacing(&SurfacingParams { pattern: SurfacePattern::Spiral, start: SurfaceStart::LowerLeft, ..p.clone() }).unwrap();
+        let s2 = surfacing(&SurfacingParams { pattern: SurfacePattern::Spiral, start: SurfaceStart::LowerLeft, direction: SurfaceAxis::Y, ..p.clone() }).unwrap();
+        assert!(s1.contains("G1 X90 Y10 F2000") && s2.contains("G1 X10 Y40 F2000"));
+        // A bit wider than the area is refused.
+        assert!(surfacing(&SurfacingParams { bit_diameter: 60.0, ..p }).is_err());
     }
 
     #[test]
