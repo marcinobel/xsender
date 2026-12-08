@@ -88,4 +88,12 @@ sleep 4
 shot 10-tool-change control 3
 x job_stop
 x config_set patch.toolchange.strategy=pause
+wait_idle
+# Machine profile and the Rotary page (TwoTrees TTC450 Ultra profile).
+x machine_profile_set id=twotrees_ttc450_ultra
+x config_set patch.rotary.show_tab=true
+"$bin/xsender-ui" --screenshot "$out/11-machine.png" --after 3 --tab settings --page machine --size 1600x1000
+printf '(Cylinder Dia: 40)\nG21 G90\nG0 Z25\nG0 X0 A0\nG1 Z18 F500\nG91\nG1 X60 A-2160 F3000\nG90\nG0 Z25\nM30\n' >"$work/rot.nc"
+x file_load path="$work/rot.nc"
+"$bin/xsender-ui" --screenshot "$out/12-rotary.png" --after 3 --tab tools --page rotary --size 1600x1000
 echo "screenshots in $out"

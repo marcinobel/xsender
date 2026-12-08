@@ -187,6 +187,18 @@ impl App {
         Self::with_backend(&cc.egui_ctx, Backend::start(cc.egui_ctx.clone()), tab, screenshot)
     }
 
+    /// Opens a page inside Tools or Settings (for screenshots): a Tools page
+    /// such as "Rotary" or a Settings page such as "Machine".
+    pub fn open_page(&mut self, page: &str) {
+        const TOOLS: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
+        const SETTINGS: [&str; 5] = ["Safety", "Machine", "xsender", "Keyboard", "Firmware"];
+        if let Some(p) = TOOLS.iter().find(|p| p.eq_ignore_ascii_case(page)) {
+            self.tool_page = p;
+        } else if let Some(p) = SETTINGS.iter().find(|p| p.eq_ignore_ascii_case(page)) {
+            self.settings_page = p;
+        }
+    }
+
     pub fn with_backend(ctx: &egui::Context, be: Backend, tab: Tab, screenshot: Option<Screenshot>) -> App {
         theme::apply(ctx);
         App {

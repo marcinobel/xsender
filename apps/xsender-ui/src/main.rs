@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result {
     let mut shot: Option<app::Screenshot> = None;
+    let mut page: Option<String> = None;
     let mut tab = app::Tab::Control;
     let mut size = [1600.0f32, 1000.0];
     let mut args = std::env::args().skip(1);
@@ -28,13 +29,14 @@ fn main() -> eframe::Result {
                 }
             }
             "--tab" => tab = app::Tab::from_name(&args.next().unwrap_or_default()).expect("--tab: control, probe, macros, tools, settings or info"),
+            "--page" => page = args.next(),
             "--size" => {
                 let s = args.next().unwrap_or_default();
                 let (w, h) = s.split_once('x').expect("--size WxH");
                 size = [w.parse().expect("width"), h.parse().expect("height")];
             }
             "-h" | "--help" => {
-                println!("xsender-ui [--screenshot PATH [--after SECONDS]] [--tab NAME] [--size WxH]");
+                println!("xsender-ui [--screenshot PATH [--after SECONDS]] [--tab NAME] [--page NAME] [--size WxH]");
                 return Ok(());
             }
             other => panic!("unknown argument {other}"),
@@ -45,5 +47,11 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([640.0, 600.0]).with_title("xsender"),
         ..Default::default()
     };
-    eframe::run_native("xsender", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, tab, shot)))))
+    eframe::run_native("xsender", options, Box::new(move |cc| {
+        let mut a = app::App::new(cc, tab, shot);
+        if let Some(p) = &page {
+            a.open_page(p);
+        }
+        Ok(Box::new(a))
+    }))
 }
