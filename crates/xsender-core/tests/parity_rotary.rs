@@ -12,6 +12,12 @@ use xsender_core::Origin;
 const ROTARY: &str = "G21 G90\nG0 Z5\nG1 X10 F1000\nG1 A-90 F2000\nG1 A-180\nG1 X20 A-270\nM30\n";
 const FOUR_AXIS: &str = "G21 G90\nG1 X5 Y5 A30 F1000\nM30\n";
 
+/// Tests in this file share one settings file: start each one from the
+/// default rotary settings and the generic profile.
+async fn fresh_rotary(svc: &xsender_core::Service) {
+    call(svc, "config_set", json!({ "patch": { "machine_profile": "generic", "rotary": serde_json::to_value(xsender_core::config::RotaryConfig::default()).unwrap() } })).await;
+}
+
 fn setting(svc: &xsender_core::Service, k: u32) -> f64 {
     svc.controller().state().setting_f64(k).unwrap()
 }
@@ -25,6 +31,7 @@ async fn run_to_end(svc: &xsender_core::Service) {
 #[tokio::test]
 async fn a_axis_board_sends_a_as_a() {
     let (_sim, svc) = sim_service_axes(None, true, 4).await;
+    fresh_rotary(&svc).await;
     let r = call(&svc, "rotary_status", json!({})).await;
     assert_eq!(r["port"], json!("a_axis"), "{r}");
     assert_eq!(r["board_has_a"], json!(true));
@@ -57,6 +64,7 @@ async fn a_axis_board_sends_a_as_a() {
 #[tokio::test]
 async fn y_port_mode_swaps_settings_and_sends_a_as_y() {
     let (_sim, svc) = sim_service(None, true).await;
+    fresh_rotary(&svc).await;
     call(&svc, "goto", json!({ "x": -150, "y": -150, "z": -20, "machine": true })).await;
     call(&svc, "zero", json!({})).await;
     let before = [setting(&svc, 101), setting(&svc, 111), setting(&svc, 20), setting(&svc, 21)];
@@ -99,6 +107,7 @@ async fn y_port_mode_swaps_settings_and_sends_a_as_y() {
 #[tokio::test]
 async fn rotary_probe_z_sets_zero_at_the_axis_centre() {
     let (_sim, svc) = sim_service_axes(Some("-300,0,-300,0,-60"), true, 4).await;
+    fresh_rotary(&svc).await;
     call(&svc, "goto", json!({ "x": -150, "y": -150, "z": -40, "machine": true })).await;
     let r = call(&svc, "rotary_probe_z", json!({ "offset": 25 })).await;
     assert_eq!(r["z_set_to"], json!(25.0));
@@ -113,6 +122,7 @@ async fn rotary_probe_z_sets_zero_at_the_axis_centre() {
 #[tokio::test]
 async fn rotary_surfacing_turns_the_stock_on_the_a_axis() {
     let (_sim, svc) = sim_service_axes(None, true, 4).await;
+    fresh_rotary(&svc).await;
     call(&svc, "goto", json!({ "x": -250, "y": -150, "z": -60, "machine": true })).await;
     call(&svc, "zero", json!({})).await;
     let r = call(&svc, "rotary_surfacing_generate", json!({ "length": 20, "start_diameter": 30, "final_diameter": 26, "stepdown": 1, "bit_diameter": 6, "stepover": 50, "feed": 1500, "spindle_rpm": 10000 })).await;
@@ -136,6 +146,7 @@ async fn rotary_surfacing_turns_the_stock_on_the_a_axis() {
 #[tokio::test]
 async fn track_holes_bore_each_hole() {
     let (_sim, svc) = sim_service(None, true).await;
+    fresh_rotary(&svc).await;
     // Layout geometry.
     let r = call(&svc, "rotary_track_holes_generate", json!({ "layout": "ten_holes460", "load": false })).await;
     assert_eq!(r["holes"], json!(10));
@@ -159,6 +170,7 @@ async fn track_holes_bore_each_hole() {
 async fn find_center_touches_both_sides_and_sets_y_and_z() {
     // Stock 40 mm wide (machine Y -170..-130), top at machine Z -60.
     let (_sim, svc) = sim_service(Some("-300,0,-170,-130,-60"), true).await;
+    fresh_rotary(&svc).await;
     call(&svc, "goto", json!({ "x": -150, "y": -147, "z": -40, "machine": true })).await;
     let r = call(&svc, "rotary_find_center", json!({ "offset": 20 })).await;
     assert!((r["rear_y"].as_f64().unwrap() + 130.0).abs() < 0.05 && (r["front_y"].as_f64().unwrap() + 170.0).abs() < 0.05, "{r}");
@@ -179,6 +191,7 @@ async fn find_center_touches_both_sides_and_sets_y_and_z() {
 #[tokio::test]
 async fn twotrees_ultra_profile_sets_travel_and_rotary() {
     let (_sim, svc) = sim_service_axes(Some("-460,0,-460,0,-90"), true, 4).await;
+    fresh_rotary(&svc).await;
     let r = call(&svc, "machine_profiles", json!({})).await;
     assert_eq!(r["current"], json!("generic"));
     assert!(r["profiles"].as_array().unwrap().iter().any(|p| p["id"] == "twotrees_ttc450_ultra"));

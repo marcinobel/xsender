@@ -224,6 +224,9 @@ enum SentKind {
     Job(usize),
 }
 
+/// Longest wait for a feed hold to stop the machine before a job stop resets anyway.
+const STOP_RESET_FALLBACK: Duration = Duration::from_secs(10);
+
 struct Sent {
     len: usize,
     text: String,
@@ -816,7 +819,10 @@ impl Actor {
         let mut finished = false;
         if let Some(j) = &mut self.job {
             if let Some(since) = j.stop_since {
-                if idle || hold_done || since.elapsed() > Duration::from_millis(1500) {
+                // Reset only once the hold has brought the machine to rest: a
+                // reset while moving loses position (grbl alarm 3). The
+                // fallback covers a controller that never reports Hold:0.
+                if idle || hold_done || since.elapsed() > STOP_RESET_FALLBACK {
                     j.stop_since = None;
                     do_reset = true;
                 }
@@ -834,9 +840,12 @@ impl Actor {
         }
         if do_reset {
             self.write_rt(rt::RESET).await;
-            self.st.job.state = JobState::Stopped;
+            // The reset may already have ended the job (and told everyone).
+            if self.st.job.state != JobState::Stopped {
+                self.st.job.state = JobState::Stopped;
+                self.emit(Event::Job { state: JobState::Stopped, message: Some("stopped by user".into()) });
+            }
             self.st.job.message = Some("stopped by user".into());
-            self.emit(Event::Job { state: JobState::Stopped, message: Some("stopped by user".into()) });
             self.dirty = true;
         }
         if finished {

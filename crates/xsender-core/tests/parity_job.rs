@@ -106,7 +106,10 @@ async fn automations_run_at_start_pause_resume_and_stop() {
     // Stop: the stop code runs once the machine is idle.
     assert_eq!(svc.controller().state().job.state, JobState::Running);
     call(&svc, "job_stop", json!({})).await;
-    svc.controller().wait_for(Duration::from_secs(60), |s| s.is_idle() && (s.status.mpos[2] - -5.0).abs() < 0.01).await.unwrap();
+    if svc.controller().wait_for(Duration::from_secs(60), |s| s.is_idle() && (s.status.mpos[2] - -5.0).abs() < 0.01).await.is_err() {
+        let st = svc.controller().state();
+        panic!("no stop code: {:?} {:?} {:?} log {:?}", st.job.state, st.status.state, st.status.mpos, out_lines(&call(&svc, "console_log", json!({ "limit": 400 })).await).iter().filter(|l| !l.starts_with("G1 X")).collect::<Vec<_>>());
+    }
     svc.call("config_set", json!({ "patch": { "automations": { "on_start": "", "on_pause": "", "on_resume": "", "on_stop": "" } } }), xsender_core::Origin::Ui).await.unwrap();
 }
 

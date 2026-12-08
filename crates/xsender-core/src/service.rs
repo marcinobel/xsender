@@ -843,7 +843,10 @@ impl Service {
                             if !stop.trim().is_empty() && st.connection.state == ConnState::Connected {
                                 let m2 = me.clone();
                                 tokio::spawn(async move {
-                                    let _ = m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await;
+                                    // Never send the stop code into an alarm or a moving machine.
+                                    if m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await.is_err() {
+                                        return;
+                                    }
                                     for l in stop.lines() {
                                         let l = xsender_gcode::clean_line(l);
                                         if !l.is_empty() {
