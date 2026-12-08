@@ -97,6 +97,9 @@ impl App {
             }
         });
 
+        let (_, m) = self.snapshot();
+        self.toolchange_settings(ui, &c, m.as_ref());
+
         section(ui, "Files and jobs");
         let mut col = c["check_on_load"].as_bool().unwrap_or(false);
         if ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed() {

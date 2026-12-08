@@ -47,6 +47,8 @@ pub enum ToolChangeMode {
     Passthrough,
     /// Replace M6 with these G-code lines (e.g. a tool change macro).
     Code { gcode: String },
+    /// Send M6 as it is, then pause like `Pause`.
+    PauseAndSend,
 }
 
 /// A program ready to stream.
@@ -680,8 +682,8 @@ impl Actor {
                             queue.push((line_no, rest));
                         }
                     }
-                    ToolChangeMode::Pause => {
-                        let rest = strip_m6(&clean);
+                    ToolChangeMode::Pause | ToolChangeMode::PauseAndSend => {
+                        let rest = if opts.tool_change == ToolChangeMode::PauseAndSend { clean.clone() } else { strip_m6(&clean) };
                         if !rest.is_empty() {
                             queue.push((line_no, rest));
                         }

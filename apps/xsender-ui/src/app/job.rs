@@ -210,7 +210,10 @@ impl App {
         });
 
         // Why the job is paused, and what to do.
-        if js == JobState::Paused {
+        if let (JobState::Paused, Some(PauseReason::ToolChange { tool, line })) = (js, &m.job.pause_reason) {
+            let (tool, line) = (*tool, *line);
+            self.toolchange_panel(ui, tool, line);
+        } else if js == JobState::Paused {
             let (title, detail) = match &m.job.pause_reason {
                 Some(PauseReason::ProgramPause { line }) => (format!("Program paused at line {line}"), "The program asked to stop here (M0/M1). Continue when ready.".to_string()),
                 Some(PauseReason::Error { code, line, text }) => (format!("Line {line} was rejected"), format!("error {code}: {text}. Stop the job, or continue to skip it.")),

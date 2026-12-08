@@ -1,0 +1,138 @@
+//! Window tests: the tool change helper, its settings and the firmware
+//! acknowledge shortcut.
+
+mod common;
+use common::*;
+use egui_kittest::kittest::Queryable;
+use serde_json::{json, Value};
+use xsender_core::state::{JobState, PauseReason};
+use xsender_ui::app::Tab;
+
+fn paused(steps: Value, done: Value) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 20;
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 9 });
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:file_text".into(), json!({ "text": "T2 M6\nG0 X1\n", "revision": 7 }));
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
+    set_status(&mut h, st);
+    canned(&mut h, steps, done);
+    h
+}
+
+fn canned(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, steps: Value, done: Value) {
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        let t = json!({ "active": true, "tool": 2, "line": 9, "steps": steps, "done": done });
+        s.slots.insert("canned:toolchange_status".into(), t.clone());
+        s.slots.insert("tc".into(), t);
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn helper_walks_through_the_steps_and_guards_continue() {
+    let mut h = paused(json!(["probe_initial", "manual_location", "change", "probe_new"]), json!([]));
+    h.get_by_label("Tool change: T2");
+    h.get_by_label("Finish the steps above before the job goes on.");
+    h.get_by_label("Continue the job").click();
+    h.run_steps(2);
+    assert!(calls(&h, "toolchange_continue").is_empty(), "continue waits for the steps");
+    h.get_by_label("Measure the old tool").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_initial" }));
+    canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location"]));
+    h.get_by_label("Put in tool T2. Keep hands clear while the machine moves.");
+    h.get_by_label("I changed the tool").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "change" }));
+    canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change"]));
+    h.get_by_label("Measure the new tool").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_new" }));
+    canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change", "probe_new"]));
+    h.get_by_label("The job goes back to where it stopped and goes on.");
+    h.get_by_label("Continue the job").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_continue"), json!({}));
+}
+
+#[test]
+fn skipping_needs_a_second_click_and_steps_can_hide() {
+    let mut h = paused(json!(["change", "set_z"]), json!(["change"]));
+    h.get_by_label("Probe the work surface").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_plate" }));
+    h.get_by_label("Zero Z here (paper method)").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "zero_here" }));
+    h.get_by_label("Skip the steps…").click();
+    h.run_steps(2);
+    h.get_by_label("Z may be wrong for the new tool.");
+    h.get_by_label("Go on anyway").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_continue"), json!({ "force": true }));
+    h.get_by_label("Hide steps").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Probe the work surface").is_none());
+    h.get_by_label("Show steps");
+    h.get_by_label("Stop job").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_stop").len(), 1);
+}
+
+#[test]
+fn first_tool_choice() {
+    let mut h = paused(json!(["choose"]), json!([]));
+    h.get_by_label("No length is known yet. Measure the old tool and the new one, or only the new one?");
+    h.get_by_label("Only the new tool's length").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "choose_probe_only" }));
+}
+
+#[test]
+fn settings_choose_strategy_positions_first_tool_and_code() {
+    let mut m = machine("Idle");
+    m.status.mpos = [-280.0, -280.0, -30.0];
+    let mut h = harness(Tab::Settings, status(&m));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "xsender").click();
+    h.run_steps(2);
+    h.get_by_label("Fixed tool sensor").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "strategy": "fixed_sensor" } } }));
+    patch_config(&mut h, json!({ "toolchange": { "strategy": "fixed_sensor" } }));
+    h.get_by_label("Use current position for Sensor (machine)").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "sensor_position": [-280.0, -280.0, -30.0] } } }));
+    h.get_by_label("Ask me").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "first_tool": "prompt" } } }));
+    h.get_by_label("Offer a move to a handy change spot").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "move_to_manual": true } } }));
+    h.get_by_label("Measure tool length now").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "tool_length_probe").len(), 1);
+    assert!(h.query_by_label("Do not wait for me (pause: no message; code: run both parts at once)").is_none());
+    patch_config(&mut h, json!({ "toolchange": { "strategy": "code" } }));
+    h.get_by_label("Do not wait for me (pause: no message; code: run both parts at once)").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "skip_dialog": true } } }));
+    h.get_by_label("Also send M6 to the controller as it is").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "passthrough": true } } }));
+    h.get_by_label("Before the change");
+    h.get_by_label("After the change");
+}
+
+#[test]
+fn acknowledge_shortcut_only_in_tool_state() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    chord(&mut h, egui::Modifiers { ctrl: true, alt: true, mac_cmd: true, command: true, shift: false }, egui::Key::A);
+    assert!(calls(&h, "toolchange_ack").is_empty());
+    set_status(&mut h, status(&machine("Tool")));
+    chord(&mut h, egui::Modifiers { ctrl: true, alt: true, mac_cmd: true, command: true, shift: false }, egui::Key::A);
+    assert_eq!(calls(&h, "toolchange_ack").len(), 1);
+}

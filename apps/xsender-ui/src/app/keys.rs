@@ -177,6 +177,11 @@ impl App {
             "view_front" => self.view.set_view(View::Front),
             "view_right" => self.view.set_view(View::Right),
             "view_left" => self.view.set_view(View::Left),
+            "tool_change_ack" => {
+                if m.as_ref().is_some_and(|m| m.status.state == "Tool") {
+                    self.be.call("toolchange_ack", json!({}));
+                }
+            }
             "view_cycle" => self.view.cycle(),
             "view_zoom_in" => self.view.zoom_by(1.25),
             "view_zoom_out" => self.view.zoom_by(1.0 / 1.25),

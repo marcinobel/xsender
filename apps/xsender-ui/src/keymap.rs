@@ -40,6 +40,7 @@ actions! {
         ("job_run", "Run job"), ("job_pause", "Pause or resume job"), ("job_stop", "Stop job"),
         ("hold_toggle", "Hold or go on (any motion)"), ("clear_error", "Clear the error or alarm"),
         ("file_open", "Open file"), ("file_unload", "Close file"),
+        ("tool_change_ack", "Tool changed (tell grblHAL)"),
     ],
     "Overrides" => [
         ("feed_plus_10", "Feed +10%"), ("feed_minus_10", "Feed −10%"), ("feed_plus_1", "Feed +1%"), ("feed_minus_1", "Feed −1%"), ("feed_reset", "Feed 100%"),

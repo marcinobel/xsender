@@ -15,6 +15,7 @@ mod info;
 mod job;
 mod firmware;
 mod calibrate;
+mod toolchange;
 mod notices;
 mod stats;
 mod surfacing;
@@ -103,6 +104,9 @@ pub struct App {
     // Settings pages and shortcuts.
     settings_page: &'static str,
     info_page: &'static str,
+    tc_small: bool,
+    tc_force_ask: bool,
+    tc_code: std::collections::HashMap<String, String>,
     notices_open: bool,
     notices_tab: &'static str,
     confirm_clear: Option<String>,
@@ -203,6 +207,9 @@ impl App {
             confirm_zero: None,
             settings_page: "Safety",
             info_page: "Machine",
+            tc_small: false,
+            tc_force_ask: false,
+            tc_code: Default::default(),
             notices_open: false,
             notices_tab: "All",
             confirm_clear: None,

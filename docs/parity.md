@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 202 · open 41 · out of scope 55**
+**Total 298 · done 215 · open 28 · out of scope 55**
 
 ## 1. Connection
 
@@ -221,19 +221,19 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| tc-strategy-ignore | Tool change strategy: Ignore (skip M6) | open |  |
-| tc-strategy-pause | Strategy: Pause and wait for user | open |  |
-| tc-strategy-standard | Strategy: Standard Re-zero wizard (manual change and re-probe Z) | open |  |
-| tc-strategy-flexible | Strategy: Flexible Re-zero (touch plate offset kept off-workpiece) | open |  |
-| tc-strategy-fixed-sensor | Strategy: Fixed Tool Sensor with configurable sensor location | open |  |
-| tc-strategy-code | Strategy: Code – run user G-code before/after tool change | open |  |
-| tc-passthrough | Passthrough: send M6/T as-is to firmware | open |  |
-| tc-skip-dialog | Skip confirmation dialogs for Pause/Code strategies | open |  |
-| tc-first-tool | First tool behaviour: full wizard / prompt / probe length only | open |  |
-| tc-manual-location | Move to a convenient manual tool-change location | open |  |
-| tc-probe-tool-length | Probe tool length wizard | open |  |
-| tc-ack-shortcut | Acknowledge tool change (shortcut Ctrl+Alt+Cmd+A) | open |  |
-| tc-helper-wizard-ui | Step-by-step helper panel for tool change (minimise, cancel, resume-job notice) | open |  |
+| tc-strategy-ignore | Tool change strategy: Ignore (skip M6) | done | crates/xsender-core/tests/parity_toolchange.rs::code_pause_and_ignore_strategies;crates/xsender-core/src/config.rs::tool_change_strategies_map_to_controller_modes |
+| tc-strategy-pause | Strategy: Pause and wait for user | done | crates/xsender-core/tests/parity_toolchange.rs::code_pause_and_ignore_strategies;crates/xsender-core/tests/sim_controller.rs::tool_change_pauses_then_resumes |
+| tc-strategy-standard | Strategy: Standard Re-zero wizard (manual change and re-probe Z) | done | crates/xsender-core/tests/parity_toolchange.rs::flexible_and_standard_set_z_for_the_new_tool;apps/xsender-ui/tests/ui_toolchange.rs::skipping_needs_a_second_click_and_steps_can_hide |
+| tc-strategy-flexible | Strategy: Flexible Re-zero (touch plate offset kept off-workpiece) | done | crates/xsender-core/tests/parity_toolchange.rs::flexible_and_standard_set_z_for_the_new_tool;apps/xsender-ui/tests/ui_toolchange.rs::helper_walks_through_the_steps_and_guards_continue |
+| tc-strategy-fixed-sensor | Strategy: Fixed Tool Sensor with configurable sensor location | done | crates/xsender-core/tests/parity_toolchange.rs::fixed_sensor_measures_both_tools_and_keeps_z;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-strategy-code | Strategy: Code – run user G-code before/after tool change | done | crates/xsender-core/tests/parity_toolchange.rs::code_pause_and_ignore_strategies;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-passthrough | Passthrough: send M6/T as-is to firmware | done | crates/xsender-core/src/config.rs::tool_change_strategies_map_to_controller_modes;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-skip-dialog | Skip confirmation dialogs for Pause/Code strategies | done | crates/xsender-core/tests/parity_toolchange.rs::code_pause_and_ignore_strategies;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-first-tool | First tool behaviour: full wizard / prompt / probe length only | done | crates/xsender-core/tests/parity_toolchange.rs::fixed_sensor_measures_both_tools_and_keeps_z;apps/xsender-ui/tests/ui_toolchange.rs::first_tool_choice;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-manual-location | Move to a convenient manual tool-change location | done | crates/xsender-core/tests/parity_toolchange.rs::fixed_sensor_measures_both_tools_and_keeps_z;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-probe-tool-length | Probe tool length wizard | done | crates/xsender-core/tests/parity_toolchange.rs::fixed_sensor_measures_both_tools_and_keeps_z;apps/xsender-ui/tests/ui_toolchange.rs::settings_choose_strategy_positions_first_tool_and_code |
+| tc-ack-shortcut | Acknowledge tool change (shortcut Ctrl+Alt+Cmd+A) | done | apps/xsender-ui/tests/ui_toolchange.rs::acknowledge_shortcut_only_in_tool_state;crates/xsender-core/tests/parity_toolchange.rs::code_pause_and_ignore_strategies |
+| tc-helper-wizard-ui | Step-by-step helper panel for tool change (minimise, cancel, resume-job notice) | done | apps/xsender-ui/tests/ui_toolchange.rs::helper_walks_through_the_steps_and_guards_continue;apps/xsender-ui/tests/ui_toolchange.rs::skipping_needs_a_second_click_and_steps_can_hide |
 | tc-firmware-dialog | Show dialogs requested by firmware-side ATC macros | out of scope | Owner decision 2026-12-07 (Sienci-only hardware): the dialogs come from Sienci ATC macros ([MSG:ATCI:…]), not generic grblHAL |
 
 ## 13. ATC and accessory installers

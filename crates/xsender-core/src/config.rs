@@ -159,7 +159,8 @@ pub struct Config {
     pub machines: BTreeMap<String, MachinePolicy>,
     pub jog: JogConfig,
     pub probe: ProbeConfig,
-    pub tool_change: ToolChangeMode,
+    /// What happens at an M6 tool change in a job.
+    pub toolchange: ToolChangeConfig,
     /// Safe Z for go-to moves, in mm below machine Z top (machine coordinates).
     pub safe_height: f64,
     /// Outline feed (mm/min); 0 = rapid.
@@ -242,7 +243,7 @@ impl Default for Config {
             machines: BTreeMap::new(),
             jog: JogConfig::default(),
             probe: ProbeConfig::default(),
-            tool_change: ToolChangeMode::Pause,
+            toolchange: ToolChangeConfig::default(),
             safe_height: 5.0,
             outline_feed: 0.0,
             automations: Automations::default(),
@@ -362,6 +363,7 @@ pub fn default_shortcuts() -> BTreeMap<String, String> {
         ("view_fit", "Shift+I"),
         ("view_lightweight", "Shift+M"),
         ("view_left", ""),
+        ("tool_change_ack", "Ctrl+Alt+Cmd+A"),
         ("view_cycle", ""),
         ("view_zoom_in", ""),
         ("view_zoom_out", ""),
@@ -555,6 +557,19 @@ pub fn utc_stamp(secs: u64) -> String {
 #[cfg(test)]
 mod stamp_tests {
     #[test]
+    fn tool_change_strategies_map_to_controller_modes() {
+        use super::{TcStrategy, ToolChangeConfig};
+        use crate::controller::ToolChangeMode as M;
+        let c = |strategy, passthrough| ToolChangeConfig { strategy, passthrough, ..Default::default() }.controller_mode();
+        assert_eq!(c(TcStrategy::Ignore, false), M::Ignore);
+        assert_eq!(c(TcStrategy::Ignore, true), M::Passthrough);
+        for s in [TcStrategy::Pause, TcStrategy::Standard, TcStrategy::Flexible, TcStrategy::FixedSensor, TcStrategy::Code] {
+            assert_eq!(c(s, false), M::Pause);
+            assert_eq!(c(s, true), M::PauseAndSend);
+        }
+    }
+
+    #[test]
     fn utc_stamp_reads_dates() {
         assert_eq!(super::utc_stamp(0), "1970-01-01 00:00:00");
         assert_eq!(super::utc_stamp(1_796_738_585), "2026-12-08 14:03:05");
@@ -566,4 +581,88 @@ mod stamp_tests {
 pub struct MdiCommand {
     pub name: String,
     pub command: String,
+}
+
+/// Tool change strategy (close to gSender's choices).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TcStrategy {
+    /// Drop M6 and keep going.
+    Ignore,
+    /// Pause; the person changes the tool and sets Z themself.
+    #[default]
+    Pause,
+    /// Pause; change the tool; probe the work surface with the touch plate (or zero by hand).
+    Standard,
+    /// Pause; measure the old tool on a plate kept off the work, change, measure again; Z is shifted by the difference.
+    Flexible,
+    /// Like flexible, but on a fixed tool sensor at a known machine position.
+    FixedSensor,
+    /// Run your own G-code before and after the change.
+    Code,
+}
+
+/// First tool change of a job with a fixed sensor and no reference yet.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstTool {
+    /// Measure the old tool, change, measure the new one.
+    #[default]
+    FullWizard,
+    /// Only measure the new tool's length (it becomes the reference).
+    ProbeOnly,
+    /// Ask each time.
+    Prompt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct ToolChangeConfig {
+    pub strategy: TcStrategy,
+    /// Also send M6 to the controller as it is.
+    pub passthrough: bool,
+    /// Pause: no message. Code: run before and after code without waiting.
+    pub skip_dialog: bool,
+    pub first_tool: FirstTool,
+    /// Fixed sensor: offer a move to a handy place for changing the tool.
+    pub move_to_manual: bool,
+    /// Machine coordinates of the handy place.
+    pub manual_position: [f64; 3],
+    /// Machine coordinates above the fixed tool sensor (Z = where probing starts).
+    pub sensor_position: [f64; 3],
+    /// Machine Z to travel at (negative: below the top).
+    pub safe_z: f64,
+    /// Code strategy: before the change.
+    pub pre_code: String,
+    /// Code strategy: after the change.
+    pub post_code: String,
+}
+
+impl Default for ToolChangeConfig {
+    fn default() -> Self {
+        ToolChangeConfig {
+            strategy: TcStrategy::Pause,
+            passthrough: false,
+            skip_dialog: false,
+            first_tool: FirstTool::FullWizard,
+            move_to_manual: false,
+            manual_position: [0.0, 0.0, -5.0],
+            sensor_position: [0.0, 0.0, -5.0],
+            safe_z: -5.0,
+            pre_code: String::new(),
+            post_code: String::new(),
+        }
+    }
+}
+
+impl ToolChangeConfig {
+    /// What the controller does with an M6 line.
+    pub fn controller_mode(&self) -> ToolChangeMode {
+        match (self.strategy, self.passthrough) {
+            (TcStrategy::Ignore, false) => ToolChangeMode::Ignore,
+            (TcStrategy::Ignore, true) => ToolChangeMode::Passthrough,
+            (_, false) => ToolChangeMode::Pause,
+            (_, true) => ToolChangeMode::PauseAndSend,
+        }
+    }
 }

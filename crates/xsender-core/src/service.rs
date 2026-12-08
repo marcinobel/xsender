@@ -24,6 +24,8 @@ use tokio::sync::oneshot;
 use xsender_gcode::{fmt_num, AnalyzeOptions, FileInfo, Segment};
 
 /// Who is asking.
+mod toolchange;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
@@ -293,6 +295,17 @@ pub struct MacroSaveArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct TcStepArgs {
+    pub step: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TcContinueArgs {
+    /// Go on even if Z for the new tool was not set.
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct KindArgs {
     pub kind: Option<String>,
 }
@@ -466,6 +479,11 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("macro_delete", NameArgs, Safe, true, "Delete a macro."),
         op!("macro_run", NameArgs, Motion, true, "Run a macro. `[expr]` is math with names posx/posy/posz, mposx…, xmin/xmax…, tool, feedrate, spindle, modal.units/distance/wcs/plane/spindle/coolant and saved globals; `%name = expr` saves a global; `%wait` waits for idle; `%if expr` / `%else` / `%endif`."),
         op!("macro_move", MacroMoveArgs, Safe, true, "Move a macro to another place in the list."),
+        op!("toolchange_status", NoArgs, Safe, true, "The tool change a job waits at: tool, line, strategy, steps to do and done, reference length."),
+        op!("toolchange_step", TcStepArgs, Motion, true, "Do one tool change step: change, manual_location, probe_initial, probe_length, probe_new, probe_plate, zero_here, choose_full, choose_probe_only."),
+        op!("toolchange_continue", TcContinueArgs, Motion, true, "Go back to where the job stopped, put the modes back and resume. Refuses until Z for the new tool is set, unless force."),
+        op!("tool_length_probe", NoArgs, Motion, true, "Measure the tool on the fixed tool sensor and keep it as the reference length."),
+        op!("toolchange_ack", NoArgs, Safe, true, "Tell grblHAL the tool was changed (real-time 0xA3; state must be Tool)."),
         op!("mdi_list", NoArgs, Safe, true, "Saved console commands (name and G-code line)."),
         op!("mdi_save", MdiArgs, Safe, true, "Save a console command under a name (send it with console_send)."),
         op!("mdi_delete", NameArgs, Safe, true, "Delete a saved console command."),
@@ -567,6 +585,8 @@ struct Inner {
     idle_delay_restore: Mutex<Option<String>>,
     /// Values saved by macros with `%name = …`, kept while xsender runs.
     globals: Mutex<std::collections::BTreeMap<String, f64>>,
+    /// The current tool change (if a job waits at an M6).
+    tc: Mutex<toolchange::TcState>,
 }
 
 #[derive(Clone)]
@@ -622,6 +642,7 @@ impl Service {
             fw: Mutex::new(Default::default()),
             idle_delay_restore: Mutex::new(None),
             globals: Mutex::new(Default::default()),
+            tc: Mutex::new(Default::default()),
         });
         let svc = Service { inner };
         svc.spawn_watchers();
@@ -673,7 +694,19 @@ impl Service {
                         });
                     }
                     Event::Job { state, .. } => match state {
+                        JobState::Paused => {
+                            let st = me.inner.ctl.state();
+                            if let Some(crate::state::PauseReason::ToolChange { tool, line }) = st.job.pause_reason {
+                                let m2 = me.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) = m2.tc_begin(tool, line).await {
+                                        m2.inner.ctl.emit(Event::Message { text: format!("Tool change: {e:#}") });
+                                    }
+                                });
+                            }
+                        }
                         JobState::Running if job_started.is_none() => {
+                            me.inner.tc.lock().unwrap().count = 0;
                             start_wcs = active_wcs(&me.inner.ctl.state());
                             let name = me.inner.ctl.state().job.name.unwrap_or_default();
                             job_started = Some((Instant::now(), name));
@@ -1721,7 +1754,7 @@ impl Service {
                 }
                 let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
                 let spindle_dwell = (cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0).then_some(cfg.spindle_delay_s);
-                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.tool_change.clone(), spindle_dwell }).await?;
+                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.toolchange.controller_mode(), spindle_dwell }).await?;
                 Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
             }
             "job_pause" => {
@@ -1848,6 +1881,31 @@ impl Service {
                 Ok(json!(m.iter().map(|o| o.name.clone()).collect::<Vec<_>>()))
             }
             "macro_globals" => Ok(json!(*self.inner.globals.lock().unwrap())),
+            "toolchange_status" => Ok(self.tc_status()),
+            "toolchange_step" => {
+                let x: TcStepArgs = args(a)?;
+                self.require_connected()?;
+                self.tc_step(&x.step).await
+            }
+            "toolchange_continue" => {
+                let x: TcContinueArgs = args(a)?;
+                self.tc_continue(x.force.unwrap_or(false)).await
+            }
+            "tool_length_probe" => {
+                let st = self.require_connected()?;
+                if !st.is_idle() {
+                    bail!("the machine must be idle (now {})", st.status.state);
+                }
+                self.tc_step("probe_length").await
+            }
+            "toolchange_ack" => {
+                let st = self.require_connected()?;
+                if st.status.state != "Tool" {
+                    bail!("the controller is not waiting for a tool change (state {})", st.status.state);
+                }
+                ctl.realtime(0xA3)?;
+                Ok(json!({ "acknowledged": true }))
+            }
             "mdi_list" => Ok(json!(self.config().mdi)),
             "mdi_save" => {
                 let x: MdiArgs = args(a)?;
@@ -2504,7 +2562,7 @@ impl Service {
             bail!("machine must be Idle for a check-mode run");
         }
         let cfg = self.config();
-        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.tool_change, spindle_dwell: None }).await?;
+        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.toolchange.controller_mode(), spindle_dwell: None }).await?;
         let s = ctl
             .wait_for(Duration::from_secs(3600), |s| matches!(s.job.state, JobState::Completed | JobState::Failed | JobState::Stopped))
             .await?;
