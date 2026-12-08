@@ -129,7 +129,8 @@ impl App {
         if ui.add_enabled(connected, egui::Checkbox::new(&mut lock, "Keep motors powered when idle")).on_hover_text("Sets $1=255 so the motors hold position; untick to restore the idle delay").changed() {
             self.be.call("steppers_lock", json!({ "enabled": lock }));
         }
-        if let Some(full) = self.be.shared.lock().unwrap().slots.get("status_full").cloned().filter(|v: &Value| v.is_object()) {
+        let full_slot = self.be.shared.lock().unwrap().slots.get("status_full").cloned();
+        if let Some(full) = full_slot.filter(|v: &Value| v.is_object()) {
             ui.label(RichText::new(format!("Last full report: {} · buffer {:?}", full["state"].as_str().unwrap_or(""), full["buffer"])).small().color(T.dim));
         }
 

@@ -175,12 +175,12 @@ impl App {
                 self.view.set_view(v);
             }
             "view_lightweight" => self.view.lightweight = !self.view.lightweight,
-            "tab_control" => self.tab = Tab::Control,
-            "tab_probe" => self.tab = Tab::Probe,
-            "tab_macros" => self.tab = Tab::Macros,
-            "tab_tools" => self.tab = Tab::Tools,
-            "tab_settings" => self.tab = Tab::Settings,
-            "tab_info" => self.tab = Tab::Info,
+            "tab_control" => self.switch_tab(Tab::Control),
+            "tab_probe" => self.switch_tab(Tab::Probe),
+            "tab_macros" => self.switch_tab(Tab::Macros),
+            "tab_tools" => self.switch_tab(Tab::Tools),
+            "tab_settings" => self.switch_tab(Tab::Settings),
+            "tab_info" => self.switch_tab(Tab::Info),
             "toggle_console" => self.console_open = !self.console_open,
             "shortcuts_toggle" => {
                 let on = self.cfg()["shortcuts_enabled"].as_bool().unwrap_or(true);

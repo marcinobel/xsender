@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 131 · open 118 · out of scope 49**
+**Total 298 · done 156 · open 88 · out of scope 54**
 
 ## 1. Connection
 
@@ -194,16 +194,16 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | spindle-dwell | Insert dwell after spindle start commands | done | crates/xsender-core/tests/parity_spindle.rs::spindle_buttons_and_jobs_wait_for_spindle_speed;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | spindle-tab-toggle | Show/hide Spindle/Laser tab | done | apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | spindle-select | Select active spindle from firmware's spindle list (`M104 Q`, `$spindles`) | done | crates/xsender-core/tests/parity_spindle.rs::spindles_are_listed_and_selected;apps/xsender-ui/tests/ui_spindle.rs::active_spindle_choice_on_grblhal |
-| spindle-test-wizard | Spindle test buttons in Config (M3/M4/M5) | open |  |
-| spindle-pwm-settings | Spindle PWM settings in Config (`$9`, `$16`, `$33-$36`, `$709`) | open |  |
-| spindle-modbus-settings | Modbus/VFD spindle settings in Config (`$340`, `$374`, `$375`, `$462-$479`) | open |  |
+| spindle-test-wizard | Spindle test buttons in Config (M3/M4/M5) | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes |
+| spindle-pwm-settings | Spindle PWM settings in Config (`$9`, `$16`, `$33-$36`, `$709`) | done | apps/xsender-ui/tests/ui_settings.rs::sections_search_and_changed_only;apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied |
+| spindle-modbus-settings | Modbus/VFD spindle settings in Config (`$340`, `$374`, `$375`, `$462-$479`) | done | apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
 | laser-mode-toggle | Switch between spindle and laser mode (toggles `$32`, swaps min/max, applies laser offset) | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-power | Set laser power and turn laser on/off | done | apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-test-fire | Laser test fire at chosen power for a set duration | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-offset | Laser X/Y offset from spindle, applied to WCS on mode switch | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | laser-min-max-power | Laser min/max power settings | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-outline-on | Keep laser on (low power) during outline | open |  |
-| laser-config-test | Laser test button in Config | open |  |
+| laser-config-test | Laser test button in Config | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes |
 
 ## 11. Coolant and accessory outputs
 
@@ -214,8 +214,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | coolant-off | Coolant off (M9) | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state |
 | coolant-state | Show active coolant state from modal | done | crates/xsender-core/tests/parity_spindle.rs::coolant_mist_flood_and_off;apps/xsender-ui/tests/ui_spindle.rs::coolant_buttons_and_state |
 | coolant-tab-toggle | Show/hide Coolant tab | done | apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
-| aux-output-test | Test accessory outputs (M7/M8/M9) from Config | open |  |
-| aux-output-settings | Aux output/pin mapping settings (`$456-$459`, `$673`, `$754-$769`) | open |  |
+| aux-output-test | Test accessory outputs (M7/M8/M9) from Config | done | apps/xsender-ui/tests/ui_settings.rs::coolant_section_tests_the_outputs |
+| aux-output-settings | Aux output/pin mapping settings (`$456-$459`, `$673`, `$754-$769`) | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes |
 
 ## 12. Tool change
 
@@ -281,26 +281,26 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| set-config-page | Config page with section menu, search and per-section wizards | open |  |
-| set-modified-filter | Show only settings changed from defaults | open |  |
-| set-apply-pending | Edit many settings, then apply all at once; unsaved-changes prompt on navigation | open |  |
-| set-eeprom-editing | View/edit firmware `$` settings with typed inputs (bitfield, axis mask, decimal, IP, password, etc.) | open |  |
-| set-eeprom-reset-one | Reset one firmware setting to default | open |  |
+| set-config-page | Config page with section menu, search and per-section wizards | done | apps/xsender-ui/tests/ui_settings.rs::sections_search_and_changed_only;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
+| set-modified-filter | Show only settings changed from defaults | done | crates/xsender-core/tests/parity_settings.rs::snapshot_shows_changes_and_resets_one_setting;apps/xsender-ui/tests/ui_settings.rs::sections_search_and_changed_only |
+| set-apply-pending | Edit many settings, then apply all at once; unsaved-changes prompt on navigation | done | crates/xsender-core/tests/parity_settings.rs::apply_many_export_import_and_firmware_reset;apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied;apps/xsender-ui/tests/ui_settings.rs::leaving_with_changes_asks_first |
+| set-eeprom-editing | View/edit firmware `$` settings with typed inputs (bitfield, axis mask, decimal, IP, password, etc.) | done | apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied;apps/xsender-ui/tests/ui_settings.rs::ip_and_password_inputs;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
+| set-eeprom-reset-one | Reset one firmware setting to default | done | crates/xsender-core/tests/parity_settings.rs::snapshot_shows_changes_and_resets_one_setting;apps/xsender-ui/tests/ui_settings.rs::snapshot_reset_one_and_firmware_reset |
 | set-machine-profile | Choose machine profile (Sienci LongMill/AltMill/Mill One variants, Generic, Shapeoko, X-Carve, Onefinity, etc.) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | set-restore-defaults | Restore firmware defaults from selected machine profile | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| set-eeprom-import-export | Import/export firmware settings to a file | open |  |
-| set-app-import-export-reset | Import/export/reset gSender app preferences | open |  |
-| set-backup-schedule | Automatic settings backup (on update/daily/weekly/monthly) | open |  |
-| set-motors-axes | Per-axis steps/mm, max rate, accel, max travel; inline jog test per axis | open |  |
-| set-homing-limits | Homing/limits settings with live limit-switch indicators | open |  |
-| set-advanced-motors | Advanced motor settings (`$0-$4`, `$29`, `$140+`, Trinamic/driver settings) | open |  |
-| set-more-settings | Misc firmware settings (`$10-$19`, `$28`, `$39-$65`, `$341-$398`, ...) | open |  |
-| set-ethernet | Ethernet/network firmware settings (`$70`, `$300-$308`, `$535`) | open |  |
+| set-eeprom-import-export | Import/export firmware settings to a file | done | crates/xsender-core/tests/parity_settings.rs::apply_many_export_import_and_firmware_reset |
+| set-app-import-export-reset | Import/export/reset gSender app preferences | done | crates/xsender-core/tests/parity_settings.rs::preferences_export_import_reset_and_backup_schedule;apps/xsender-ui/tests/ui_settings.rs::backup_schedule_and_preference_reset |
+| set-backup-schedule | Automatic settings backup (on update/daily/weekly/monthly) | done | crates/xsender-core/tests/parity_settings.rs::preferences_export_import_reset_and_backup_schedule;apps/xsender-ui/tests/ui_settings.rs::backup_schedule_and_preference_reset |
+| set-motors-axes | Per-axis steps/mm, max rate, accel, max travel; inline jog test per axis | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
+| set-homing-limits | Homing/limits settings with live limit-switch indicators | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes |
+| set-advanced-motors | Advanced motor settings (`$0-$4`, `$29`, `$140+`, Trinamic/driver settings) | done | apps/xsender-ui/tests/ui_settings.rs::sections_search_and_changed_only;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
+| set-more-settings | Misc firmware settings (`$10-$19`, `$28`, `$39-$65`, `$341-$398`, ...) | done | apps/xsender-ui/tests/ui_settings.rs::sections_search_and_changed_only;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
+| set-ethernet | Ethernet/network firmware settings (`$70`, `$300-$308`, `$535`) | done | apps/xsender-ui/tests/ui_settings.rs::ip_and_password_inputs |
 | set-status-lights | Status light settings (`$664/$665`) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | set-action-buttons | Physical action-button mapping (`$450-$455` remapped) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | set-grblcore-remap | Map renumbered settings on newer grblHAL core (e.g. `$450`→`$590`), board-aware | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| set-firmware-reset | Reset firmware settings to firmware defaults (`$FM`/`$RST`) | open |  |
-| set-not-connected-warning | Firmware settings disabled with warning when disconnected | open |  |
+| set-firmware-reset | Reset firmware settings to firmware defaults (`$FM`/`$RST`) | done | crates/xsender-core/tests/parity_settings.rs::apply_many_export_import_and_firmware_reset;apps/xsender-ui/tests/ui_settings.rs::snapshot_reset_one_and_firmware_reset |
+| set-not-connected-warning | Firmware settings disabled with warning when disconnected | done | apps/xsender-ui/tests/ui_settings.rs::not_connected_shows_a_warning |
 
 ## 17. Firmware flashing
 
@@ -317,10 +317,10 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| cal-movement-tuning | Movement Tuning wizard: move axis, measure, compute and apply new steps/mm (`$100-$102`) | open |  |
-| cal-xy-squaring | XY Squaring wizard: mark triangle, measure diagonals, report skew and fixes | open |  |
-| cal-squaring-from-config | Launch squaring from Config Motors section | open |  |
-| cal-jog-in-wizard | Inline jog controls within calibration wizards | open |  |
+| cal-movement-tuning | Movement Tuning wizard: move axis, measure, compute and apply new steps/mm (`$100-$102`) | done | crates/xsender-core/tests/parity_settings.rs::calibration_saves_steps_and_measures_squareness;apps/xsender-ui/tests/ui_settings.rs::movement_tuning_helper |
+| cal-xy-squaring | XY Squaring wizard: mark triangle, measure diagonals, report skew and fixes | done | crates/xsender-core/tests/parity_settings.rs::calibration_saves_steps_and_measures_squareness;apps/xsender-ui/tests/ui_settings.rs::xy_squaring_helper |
+| cal-squaring-from-config | Launch squaring from Config Motors section | done | apps/xsender-ui/tests/ui_settings.rs::xy_squaring_helper |
+| cal-jog-in-wizard | Inline jog controls within calibration wizards | done | apps/xsender-ui/tests/ui_settings.rs::movement_tuning_helper |
 
 ## 19. Surfacing and generators
 
@@ -352,11 +352,11 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| sd-mount-list | Mount SD card and list files | open |  |
-| sd-run-file | Run a file from the SD card with progress | open |  |
-| sd-delete-file | Delete a file on SD | open |  |
-| sd-upload | Upload files to SD (YModem over USB, drag-and-drop, progress, cancel) | open |  |
-| sd-ftp | FTP file transfer to networked controllers | open |  |
+| sd-mount-list | Mount SD card and list files | out of scope | Owner decision 2026-12-08: the simulator has no SD card and no board is here |
+| sd-run-file | Run a file from the SD card with progress | out of scope | Owner decision 2026-12-08: the simulator has no SD card and no board is here |
+| sd-delete-file | Delete a file on SD | out of scope | Owner decision 2026-12-08: the simulator has no SD card and no board is here |
+| sd-upload | Upload files to SD (YModem over USB, drag-and-drop, progress, cancel) | out of scope | Owner decision 2026-12-08: the simulator has no SD card and no board is here |
+| sd-ftp | FTP file transfer to networked controllers | out of scope | Owner decision 2026-12-08: the simulator has no SD card and no board is here |
 
 ## 22. Keyboard shortcuts and gamepad
 

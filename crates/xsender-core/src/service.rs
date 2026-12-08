@@ -183,6 +183,25 @@ pub struct LaserTestArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsManyArgs {
+    /// Setting number → new value.
+    pub values: std::collections::BTreeMap<u32, String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeyArgs {
+    pub key: u32,
+}
+
+/// "1000.000" and "1000" are the same setting value.
+fn same_value(a: &str, b: &str) -> bool {
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(x), Ok(y)) => (x - y).abs() < 1e-9,
+        _ => a.trim() == b.trim(),
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct NumberArgs {
     pub number: u32,
 }
@@ -431,6 +450,13 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("settings_export", PathArgs, Safe, true, "Save firmware settings to a file."),
         op!("settings_import", PathArgs, Settings, true, "Apply firmware settings from a file."),
         op!("settings_restore_defaults", NoArgs, Settings, true, "Restore firmware settings to firmware defaults ($RST=$)."),
+        op!("settings_set_many", SettingsManyArgs, Settings, true, "Change several firmware settings at once ({\"values\": {\"110\": \"3000\"}})."),
+        op!("settings_snapshot", NoArgs, Settings, true, "Take a new settings snapshot for this machine (the base for 'changed' and 'reset')."),
+        op!("settings_reset", KeyArgs, Settings, true, "Put one firmware setting back to its snapshot value."),
+        op!("backups_list", NoArgs, Safe, true, "Saved copies of firmware settings (made by the backup schedule)."),
+        op!("config_export", PathArgs, Safe, false, "Save xsender's own preferences to a file."),
+        op!("config_import", PathArgs, Settings, false, "Load xsender's preferences from a file (machine safety rules are kept)."),
+        op!("config_reset", NoArgs, Settings, false, "Reset xsender's preferences to defaults (machine safety rules are kept)."),
         op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, units, shortcuts...)."),
         op!("shortcuts_export", ExportArgs, Safe, true, "Save keyboard shortcuts to a file (json to re-import, html to print)."),
         op!("shortcuts_import", PathArgs, Safe, false, "Load keyboard shortcuts from a json file."),
@@ -715,6 +741,34 @@ impl Service {
             }
         }
         *self.inner.fw.lock().unwrap() = info;
+    }
+
+    /// First connection to a machine: keep a snapshot of its settings.
+    /// Then save a backup copy when the schedule says one is due.
+    fn after_connect_settings(&self) -> Option<String> {
+        let st = self.inner.ctl.state();
+        let key = self.machine_key();
+        if st.settings.is_empty() || key.is_empty() {
+            return None;
+        }
+        if config::load_snapshot(&key).is_none() {
+            let _ = config::save_snapshot(&key, &st.settings);
+        }
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut c = self.inner.cfg.lock().unwrap();
+        let every = c.settings_backup.interval_secs()?;
+        let last = c.last_backup.get(&key).copied().unwrap_or(0);
+        if now.saturating_sub(last) < every {
+            return None;
+        }
+        let dir = config::home_dir().join("backups");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join(format!("{}-{}.txt", config::machine_file(&key), config::utc_stamp(now).replace([' ', ':'], "-")));
+        let text: String = st.settings.iter().map(|(k, v)| format!("${k}={v}\n")).collect();
+        std::fs::write(&p, text).ok()?;
+        c.last_backup.insert(key, now);
+        let _ = c.save();
+        Some(p.to_string_lossy().to_string())
     }
 
     fn machine_key(&self) -> String {
@@ -1045,8 +1099,9 @@ impl Service {
                     let _ = c.save();
                 }
                 *self.inner.zeros.lock().unwrap() = ZeroTracker::default();
+                let backup = self.after_connect_settings();
                 let st = ctl.state();
-                Ok(json!({ "connected": true, "firmware": st.connection.firmware, "version": st.connection.version, "state": st.status.state, "alarm": st.alarm }))
+                Ok(json!({ "backup": backup, "connected": true, "firmware": st.connection.firmware, "version": st.connection.version, "state": st.status.state, "alarm": st.alarm }))
             }
             "disconnect" => {
                 ctl.disconnect().await?;
@@ -1787,6 +1842,7 @@ impl Service {
                 self.ensure_fwinfo().await;
                 let fw = self.inner.fw.lock().unwrap().clone();
                 let st = ctl.state();
+                let snap = config::load_snapshot(&self.machine_key()).unwrap_or_default();
                 let f = x.filter.map(|s| s.to_lowercase());
                 let v: Vec<Value> = st
                     .settings
@@ -1800,8 +1856,10 @@ impl Service {
                             "name": fs.map(|f| f.name.clone()).or(h.as_ref().map(|h| h.name.to_string())),
                             "unit": fs.map(|f| f.unit.clone()).or(h.as_ref().map(|h| h.unit.to_string())),
                             "help": h.as_ref().map(|h| h.help),
-                            "group": fs.and_then(|f| fw.groups.get(&f.group).cloned()),
-                            "kind": fs.map(|f| f.kind),
+                            "group": fs.and_then(|f| fw.groups.get(&f.group).cloned()).unwrap_or_else(|| codes::setting_group(*k).to_string()),
+                            "kind": fs.map(|f| f.kind).unwrap_or_else(|| codes::setting_kind(*k)),
+                            "snapshot": snap.get(k),
+                            "changed": snap.get(k).is_some_and(|s| !same_value(s, v)),
                             "options": fs.map(|f| f.options()).unwrap_or_default(),
                             "min": fs.and_then(|f| f.min.clone()),
                             "max": fs.and_then(|f| f.max.clone()),
@@ -1821,6 +1879,70 @@ impl Service {
                 self.send(&line).await?;
                 let _ = self.send("$$").await;
                 Ok(json!({ "set": line }))
+            }
+            "settings_set_many" => {
+                let x: SettingsManyArgs = args(a)?;
+                self.require_connected()?;
+                let mut applied = vec![];
+                let mut errors = vec![];
+                for (k, v) in &x.values {
+                    let line = format!("${k}={}", v.trim());
+                    match self.send(&line).await {
+                        Ok(_) => applied.push(line),
+                        Err(e) => errors.push(format!("${k}: {e}")),
+                    }
+                }
+                let _ = self.send("$$").await;
+                Ok(json!({ "applied": applied, "errors": errors }))
+            }
+            "settings_snapshot" => {
+                let st = self.require_connected()?;
+                self.send("$$").await?;
+                let st2 = ctl.state();
+                config::save_snapshot(&self.machine_key(), &st2.settings)?;
+                let _ = st;
+                Ok(json!({ "saved": st2.settings.len() }))
+            }
+            "settings_reset" => {
+                let x: KeyArgs = args(a)?;
+                self.require_connected()?;
+                let snap = config::load_snapshot(&self.machine_key()).ok_or_else(|| anyhow!("no snapshot for this machine yet"))?;
+                let v = snap.get(&x.key).ok_or_else(|| anyhow!("${} is not in the snapshot", x.key))?;
+                let line = format!("${}={v}", x.key);
+                self.send(&line).await?;
+                let _ = self.send("$$").await;
+                Ok(json!({ "set": line }))
+            }
+            "backups_list" => {
+                let dir = config::home_dir().join("backups");
+                let mut v: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().to_string()).collect();
+                v.sort();
+                Ok(json!(v))
+            }
+            "config_export" => {
+                let x: PathArgs = args(a)?;
+                std::fs::write(&x.path, toml::to_string_pretty(&self.config())?)?;
+                Ok(json!({ "exported": x.path }))
+            }
+            "config_import" => {
+                let x: PathArgs = args(a)?;
+                let t = std::fs::read_to_string(&x.path)?;
+                let new: Config = toml::from_str(&t).map_err(|e| anyhow!("not an xsender settings file: {e}"))?;
+                let mut c = self.inner.cfg.lock().unwrap();
+                // Machine safety rules stay as they are: they are not preferences.
+                let machines = c.machines.clone();
+                *c = new;
+                c.machines = machines;
+                c.save()?;
+                Ok(json!(*c))
+            }
+            "config_reset" => {
+                let mut c = self.inner.cfg.lock().unwrap();
+                let keep = (c.machines.clone(), c.last_target.clone());
+                *c = Config::default();
+                (c.machines, c.last_target) = keep;
+                c.save()?;
+                Ok(json!(*c))
             }
             "settings_export" => {
                 let x: PathArgs = args(a)?;

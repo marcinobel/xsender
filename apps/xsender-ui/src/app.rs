@@ -13,6 +13,8 @@ use xsender_gcode::{analyze, AnalyzeOptions, Segment};
 mod control;
 mod info;
 mod job;
+mod firmware;
+mod calibrate;
 mod spindle;
 mod keys;
 mod prefs;
@@ -103,6 +105,16 @@ pub struct App {
     probe_plan_key: String,
     auto_edit: std::collections::HashMap<String, String>,
     typing: bool,
+    confirm_fw_reset: bool,
+    confirm_prefs_reset: bool,
+    settings_changed_only: bool,
+    settings_group: String,
+    settings_pending: std::collections::BTreeMap<u32, String>,
+    leave_to: Option<(Tab, Option<&'static str>)>,
+    axis_test_step: f64,
+    wizard_step: f64,
+    tuning: Option<calibrate::Tuning>,
+    squaring: Option<calibrate::Squaring>,
     laser_power: f64,
     laser_secs: f64,
     spindles_asked: bool,
@@ -181,6 +193,16 @@ impl App {
             probe_plan_key: String::new(),
             auto_edit: Default::default(),
             typing: false,
+            confirm_fw_reset: false,
+            confirm_prefs_reset: false,
+            settings_changed_only: false,
+            settings_group: "All".into(),
+            settings_pending: Default::default(),
+            leave_to: None,
+            axis_test_step: 10.0,
+            wizard_step: 1.0,
+            tuning: None,
+            squaring: None,
             laser_power: 10.0,
             laser_secs: 1.0,
             spindles_asked: false,
@@ -219,6 +241,15 @@ impl App {
     pub fn viewport(&self) -> &Viewport {
         &self.view
     }
+    /// Changes tab; asks first when firmware setting changes are not applied.
+    pub(super) fn switch_tab(&mut self, t: Tab) {
+        if t != self.tab && self.tab == Tab::Settings && self.settings_page == "Firmware" && !self.settings_pending.is_empty() {
+            self.leave_to = Some((t, None));
+        } else {
+            self.tab = t;
+        }
+    }
+
     pub fn probe_preview_step(&self) -> usize {
         self.probe_preview_step
     }
@@ -310,11 +341,6 @@ fn big_btn(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) -> bool 
     ui.add_enabled(enabled, b).clicked()
 }
 
-/// Classic grbl on/off settings (when the firmware does not report types).
-fn codes_is_bool(key: u64) -> bool {
-    matches!(key, 4 | 5 | 6 | 13 | 20 | 21 | 22 | 32)
-}
-
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
@@ -369,6 +395,8 @@ impl eframe::App for App {
         self.approvals(&ctx, full, &status);
         self.toasts(&ctx, full);
         self.daemon_banner(&ctx, full);
+        self.calibration_windows(&ctx);
+        self.leave_settings_guard(&ctx);
         self.screenshot(&ctx, &status);
         // Remember whether someone was typing: egui drops the focus on
         // Escape before the next frame's shortcut check runs.
@@ -541,7 +569,7 @@ impl App {
                             .fill(if sel { T.accent_soft } else { Color32::TRANSPARENT })
                             .stroke(if sel { Stroke::new(1.0, T.accent) } else { Stroke::NONE });
                         if ui.add(b).clicked() {
-                            self.tab = t;
+                            self.switch_tab(t);
                         }
                     }
                 });
@@ -656,8 +684,12 @@ impl App {
         let connected = m.connection.state == ConnState::Connected;
         ui.horizontal(|ui| {
             for p in ["Safety", "xsender", "Keyboard", "Firmware"] {
-                if ui.selectable_label(self.settings_page == p, p).clicked() {
-                    self.settings_page = p;
+                if ui.selectable_label(self.settings_page == p, p).clicked() && self.settings_page != p {
+                    if self.settings_page == "Firmware" && !self.settings_pending.is_empty() {
+                        self.leave_to = Some((Tab::Settings, Some(p)));
+                    } else {
+                        self.settings_page = p;
+                    }
                 }
             }
         });
@@ -665,7 +697,7 @@ impl App {
         match self.settings_page {
             "xsender" => return self.settings_app(ui),
             "Keyboard" => return self.settings_keys(ui),
-            "Firmware" => return self.settings_firmware(ui, connected),
+            "Firmware" => return self.settings_firmware(ui, m),
             _ => {}
         }
         section(ui, "Agents on this machine");
@@ -686,65 +718,6 @@ impl App {
             }
         } else {
             ui.label(RichText::new("Connect to set rules for this machine.").small().color(T.dim));
-        }
-    }
-
-    fn settings_firmware(&mut self, ui: &mut egui::Ui, connected: bool) {
-        ui.horizontal(|ui| {
-            section(ui, "Firmware settings");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn(ui, "Reload", connected) {
-                    self.be.fetch("settings", "settings_list", json!({}));
-                }
-            });
-        });
-        if !connected {
-            return;
-        }
-        if !self.be.shared.lock().unwrap().slots.contains_key("settings") && !self.be.busy("settings_list") {
-            self.be.fetch("settings", "settings_list", json!({}));
-        }
-        ui.add(egui::TextEdit::singleline(&mut self.settings_filter).hint_text("Filter, e.g. travel or 130"));
-        let list = self.be.shared.lock().unwrap().slots.get("settings").cloned().unwrap_or(json!([]));
-        let f = self.settings_filter.to_lowercase();
-        for row in list.as_array().into_iter().flatten() {
-            if !f.is_empty() && !row.to_string().to_lowercase().contains(&f) {
-                continue;
-            }
-            let key = row["key"].as_u64().unwrap_or(0);
-            let cur = row["value"].as_str().unwrap_or("").to_string();
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(40.0, 20.0), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(T.accent)));
-                let name = row["name"].as_str().unwrap_or("");
-                let unit = row["unit"].as_str().unwrap_or("");
-                ui.allocate_ui_with_layout(vec2(150.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_width(150.0);
-                    ui.add(egui::Label::new(RichText::new(name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(""));
-                });
-                // On/off settings (grblHAL reports their type) get a checkbox.
-                if row["kind"] == json!("bool") || (row["kind"].is_null() && codes_is_bool(key)) {
-                    let mut on = cur == "1";
-                    let label = format!("{name} on or off");
-                    let r = ui.checkbox(&mut on, "");
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
-                    if r.changed() {
-                        self.be.call_then("settings_set", json!({ "key": key, "value": if on { "1" } else { "0" } }), None, Some(|s: &mut Shared, _: &Value| {
-                            s.slots.remove("settings");
-                        }));
-                    }
-                    return;
-                }
-                let e = self.settings_edit.entry(key).or_insert_with(|| cur.clone());
-                let resp = ui.add(egui::TextEdit::singleline(e).desired_width(62.0).font(egui::TextStyle::Monospace));
-                ui.label(RichText::new(unit).small().color(T.dim));
-                let dirty = *e != cur;
-                if dirty && (ui.small_button("Save").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
-                    let v = e.clone();
-                    self.be.call_then("settings_set", json!({ "key": key, "value": v }), None, Some(|s: &mut Shared, _: &Value| {
-                        s.slots.remove("settings");
-                    }));
-                }
-            });
         }
     }
 

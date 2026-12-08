@@ -132,7 +132,8 @@ impl App {
             if btn(ui, "Test circuit", connected) {
                 self.be.fetch("probe_test", "probe_test", json!({}));
             }
-            if let Some(t) = self.be.shared.lock().unwrap().slots.get("probe_test").filter(|t| t.is_object()) {
+            let t_slot = self.be.shared.lock().unwrap().slots.get("probe_test").cloned();
+            if let Some(t) = t_slot.filter(|t| t.is_object()) {
                 let ok = t["triggered"].as_bool().unwrap_or(false);
                 ui.label(RichText::new(if ok { "Circuit closed – the plate works" } else { "Circuit open – touch the plate to the bit to test" }).small().color(if ok { T.ok } else { T.warn }));
             }

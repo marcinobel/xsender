@@ -1,0 +1,264 @@
+//! Window tests: firmware settings page (sections, search, changed only,
+//! typed inputs, apply all, leave prompt, snapshot reset, firmware reset,
+//! section tools, calibration helpers) and preference backups.
+
+mod common;
+use common::*;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use serde_json::{json, Value};
+use xsender_core::state::{ConnState, MachineState};
+use xsender_ui::app::Tab;
+
+fn rows() -> Value {
+    json!([
+        { "key": 6, "value": "0", "name": "Invert probe pin", "unit": "", "kind": "bool", "group": "Probing", "changed": false },
+        { "key": 10, "value": "1", "name": "Status report options", "unit": "", "kind": "bitfield", "group": "General", "options": ["Position in machine coordinate", "Buffer state"], "changed": false },
+        { "key": 23, "value": "1", "name": "Homing direction invert", "unit": "", "kind": "axis_mask", "group": "Homing", "changed": false },
+        { "key": 33, "value": "5000", "name": "Spindle PWM frequency", "unit": "Hz", "kind": "decimal", "group": "Spindle", "min": "0", "max": "100000", "changed": false },
+        { "key": 395, "value": "0", "name": "Default spindle", "unit": "", "kind": "radio_buttons", "group": "Spindle", "options": ["PWM", "Huanyang VFD"], "changed": false },
+        { "key": 112, "value": "1200", "name": "Z max rate", "unit": "mm/min", "kind": "decimal", "group": "Z-axis", "min": "0", "max": "10000", "changed": true, "snapshot": "1500.000" },
+        { "key": 130, "value": "300", "name": "X max travel", "unit": "mm", "kind": "decimal", "group": "X-axis", "changed": false },
+        { "key": 300, "value": "xsender", "name": "Hostname", "unit": "", "kind": "string", "group": "Networking", "changed": false },
+        { "key": 301, "value": "192.168.5.1", "name": "IP address", "unit": "", "kind": "ipv4", "group": "Networking", "changed": false },
+        { "key": 330, "value": "secret", "name": "Admin password", "unit": "", "kind": "password", "group": "Networking", "changed": false },
+        { "key": 456, "value": "0", "name": "Aux out 0 port", "unit": "", "kind": "integer", "group": "Aux outputs", "changed": false },
+        { "key": 20, "value": "1", "name": "Soft limits enable", "unit": "", "kind": "bool", "group": "Limits", "changed": false }
+    ])
+}
+
+fn page(m: &MachineState) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+    let mut h = harness(Tab::Settings, status(m));
+    h.state().be.shared.lock().unwrap().slots.insert("settings".into(), rows());
+    h.get_by_role_and_label(Role::Button, "Firmware").click();
+    h.run_steps(3);
+    h
+}
+
+fn group(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, g: &str) {
+    h.get_by_label(g).click();
+    h.run_steps(2);
+}
+
+#[test]
+fn not_connected_shows_a_warning() {
+    let mut m = machine("Idle");
+    m.connection.state = ConnState::Disconnected;
+    let h = page(&m);
+    h.get_by_label("Not connected");
+    h.get_by_label("Connect to a machine to see and change its firmware settings.");
+}
+
+#[test]
+fn sections_search_and_changed_only() {
+    let mut h = page(&machine("Idle"));
+    group(&mut h, "Spindle");
+    h.get_by_role_and_label(Role::TextInput, "Spindle PWM frequency");
+    assert!(h.query_by_role_and_label(Role::TextInput, "X max travel").is_none());
+    group(&mut h, "All");
+    let f = h.get_by_role_and_label(Role::TextInput, "Find a setting");
+    f.focus();
+    f.type_text("travel");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "X max travel");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Hostname").is_none());
+    h.get_by_role_and_label(Role::TextInput, "Find a setting").focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.get_by_label("Only changed").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Z max rate");
+    assert!(h.query_by_role_and_label(Role::TextInput, "X max travel").is_none());
+}
+
+#[test]
+fn typed_inputs_hold_changes_until_applied() {
+    let mut h = page(&machine("Idle"));
+    h.get_by_label("Invert probe pin on or off").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("$10 Buffer state").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("$23 Y").click_accesskit();
+    h.run_steps(2);
+    group(&mut h, "Spindle");
+    h.get_by_role_and_label(Role::ComboBox, "Default spindle").click();
+    h.run_steps(2);
+    h.get_by_label("Huanyang VFD").click();
+    h.run_steps(2);
+    // Numbers are checked against the firmware's limits.
+    let pwm = h.get_by_role_and_label(Role::TextInput, "Spindle PWM frequency");
+    pwm.focus();
+    pwm.type_text("0000000");
+    h.run_steps(2);
+    h.get_by_label("must be 0 to 100000");
+    assert!(calls(&h, "settings_set").is_empty() && calls(&h, "settings_set_many").is_empty(), "nothing sent yet");
+    h.get_by_label("4 changes not applied");
+    h.get_by_label("Apply all").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "settings_set_many"), json!({ "values": { "6": "1", "10": "3", "23": "3", "395": "1" } }));
+}
+
+#[test]
+fn ip_and_password_inputs() {
+    let mut h = page(&machine("Idle"));
+    group(&mut h, "Networking");
+    let ip = h.get_by_role_and_label(Role::TextInput, "IP address");
+    ip.focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "IP address").type_text("10.0.300");
+    h.run_steps(2);
+    h.get_by_label("not an IP address");
+    assert!(h.query_by_label("secret").is_none(), "passwords are hidden");
+}
+
+#[test]
+fn leaving_with_changes_asks_first() {
+    let mut h = page(&machine("Idle"));
+    h.get_by_label("Invert probe pin on or off").click_accesskit();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Control").click();
+    h.run_steps(2);
+    h.get_by_label("1 setting changes are not applied");
+    h.get_by_label("Stay").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tab(), Tab::Settings);
+    h.get_by_role_and_label(Role::Button, "Control").click();
+    h.run_steps(2);
+    h.get_by_label("Discard and leave").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tab(), Tab::Control);
+    assert!(calls(&h, "settings_set_many").is_empty());
+}
+
+#[test]
+fn snapshot_reset_one_and_firmware_reset() {
+    let mut h = page(&machine("Idle"));
+    h.get_by_label("Reset $112 to the snapshot value 1500.000").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "settings_reset"), json!({ "key": 112 }));
+    h.get_by_label("New snapshot").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "settings_snapshot").len(), 1);
+    h.get_by_label("Restore firmware defaults…").click();
+    h.run_steps(2);
+    h.get_by_label("Keep my settings").click();
+    h.run_steps(2);
+    assert!(calls(&h, "settings_restore_defaults").is_empty());
+    h.get_by_label("Restore firmware defaults…").click();
+    h.run_steps(2);
+    h.get_by_label("Restore defaults").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "settings_restore_defaults").len(), 1);
+}
+
+#[test]
+fn section_tools_test_spindle_outputs_limits_and_axes() {
+    let mut m = machine("Idle");
+    m.status.pins = "X".into();
+    let mut h = page(&m);
+    group(&mut h, "Spindle");
+    h.get_by_label("Test CW").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "spindle")["state"], json!("cw"));
+    h.get_by_label("Test stop").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "spindle"), json!({ "state": "off" }));
+    let mut lm = m.clone();
+    lm.settings.insert(32, "1".into());
+    set_status(&mut h, status(&lm));
+    h.get_by_label("Test laser").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "laser_test").len(), 1);
+    set_status(&mut h, status(&m));
+    group(&mut h, "Aux outputs");
+    h.get_by_role_and_label(Role::TextInput, "Aux out 0 port");
+    h.get_by_label("Limits").click();
+    h.run_steps(2);
+    h.get_by_label("X pressed");
+    h.get_by_label("Y free");
+    group(&mut h, "X-axis");
+    h.get_by_label("Test jog X+").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "feed": 500.0, "x": 10.0 }));
+}
+
+#[test]
+fn coolant_section_tests_the_outputs() {
+    let mut h = harness(Tab::Settings, status(&machine("Idle")));
+    h.state().be.shared.lock().unwrap().slots.insert("settings".into(), json!([{ "key": 72, "value": "0", "name": "Coolant invert", "kind": "bitfield", "group": "Coolant", "options": ["Flood", "Mist"], "changed": false }]));
+    h.get_by_role_and_label(Role::Button, "Firmware").click();
+    h.run_steps(2);
+    group(&mut h, "Coolant");
+    h.get_by_label("Test flood").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "coolant"), json!({ "flood": true }));
+    h.get_by_label("Outputs off").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "coolant"), json!({ "flood": false, "mist": false }));
+}
+
+#[test]
+fn movement_tuning_helper() {
+    let mut h = page(&machine("Idle"));
+    group(&mut h, "X-axis");
+    h.get_by_label("Movement tuning…").click();
+    h.run_steps(2);
+    h.get_by_label("Helper jog X+").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 1.0 }));
+    h.get_by_label("2. Move X by 100 mm").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 100.0 }));
+    h.get_by_label("3. Measured distance").set_value_accesskit(99.5);
+    h.run_steps(2);
+    h.state().be.shared.lock().unwrap().slots.insert("canned:calibrate_steps".into(), json!({ "current": 250.0, "new": 251.256, "applied": false }));
+    h.get_by_label("Work it out").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "calibrate_steps"), json!({ "axis": "X", "commanded_mm": 100.0, "measured_mm": 99.5 }));
+    h.get_by_label("Steps per mm: now 250.0, should be 251.256");
+    h.state().be.shared.lock().unwrap().slots.insert("canned:calibrate_steps".into(), json!({ "current": 250.0, "new": 251.256, "applied": true }));
+    h.get_by_label("Save new steps per mm").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "calibrate_steps")["apply"], json!(true));
+    h.get_by_label("Saved in the firmware.");
+}
+
+#[test]
+fn xy_squaring_helper() {
+    let mut h = page(&machine("Idle"));
+    group(&mut h, "X-axis");
+    h.get_by_label("XY squaring…").click();
+    h.run_steps(2);
+    h.get_by_label("Mark point 1 now.");
+    h.get_by_label("Move to point 2").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 }));
+    h.get_by_label("Move to point 3").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "jog"), json!({ "x": 0.0, "y": 100.0, "feed": 1500.0 }));
+    h.get_by_label("Diagonal 1 → 3").set_value_accesskit(141.6);
+    h.run_steps(2);
+    h.state().be.shared.lock().unwrap().slots.insert("canned:squaring_calc".into(), json!({ "skew_degrees": 0.1, "y_gantry_offset_mm_over_height": 0.17, "square": true, "advice": "Within 0.5 mm: square enough for most work." }));
+    h.get_by_label("Check squareness").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "squaring_calc")["diagonal_a"], json!(141.6));
+    h.get_by_label("Off by 0.100° (0.17 mm over the height)");
+}
+
+#[test]
+fn backup_schedule_and_preference_reset() {
+    let mut h = harness(Tab::Settings, status(&machine("Idle")));
+    h.get_by_role_and_label(Role::Button, "xsender").click();
+    h.run_steps(2);
+    h.get_by_label("Weekly").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "settings_backup": "weekly" } }));
+    h.get_by_label("Export preferences…");
+    h.get_by_label("Import preferences…");
+    h.get_by_label("Reset preferences…").click();
+    h.run_steps(2);
+    h.get_by_label("Yes, reset preferences").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "config_reset").len(), 1);
+}

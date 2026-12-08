@@ -117,6 +117,50 @@ impl App {
             }
         });
 
+        section(ui, "Backups and preferences");
+        ui.horizontal(|ui| {
+            ui.label("Back up firmware settings");
+            for (v, l) in [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")] {
+                if ui.selectable_label(c["settings_backup"] == json!(v), l).clicked() {
+                    self.cfg_set(json!({ "settings_backup": v }));
+                }
+            }
+        });
+        ui.label(RichText::new("Copies go to ~/.xsender/backups when you connect.").small().color(T.dim));
+        ui.horizontal(|ui| {
+            if ui.button("Export preferences…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-preferences.toml").save_file() {
+                    self.be.call_toast("config_export", json!({ "path": p.to_string_lossy() }), "Preferences saved");
+                }
+            }
+            if ui.button("Import preferences…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Preferences", &["toml"]).pick_file() {
+                    self.be.call_then("config_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast("Preferences loaded", false);
+                    }));
+                }
+            }
+            if ui.button("Reset preferences…").clicked() {
+                self.confirm_prefs_reset = true;
+            }
+        });
+        if self.confirm_prefs_reset {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Reset all xsender preferences? Machine safety rules stay.").color(T.warn));
+                if ui.button("Yes, reset preferences").clicked() {
+                    self.confirm_prefs_reset = false;
+                    self.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast("Preferences reset", false);
+                    }));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_prefs_reset = false;
+                }
+            });
+        }
+
         section(ui, "Jogging");
         let mut clamp = c["jog"]["clamp_to_limits"].as_bool().unwrap_or(true);
         if ui.checkbox(&mut clamp, "Stop jogs at the machine travel").changed() {

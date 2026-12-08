@@ -1,0 +1,371 @@
+//! Firmware settings page: sections, search, typed inputs, changes held until
+//! "Apply", snapshot compare and reset, import/export, firmware reset, and
+//! per-section tools (spindle, laser and output tests, axis jog test,
+//! calibration, limit switch lights).
+
+use super::{btn, chip, App, Tab};
+use crate::backend::Shared;
+use crate::theme::{section, T};
+use egui::{vec2, Align, Layout, RichText};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use xsender_core::state::{ConnState, MachineState};
+
+/// Value after a change to one bit of a bitfield.
+pub fn set_bit(value: u64, bit: usize, on: bool) -> u64 {
+    if on { value | (1 << bit) } else { value & !(1 << bit) }
+}
+
+impl App {
+    pub(super) fn settings_firmware(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let connected = m.connection.state == ConnState::Connected;
+        if !connected {
+            egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.label(RichText::new("Not connected").strong().color(T.warn));
+                ui.label(RichText::new("Connect to a machine to see and change its firmware settings.").small());
+            });
+            return;
+        }
+        if !self.be.shared.lock().unwrap().slots.contains_key("settings") && !self.be.busy("settings_list") {
+            self.be.fetch("settings", "settings_list", json!({}));
+        }
+        let list = self.be.shared.lock().unwrap().slots.get("settings").cloned().unwrap_or(json!([]));
+        let rows: Vec<Value> = list.as_array().cloned().unwrap_or_default();
+
+        // Tools row.
+        ui.horizontal_wrapped(|ui| {
+            if btn(ui, "Reload", true) {
+                self.be.fetch("settings", "settings_list", json!({}));
+            }
+            if btn(ui, "Export…", true) {
+                if let Some(p) = rfd::FileDialog::new().set_file_name("firmware-settings.txt").save_file() {
+                    self.be.call_toast("settings_export", json!({ "path": p.to_string_lossy() }), "Settings saved to a file");
+                }
+            }
+            if btn(ui, "Import…", true) {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file() {
+                    self.be.call_then("settings_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut Shared, _: &Value| {
+                        s.slots.remove("settings");
+                    }));
+                }
+            }
+            if btn(ui, "New snapshot", true) {
+                self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
+                    s.slots.remove("settings");
+                    s.toast("Snapshot saved: changes now count from here", false);
+                }));
+            }
+            if btn(ui, "Restore firmware defaults…", true) {
+                self.confirm_fw_reset = true;
+            }
+        });
+        if self.confirm_fw_reset {
+            egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                ui.label(RichText::new("Restore every firmware setting to its default?").strong().color(T.err));
+                ui.label(RichText::new("This cannot be undone. Export your settings first if you may need them.").small());
+                ui.horizontal(|ui| {
+                    if btn(ui, "Restore defaults", true) {
+                        self.confirm_fw_reset = false;
+                        self.be.call_then("settings_restore_defaults", json!({}), None, Some(|s: &mut Shared, _: &Value| {
+                            s.slots.remove("settings");
+                        }));
+                    }
+                    if btn(ui, "Keep my settings", true) {
+                        self.confirm_fw_reset = false;
+                    }
+                });
+            });
+        }
+
+        // Find and section filter.
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.settings_filter).hint_text("Find a setting, e.g. travel or 130").desired_width(220.0));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find a setting"));
+            ui.checkbox(&mut self.settings_changed_only, "Only changed");
+        });
+        let mut groups: Vec<String> = Vec::new();
+        for r in &rows {
+            let g = r["group"].as_str().unwrap_or("Other").to_string();
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for g in std::iter::once("All".to_string()).chain(groups.iter().cloned()) {
+                if ui.selectable_label(self.settings_group == g, RichText::new(&g).small()).clicked() {
+                    self.settings_group = g;
+                }
+            }
+        });
+        ui.separator();
+        self.section_tools(ui, m);
+
+        // Rows.
+        let f = self.settings_filter.to_lowercase();
+        egui::ScrollArea::vertical().id_salt("fw_rows").max_height(ui.available_height() - 40.0).show(ui, |ui| {
+            for row in &rows {
+                let group = row["group"].as_str().unwrap_or("Other");
+                if self.settings_group != "All" && group != self.settings_group {
+                    continue;
+                }
+                if !f.is_empty() && !row.to_string().to_lowercase().contains(&f) && !format!("${}", row["key"]).contains(&f) {
+                    continue;
+                }
+                if self.settings_changed_only && row["changed"] != json!(true) {
+                    continue;
+                }
+                self.setting_row(ui, row);
+            }
+        });
+
+        // Changes wait here until applied.
+        if !self.settings_pending.is_empty() {
+            let n = self.settings_pending.len();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{n} changes not applied")).color(T.warn));
+                if btn(ui, "Apply all", true) {
+                    self.apply_pending();
+                }
+                if btn(ui, "Discard", true) {
+                    self.settings_pending.clear();
+                }
+            });
+        }
+    }
+
+    pub(super) fn apply_pending(&mut self) {
+        let values: BTreeMap<String, String> = self.settings_pending.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        self.settings_pending.clear();
+        self.be.call_then("settings_set_many", json!({ "values": values }), None, Some(|s: &mut Shared, r: &Value| {
+            s.slots.remove("settings");
+            let errs = r["errors"].as_array().map(|a| a.len()).unwrap_or(0);
+            if errs > 0 {
+                s.toast(format!("{errs} settings were refused: {}", r["errors"]), true);
+            } else {
+                s.toast("Settings applied", false);
+            }
+        }));
+    }
+
+    /// Leaving the firmware page with changes not applied asks first.
+    pub(super) fn leave_settings_guard(&mut self, ctx: &egui::Context) {
+        let Some(next) = self.leave_to.clone() else { return };
+        let n = self.settings_pending.len();
+        egui::Modal::new(egui::Id::unique("unsaved_settings")).show(ctx, |ui| {
+            ui.label(RichText::new(format!("{n} setting changes are not applied")).strong());
+            ui.label("Apply them to the machine, or throw them away?");
+            ui.horizontal(|ui| {
+                if btn(ui, "Apply and leave", true) {
+                    self.apply_pending();
+                    self.go(next.clone());
+                }
+                if btn(ui, "Discard and leave", true) {
+                    self.settings_pending.clear();
+                    self.go(next.clone());
+                }
+                if btn(ui, "Stay", true) {
+                    self.leave_to = None;
+                }
+            });
+        });
+    }
+
+    fn go(&mut self, to: (Tab, Option<&'static str>)) {
+        self.leave_to = None;
+        self.tab = to.0;
+        if let Some(p) = to.1 {
+            self.settings_page = p;
+        }
+    }
+
+    fn setting_row(&mut self, ui: &mut egui::Ui, row: &Value) {
+        let key = row["key"].as_u64().unwrap_or(0) as u32;
+        let cur = row["value"].as_str().unwrap_or("").to_string();
+        let shown = self.settings_pending.get(&key).cloned().unwrap_or_else(|| cur.clone());
+        let name = row["name"].as_str().unwrap_or("").to_string();
+        let unit = row["unit"].as_str().unwrap_or("").to_string();
+        let kind = row["kind"].as_str().unwrap_or("decimal").to_string();
+        let opts: Vec<String> = row["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        let pending = self.settings_pending.contains_key(&key);
+        let mut new: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(40.0, 20.0), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(if pending { T.warn } else { T.accent })));
+            ui.allocate_ui_with_layout(vec2(170.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(170.0);
+                ui.add(egui::Label::new(RichText::new(&name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(&name));
+            });
+            let as_num = shown.trim().parse::<f64>().unwrap_or(0.0) as u64;
+            match kind.as_str() {
+                "bool" => {
+                    let mut on = shown.trim() == "1";
+                    let label = format!("{name} on or off");
+                    let r = ui.checkbox(&mut on, "");
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+                    if r.changed() {
+                        new = Some(if on { "1" } else { "0" }.into());
+                    }
+                }
+                "bitfield" | "exclusive_bitfield" | "axis_mask" => {
+                    let names: Vec<String> = if kind == "axis_mask" { ["X", "Y", "Z", "A", "B", "C"].iter().take(if opts.is_empty() { 3 } else { opts.len() }).map(|s| s.to_string()).collect() } else { opts.clone() };
+                    let names = if names.is_empty() { (0..8).map(|b| format!("bit {b}")).collect() } else { names };
+                    let mut v = as_num;
+                    ui.horizontal_wrapped(|ui| {
+                        for (b, n) in names.iter().enumerate() {
+                            if n.is_empty() || n == "N/A" {
+                                continue;
+                            }
+                            let mut on = v & (1 << b) != 0;
+                            let label = format!("${key} {n}");
+                            let r = ui.checkbox(&mut on, RichText::new(n).small());
+                            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+                            if r.changed() {
+                                v = set_bit(v, b, on);
+                                new = Some(v.to_string());
+                            }
+                        }
+                    });
+                }
+                "radio_buttons" if !opts.is_empty() => {
+                    let i = as_num as usize;
+                    let r = egui::ComboBox::from_id_salt(("fw_radio", key)).selected_text(opts.get(i).cloned().unwrap_or_else(|| shown.clone())).show_ui(ui, |ui| {
+                        for (j, o) in opts.iter().enumerate() {
+                            if ui.selectable_label(i == j, o).clicked() {
+                                new = Some(j.to_string());
+                            }
+                        }
+                    });
+                    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+                }
+                _ => {
+                    let e = self.settings_edit.entry(key as u64).or_insert_with(|| shown.clone());
+                    let mut te = egui::TextEdit::singleline(e).desired_width(90.0).font(egui::TextStyle::Monospace);
+                    if kind == "password" {
+                        te = te.password(true);
+                    }
+                    let r = ui.add(te);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
+                    // Check numbers against the firmware's limits.
+                    let bad = match kind.as_str() {
+                        "integer" | "decimal" => {
+                            let v = e.trim().parse::<f64>();
+                            let lo = row["min"].as_str().and_then(|s| s.parse::<f64>().ok());
+                            let hi = row["max"].as_str().and_then(|s| s.parse::<f64>().ok());
+                            match v {
+                                Err(_) => Some("not a number".to_string()),
+                                Ok(v) if lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h) => Some(format!("must be {} to {}", lo.map(|l| l.to_string()).unwrap_or_default(), hi.map(|h| h.to_string()).unwrap_or_default())),
+                                _ => None,
+                            }
+                        }
+                        "ipv4" => (e.split('.').count() != 4 || e.split('.').any(|p| p.parse::<u8>().is_err())).then(|| "not an IP address".to_string()),
+                        _ => None,
+                    };
+                    if let Some(b) = &bad {
+                        ui.label(RichText::new(b).small().color(T.err));
+                    } else if r.changed() && *e != cur {
+                        new = Some(e.clone());
+                    } else if r.changed() && *e == cur {
+                        self.settings_pending.remove(&key);
+                    }
+                }
+            }
+            ui.label(RichText::new(&unit).small().color(T.dim));
+            if row["changed"] == json!(true) {
+                chip(ui, "changed", T.warn);
+                let label = format!("Reset ${key} to the snapshot value {}", row["snapshot"].as_str().unwrap_or(""));
+                let r = ui.small_button("Reset").on_hover_text(&label);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                if r.clicked() {
+                    self.settings_pending.remove(&key);
+                    self.settings_edit.remove(&(key as u64));
+                    self.be.call_then("settings_reset", json!({ "key": key }), None, Some(|s: &mut Shared, _: &Value| {
+                        s.slots.remove("settings");
+                    }));
+                }
+            }
+        });
+        if let Some(v) = new {
+            if v == cur {
+                self.settings_pending.remove(&key);
+            } else {
+                self.settings_pending.insert(key, v);
+            }
+        }
+    }
+
+    /// Tools that belong to the open section.
+    fn section_tools(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let g = self.settings_group.clone();
+        let idle = m.status.state == "Idle";
+        match g.as_str() {
+            "Spindle" => {
+                ui.horizontal(|ui| {
+                    section(ui, "Test the spindle");
+                    let l = ui.label(RichText::new("at").small().color(T.dim));
+                    ui.add(egui::DragValue::new(&mut self.rpm).range(0.0..=60000.0).speed(100).suffix(" rpm")).labelled_by(l.id);
+                    for (t, s) in [("Test CW", "cw"), ("Test CCW", "ccw")] {
+                        if btn(ui, t, idle) {
+                            self.be.call("spindle", json!({ "state": s, "rpm": self.rpm }));
+                        }
+                    }
+                    if btn(ui, "Test stop", true) {
+                        self.be.call("spindle", json!({ "state": "off" }));
+                    }
+                    if m.settings.get(&32).is_some_and(|v| v.trim() == "1") && btn(ui, "Test laser", idle) {
+                        self.be.call_toast("laser_test", json!({ "power": self.laser_power, "seconds": self.laser_secs }), "Test fire done");
+                    }
+                });
+            }
+            "Coolant" => {
+                ui.horizontal(|ui| {
+                    section(ui, "Test the outputs");
+                    if btn(ui, "Test mist", true) {
+                        self.be.call("coolant", json!({ "mist": true }));
+                    }
+                    if btn(ui, "Test flood", true) {
+                        self.be.call("coolant", json!({ "flood": true }));
+                    }
+                    if btn(ui, "Outputs off", true) {
+                        self.be.call("coolant", json!({ "flood": false, "mist": false }));
+                    }
+                });
+            }
+            "Limits" | "Homing" => {
+                ui.horizontal(|ui| {
+                    section(ui, "Limit switches now");
+                    for (n, c) in [("X", 'X'), ("Y", 'Y'), ("Z", 'Z'), ("A", 'A')] {
+                        let on = m.status.pins.contains(c);
+                        chip(ui, &format!("{n} {}", if on { "pressed" } else { "free" }), if on { T.warn } else { T.dim });
+                    }
+                });
+            }
+            a if a.ends_with("-axis") => {
+                let axis = a.chars().next().unwrap_or('X');
+                ui.horizontal(|ui| {
+                    section(ui, &format!("Test {axis}"));
+                    let unit = if axis == 'A' { "°" } else { " mm" };
+                    let l = ui.label(RichText::new("move").small().color(T.dim));
+                    ui.add(egui::DragValue::new(&mut self.axis_test_step).range(0.1..=100.0).speed(0.5).suffix(unit)).labelled_by(l.id);
+                    for (t, s) in [(format!("{axis}−"), -1.0), (format!("{axis}+"), 1.0)] {
+                        let label = format!("Test jog {t}");
+                        let r = ui.add_enabled(idle, egui::Button::new(t));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, &label));
+                        if r.clicked() {
+                            let d = self.axis_test_step * s;
+                            let mut a = json!({ "feed": 500.0 });
+                            a[axis.to_ascii_lowercase().to_string()] = json!(d);
+                            self.be.call("jog", a);
+                        }
+                    }
+                    if axis != 'A' && btn(ui, "Movement tuning…", idle) {
+                        self.open_calibration(Some(axis));
+                    }
+                    if (axis == 'X' || axis == 'Y') && btn(ui, "XY squaring…", idle) {
+                        self.open_squaring();
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+}

@@ -172,3 +172,41 @@ pub fn all_alarms() -> Vec<CodeHelp> {
 pub fn all_errors() -> Vec<CodeHelp> {
     ERRORS.iter().map(|a| CodeHelp { code: a.0, title: a.1, help: a.2 }).collect()
 }
+
+/// Settings group for boards that do not report groups (classic grbl);
+/// the names follow grblHAL's own groups.
+pub fn setting_group(k: u32) -> &'static str {
+    match k {
+        0 | 1 | 4 | 37 => "Stepper",
+        2 | 3 => "Stepper",
+        5 | 6 | 14 | 17 | 18 | 19 => "Control signals",
+        10..=13 | 15 | 16 | 28 | 39..=41 => "General",
+        20 | 21 => "Limits",
+        22..=27 | 43..=47 => "Homing",
+        30..=36 | 340..=399 => "Spindle",
+        38 | 116 => "General",
+        42 => "Parking/Safety door",
+        100..=169 => match k % 10 {
+            0 => "X-axis",
+            1 => "Y-axis",
+            2 => "Z-axis",
+            3 => "A-axis",
+            4 => "B-axis",
+            _ => "C-axis",
+        },
+        70..=79 | 300..=309 | 535 => "Networking",
+        _ => "Other",
+    }
+}
+
+/// Input type for boards that do not report types (classic grbl).
+pub fn setting_kind(k: u32) -> crate::fwinfo::SettingKind {
+    use crate::fwinfo::SettingKind::*;
+    match k {
+        4 | 5 | 6 | 13 | 20 | 21 | 22 | 32 => Bool,
+        2 | 3 | 23 => AxisMask,
+        10 => Bitfield,
+        0 | 1 | 26 => Integer,
+        _ => Decimal,
+    }
+}

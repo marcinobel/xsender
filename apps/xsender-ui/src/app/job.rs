@@ -129,7 +129,8 @@ impl App {
         if warn_n > 0 {
             ui.label(RichText::new(format!("{warn_n} lines need a look (see Info)")).small().color(T.warn));
         }
-        if let Some(d) = self.be.shared.lock().unwrap().slots.get("dry_run").cloned().filter(|d| d.is_object()) {
+        let d_slot = self.be.shared.lock().unwrap().slots.get("dry_run").cloned();
+        if let Some(d) = d_slot.filter(|d| d.is_object()) {
             let ok = d["ok"].as_bool().unwrap_or(false);
             let n = d["blocking"].as_array().map(|a| a.len()).unwrap_or(0);
             let w = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -139,7 +140,8 @@ impl App {
                 ui.label(RichText::new(format!("· {}", i["message"].as_str().unwrap_or(""))).small().color(T.dim));
             }
         }
-        if let Some(c) = self.be.shared.lock().unwrap().slots.get("check_run").cloned().filter(|d| d.is_object()) {
+        let c_slot = self.be.shared.lock().unwrap().slots.get("check_run").cloned();
+        if let Some(c) = c_slot.filter(|d| d.is_object()) {
             let cm = &c["check_mode"];
             let errs = cm["errors"].as_array().map(|a| a.len()).unwrap_or(0);
             let ok = cm["state"] == json!("completed") && errs == 0;

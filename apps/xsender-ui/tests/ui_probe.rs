@@ -143,5 +143,7 @@ fn probe_pin_invert_is_a_firmware_checkbox() {
     h.run_steps(2);
     h.get_by_label("Invert probe pin on or off").click_accesskit();
     h.run_steps(2);
-    assert_eq!(last(&h, "settings_set"), json!({ "key": 6, "value": "1" }));
+    h.get_by_label("Apply all").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "settings_set_many"), json!({ "values": { "6": "1" } }));
 }

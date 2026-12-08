@@ -177,6 +177,10 @@ pub struct Config {
     /// Laser power range (S values) written to $30/$31 when entering laser mode.
     pub laser_range: [f64; 2],
     /// Show the spindle/laser and coolant panels on the Control tab.
+    /// Save a copy of the firmware settings when connecting, on this schedule.
+    pub settings_backup: BackupSchedule,
+    /// Last backup time (Unix seconds) per machine.
+    pub last_backup: std::collections::BTreeMap<String, u64>,
     pub show_spindle: bool,
     /// Spindle speed as a slider instead of a number box.
     pub spindle_slider: bool,
@@ -227,6 +231,8 @@ impl Default for Config {
             spindle_dwell: false,
             spindle_range: [0.0, 24000.0],
             laser_range: [0.0, 1000.0],
+            settings_backup: BackupSchedule::Off,
+            last_backup: Default::default(),
             show_spindle: true,
             spindle_slider: false,
             show_coolant: true,
@@ -449,4 +455,75 @@ pub fn save_maintenance(m: &[MaintenanceTask]) -> Result<()> {
     std::fs::create_dir_all(home_dir())?;
     std::fs::write(home_dir().join("maintenance.json"), serde_json::to_string_pretty(m)?)?;
     Ok(())
+}
+
+
+/// How often to save a copy of the firmware settings when connecting.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupSchedule {
+    #[default]
+    Off,
+    EveryConnect,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl BackupSchedule {
+    pub fn interval_secs(self) -> Option<u64> {
+        match self {
+            BackupSchedule::Off => None,
+            BackupSchedule::EveryConnect => Some(0),
+            BackupSchedule::Daily => Some(86_400),
+            BackupSchedule::Weekly => Some(7 * 86_400),
+            BackupSchedule::Monthly => Some(30 * 86_400),
+        }
+    }
+}
+
+/// A file-name-safe form of a machine key ("tcp 127.0.0.1:23" → "tcp_127.0.0.1_23").
+pub fn machine_file(key: &str) -> String {
+    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+}
+
+/// Settings snapshot taken at the first connection to a machine.
+pub fn load_snapshot(key: &str) -> Option<std::collections::BTreeMap<u32, String>> {
+    let t = std::fs::read_to_string(home_dir().join("snapshots").join(format!("{}.json", machine_file(key)))).ok()?;
+    serde_json::from_str(&t).ok()
+}
+
+pub fn save_snapshot(key: &str, s: &std::collections::BTreeMap<u32, String>) -> Result<()> {
+    let d = home_dir().join("snapshots");
+    std::fs::create_dir_all(&d)?;
+    std::fs::write(d.join(format!("{}.json", machine_file(key))), serde_json::to_string_pretty(s)?)?;
+    Ok(())
+}
+
+/// "2026-12-08 14:03:05" (UTC) from Unix seconds.
+pub fn utc_stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, (rem / 60) % 60, rem % 60)
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    #[test]
+    fn utc_stamp_reads_dates() {
+        assert_eq!(super::utc_stamp(0), "1970-01-01 00:00:00");
+        assert_eq!(super::utc_stamp(1_796_738_585), "2026-12-08 14:03:05");
+        assert_eq!(super::machine_file("tcp 127.0.0.1:23"), "tcp_127.0.0.1_23");
+    }
 }
