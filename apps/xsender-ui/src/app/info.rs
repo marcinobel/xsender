@@ -67,6 +67,9 @@ pub const PINS: &[(&str, char)] = &[
 
 impl App {
     pub(super) fn tab_info(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        if self.info_pages(ui) {
+            return;
+        }
         let connected = m.connection.state == ConnState::Connected;
         section(ui, "Active modes");
         let modal = m.modal.clone().unwrap_or_default();

@@ -14,6 +14,8 @@ pub struct Toast {
     pub id: u64,
     pub text: String,
     pub error: bool,
+    /// "error", "info" or "success".
+    pub kind: &'static str,
     pub at: Instant,
 }
 
@@ -24,6 +26,12 @@ pub struct Shared {
     pub status: Option<Value>,
     pub console: VecDeque<(String, String)>,
     pub toasts: Vec<Toast>,
+    /// Every notice since start (newest last), for the notification list.
+    pub notices: VecDeque<Toast>,
+    /// Sound cues waiting to play.
+    pub cues: Vec<&'static str>,
+    /// Offline mode (tests): cues that would have played.
+    pub played: Vec<&'static str>,
     pub slots: HashMap<String, Value>,
     pub busy: HashMap<String, Instant>,
     pub daemon_error: Option<String>,
@@ -32,9 +40,20 @@ pub struct Shared {
 
 impl Shared {
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.notice(text, if error { "error" } else { "info" });
+    }
+    pub fn toast_ok(&mut self, text: impl Into<String>) {
+        self.notice(text, "success");
+    }
+    fn notice(&mut self, text: impl Into<String>, kind: &'static str) {
         self.next_toast += 1;
         let id = self.next_toast;
-        self.toasts.push(Toast { id, text: text.into(), error, at: Instant::now() });
+        let t = Toast { id, text: text.into(), error: kind == "error", kind, at: Instant::now() };
+        self.notices.push_back(t.clone());
+        while self.notices.len() > 300 {
+            self.notices.pop_front();
+        }
+        self.toasts.push(t);
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
         }
@@ -132,7 +151,7 @@ impl Backend {
     /// Calls and shows `done` as a toast when it succeeds.
     pub fn call_toast(&self, op: &str, args: Value, done: &str) {
         let done = done.to_string();
-        self.call_then(op, args, None, Some(move |s: &mut Shared, _v: &Value| s.toast(done.clone(), false)));
+        self.call_then(op, args, None, Some(move |s: &mut Shared, _v: &Value| s.toast_ok(done.clone())));
     }
 
     pub fn call_then<F: FnOnce(&mut Shared, &Value) + Send + 'static>(&self, op: &str, args: Value, slot: Option<String>, then: Option<F>) {
@@ -179,6 +198,10 @@ impl Backend {
         });
     }
 
+    pub fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     pub fn busy(&self, op: &str) -> bool {
         self.shared.lock().unwrap().busy.contains_key(op)
     }
@@ -204,10 +227,23 @@ pub fn apply_event(s: &mut Shared, e: Event) {
                 }
             }
         }
-        Event::Alarm { code, title, .. } => s.toast(format!("Alarm {code}: {title}"), true),
+        Event::Alarm { code, title, .. } => {
+            s.cues.push("alarm");
+            s.toast(format!("Alarm {code}: {title}"), true)
+        }
         Event::Error { code, title, line, .. } => {
+            s.cues.push("alarm");
             s.toast(format!("Error {code}: {title}{}", line.map(|l| format!(" (line {l})")).unwrap_or_default()), true)
         }
+        Event::Job { state: xsender_core::state::JobState::Completed, .. } => {
+            s.cues.push("job_done");
+            s.toast_ok("Job finished");
+        }
+        Event::Job { state: xsender_core::state::JobState::Paused, message: Some(m) } if m.starts_with("tool change") => {
+            s.cues.push("tool_change");
+            s.toast(format!("T{}", &m[1..]), false);
+        }
+        Event::Probe { ok: true, .. } => s.cues.push("probe_ok"),
         Event::Message { text } => s.toast(text, false),
         Event::Approval { op, summary, state, .. } if state == "pending" => s.toast(format!("Agent asks to {op}: {summary}"), false),
         Event::Connection { state: xsender_core::state::ConnState::Disconnected, message } => {

@@ -185,6 +185,14 @@ pub struct Config {
     pub mdi: Vec<MdiCommand>,
     /// Quick macro bar above the console.
     pub macro_bar: bool,
+    /// Pop-up messages: "timed", "until_closed" or "off".
+    pub toast_mode: String,
+    /// Seconds a timed pop-up stays (errors stay at least 10 s).
+    pub toast_seconds: f64,
+    /// Sound cues on or off.
+    pub sounds_on: bool,
+    /// Single cues switched off: job_done, alarm, tool_change, probe_ok.
+    pub sounds_off: Vec<String>,
     pub show_spindle: bool,
     /// Spindle speed as a slider instead of a number box.
     pub spindle_slider: bool,
@@ -239,6 +247,10 @@ impl Default for Config {
             last_backup: Default::default(),
             mdi: vec![],
             macro_bar: false,
+            toast_mode: "timed".into(),
+            toast_seconds: 5.0,
+            sounds_on: true,
+            sounds_off: vec![],
             show_spindle: true,
             spindle_slider: false,
             show_coolant: true,

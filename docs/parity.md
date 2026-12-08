@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 174 · open 70 · out of scope 54**
+**Total 298 · done 190 · open 54 · out of scope 54**
 
 ## 1. Connection
 
@@ -394,34 +394,34 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| stats-overview | Totals: jobs run, cutting time, average and longest job | open |  |
-| stats-per-cnc | Jobs and run time per CNC (by port) | open |  |
-| stats-job-history | Job history table with completed/cancelled pie chart; clear history | open |  |
-| stats-alarm-history | Alarm and error history; clear | open |  |
-| stats-maintenance | Maintenance tasks: add, edit, delete, reset timer, track run-time | open |  |
-| stats-maintenance-alert | Maintenance due alert at job end | open |  |
-| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location, report inches) | open |  |
-| stats-diagnostics | Generate diagnostics ZIP (PDF report, EEPROM, settings, recent alarms, loaded G-code) | open |  |
-| stats-about | About page: version, release notes, resource/community/GitHub links | open |  |
+| stats-overview | Totals: jobs run, cutting time, average and longest job | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-per-cnc | Jobs and run time per CNC (by port) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-job-history | Job history table with completed/cancelled pie chart; clear history | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-alarm-history | Alarm and error history; clear | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm |
+| stats-maintenance | Maintenance tasks: add, edit, delete, reset timer, track run-time | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::maintenance_tasks_add_reset_change_and_delete |
+| stats-maintenance-alert | Maintenance due alert at job end | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::notices_are_kept_listed_by_kind_and_cleared |
+| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location, report inches) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-diagnostics | Generate diagnostics ZIP (PDF report, EEPROM, settings, recent alarms, loaded G-code) – xsender: plain-text report instead of PDF | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;crates/xsender-core/src/ziplite.rs::crc_matches_the_standard_value;apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
+| stats-about | About page: version, release notes, resource/community/GitHub links – xsender: version, license, data folder, agent entry points; no release-notes feed (updates out of scope) | done | apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
 
 ## 25. Alarms, errors, help and recovery
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| help-alarm-error-text | Built-in alarm/error code descriptions for grbl and grblHAL | open |  |
-| help-grblhal-alarm-details | Read alarm/error descriptions from firmware | open |  |
+| help-alarm-error-text | Built-in alarm/error code descriptions for grbl and grblHAL | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
+| help-grblhal-alarm-details | Read alarm/error descriptions from firmware | done | crates/xsender-core/tests/parity_connection.rs::initial_read_and_grblhal_descriptions;crates/xsender-core/src/fwinfo.rs::parses_grblhal_enumerations |
 | help-info-helper | Info helper panel with contextual tips (alarms, visualizer issues) | open |  |
-| help-limit-reset | Clear limit alarm (soft reset + `$X`) | open |  |
-| help-confirm-dialog | Generic confirmation dialog for risky actions | open |  |
+| help-limit-reset | Clear limit alarm (soft reset + `$X`) | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
+| help-confirm-dialog | Generic confirmation dialog for risky actions | done | apps/xsender-ui/tests/ui_settings.rs::snapshot_reset_one_and_firmware_reset;apps/xsender-ui/tests/ui_macros.rs::run_move_and_delete_with_a_confirm;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm;apps/xsender-ui/tests/ui_position.rs::zero_asks_first_when_that_option_is_on |
 | help-tooltips | Tooltips with descriptions and defaults on controls and settings | open |  |
 
 ## 26. Notifications
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| notif-center | Notification centre with tabs All / Errors / Info / Success; clear all | open |  |
-| notif-toasts | Pop-up toasts with configurable duration (or until closed / disabled) | open |  |
-| notif-audio-cues | Audio cues for job complete, alarm, tool change, probe success | open |  |
+| notif-center | Notification centre with tabs All / Errors / Info / Success; clear all | done | apps/xsender-ui/tests/ui_stats.rs::notices_are_kept_listed_by_kind_and_cleared |
+| notif-toasts | Pop-up toasts with configurable duration (or until closed / disabled) | done | apps/xsender-ui/tests/ui_stats.rs::popups_follow_the_chosen_mode;apps/xsender-ui/tests/ui_stats.rs::sound_cues_play_for_events_and_respect_the_settings |
+| notif-audio-cues | Audio cues for job complete, alarm, tool change, probe success | done | apps/xsender-ui/tests/ui_stats.rs::sound_cues_play_for_events_and_respect_the_settings |
 
 ## 27. UI, units, themes and preferences
 

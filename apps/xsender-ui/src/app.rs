@@ -15,6 +15,8 @@ mod info;
 mod job;
 mod firmware;
 mod calibrate;
+mod notices;
+mod stats;
 mod surfacing;
 mod console;
 mod macros;
@@ -100,6 +102,12 @@ pub struct App {
     confirm_zero: Option<String>,
     // Settings pages and shortcuts.
     settings_page: &'static str,
+    info_page: &'static str,
+    notices_open: bool,
+    notices_tab: &'static str,
+    confirm_clear: Option<String>,
+    maint_name: String,
+    maint_hours: f64,
     key_capture: Option<String>,
     key_map_open: bool,
     shortcut_cat: String,
@@ -194,6 +202,12 @@ impl App {
             goto_relative: false,
             confirm_zero: None,
             settings_page: "Safety",
+            info_page: "Machine",
+            notices_open: false,
+            notices_tab: "All",
+            confirm_clear: None,
+            maint_name: String::new(),
+            maint_hours: 50.0,
             key_capture: None,
             key_map_open: false,
             shortcut_cat: "All".into(),
@@ -409,6 +423,8 @@ impl eframe::App for App {
         self.view_buttons(&ctx, full);
         self.approvals(&ctx, full, &status);
         self.toasts(&ctx, full);
+        self.play_cues();
+        self.notice_window(&ctx);
         self.daemon_banner(&ctx, full);
         self.calibration_windows(&ctx);
         self.leave_settings_guard(&ctx);
@@ -492,6 +508,7 @@ impl App {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.notice_button(ui);
                         let Some(m) = m.as_ref().filter(|_| connected) else { return };
                         let st = m.status.state.as_str();
                         let running = matches!(st, "Run" | "Jog" | "Home");
@@ -717,9 +734,16 @@ impl App {
 
     fn toasts(&mut self, ctx: &egui::Context, full: Rect) {
         let now = Instant::now();
+        let cfg = self.cfg();
+        let mode = cfg["toast_mode"].as_str().unwrap_or("timed").to_string();
+        let secs = cfg["toast_seconds"].as_f64().unwrap_or(5.0) as f32;
         let toasts = {
             let mut s = self.be.shared.lock().unwrap();
-            s.toasts.retain(|t| now.duration_since(t.at).as_secs_f32() < if t.error { 10.0 } else { 5.0 });
+            match mode.as_str() {
+                "off" => s.toasts.clear(),
+                "until_closed" => {}
+                _ => s.toasts.retain(|t| now.duration_since(t.at).as_secs_f32() < if t.error { secs.max(10.0) } else { secs }),
+            }
             s.toasts.clone()
         };
         if toasts.is_empty() {
@@ -729,7 +753,7 @@ impl App {
         egui::Area::new(Id::unique("toasts")).fixed_pos(Pos2::new(full.max.x - 360.0 - 10.0 - 340.0, full.min.y + 56.0)).order(Order::Foreground).show(ctx, |ui| {
             ui.set_width(330.0);
             for t in toasts.iter().rev() {
-                let c = if t.error { T.err } else { T.accent };
+                let c = match t.kind { "error" => T.err, "success" => T.ok, _ => T.accent };
                 egui::Frame::new().fill(T.panel).stroke(Stroke::new(1.0, c)).corner_radius(8).inner_margin(egui::Margin::same(10)).shadow(theme::card_shadow()).show(ui, |ui| {
                     ui.set_width(310.0);
                     ui.horizontal(|ui| {

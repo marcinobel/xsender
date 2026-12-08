@@ -3,5 +3,6 @@
 pub mod app;
 pub mod keymap;
 pub mod backend;
+pub mod sound;
 pub mod theme;
 pub mod viewport;

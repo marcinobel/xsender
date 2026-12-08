@@ -189,6 +189,49 @@ impl App {
                 ui.end_row();
             }
         });
+        section(ui, "Messages and sounds");
+        ui.horizontal(|ui| {
+            ui.label("Pop-up messages");
+            let mode = c["toast_mode"].as_str().unwrap_or("timed").to_string();
+            for (v, t) in [("timed", "Hide after a time"), ("until_closed", "Keep until closed"), ("off", "Off")] {
+                if ui.selectable_label(mode == v, t).clicked() {
+                    self.cfg_set(json!({ "toast_mode": v }));
+                }
+            }
+        });
+        let mut secs = c["toast_seconds"].as_f64().unwrap_or(5.0);
+        ui.horizontal(|ui| {
+            let l = ui.label("Show messages for");
+            let r = ui.add(egui::DragValue::new(&mut secs).range(1.0..=60.0).suffix(" s")).labelled_by(l.id);
+            if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
+                self.cfg_set(json!({ "toast_seconds": secs }));
+            }
+        });
+        let mut on = c["sounds_on"].as_bool().unwrap_or(true);
+        if ui.checkbox(&mut on, "Play sounds").changed() {
+            self.cfg_set(json!({ "sounds_on": on }));
+        }
+        let off: Vec<String> = serde_json::from_value(c["sounds_off"].clone()).unwrap_or_default();
+        ui.add_enabled_ui(on, |ui| {
+            for (cue, label) in crate::sound::CUES {
+                ui.horizontal(|ui| {
+                    let mut this = !off.iter().any(|o| o == cue);
+                    if ui.checkbox(&mut this, *label).changed() {
+                        let mut o = off.clone();
+                        o.retain(|x| x != cue);
+                        if !this {
+                            o.push(cue.to_string());
+                        }
+                        self.cfg_set(json!({ "sounds_off": o }));
+                    }
+                    let r = ui.small_button("Test");
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Test sound: {label}")));
+                    if r.clicked() {
+                        self.sound(cue);
+                    }
+                });
+            }
+        });
     }
 
     pub(super) fn settings_keys(&mut self, ui: &mut egui::Ui) {

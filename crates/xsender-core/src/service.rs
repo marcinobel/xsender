@@ -293,6 +293,11 @@ pub struct MacroSaveArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct KindArgs {
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct MdiArgs {
     pub name: String,
     pub command: String,
@@ -496,7 +501,8 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("error_help", CodeArgs, Safe, true, "Explain an error code (or list all)."),
         op!("stats", NoArgs, Safe, true, "Job totals: count, cutting time, average, longest, per machine."),
         op!("history", LimitArgs, Safe, true, "Job, alarm and error history."),
-        op!("history_clear", NoArgs, Safe, false, "Clear history."),
+        op!("history_clear", KindArgs, Safe, false, "Clear history: all, only jobs (`kind: job`) or only alarms and errors (`kind: alarm`)."),
+        op!("machine_summary", NoArgs, Safe, true, "Plain summary of the machine setup: axes, travel, soft and hard limits, homing and home corner, report units."),
         op!("maintenance_list", NoArgs, Safe, true, "Maintenance tasks and hours since last service."),
         op!("maintenance_set", MaintenanceArgs, Safe, true, "Replace the maintenance task list."),
         op!("maintenance_reset", NameArgs, Safe, true, "Mark a maintenance task done (reset its timer)."),
@@ -690,7 +696,11 @@ impl Service {
                             if !st.job.check_mode {
                                 let mut m = config::load_maintenance();
                                 for t in &mut m {
+                                    let was_due = t.hours_since_reset >= t.interval_hours;
                                     t.hours_since_reset += secs / 3600.0;
+                                    if !was_due && t.hours_since_reset >= t.interval_hours {
+                                        me.inner.ctl.emit(Event::Message { text: format!("Maintenance due: {}", t.name) });
+                                    }
                                 }
                                 let _ = config::save_maintenance(&m);
                             }
@@ -2260,8 +2270,19 @@ impl Service {
                 Ok(json!(h.into_iter().rev().take(n).collect::<Vec<_>>()))
             }
             "history_clear" => {
-                config::clear_history()?;
-                Ok(json!({ "cleared": true }))
+                let x: KindArgs = args(a)?;
+                match x.kind.as_deref() {
+                    None => config::clear_history()?,
+                    // "job" keeps alarms and errors; "alarm" clears alarms and errors.
+                    Some(k) => {
+                        let keep: Vec<HistoryEntry> = config::read_history().into_iter().filter(|e| if k == "job" { e.kind != "job" } else { e.kind == "job" }).collect();
+                        config::clear_history()?;
+                        for e in &keep {
+                            config::append_history(e);
+                        }
+                    }
+                }
+                Ok(json!({ "cleared": x.kind.unwrap_or_else(|| "all".into()) }))
             }
             "maintenance_list" => {
                 let m = config::load_maintenance();
@@ -2281,6 +2302,26 @@ impl Service {
                 config::save_maintenance(&m)?;
                 Ok(json!({ "reset": x.name }))
             }
+            "machine_summary" => {
+                let st = self.require_connected()?;
+                let f = |k: u32| st.setting_f64(k);
+                let on = |k: u32| f(k).map(|v| v != 0.0);
+                let axes = st.connection.axes.clone().unwrap_or_else(|| "XYZ".into());
+                let dir = f(23).unwrap_or(0.0) as u32;
+                // Homing direction bits: set = toward the negative end.
+                let corner = format!("{} {}", if dir & 2 != 0 { "front" } else { "back" }, if dir & 1 != 0 { "left" } else { "right" });
+                Ok(json!({
+                    "axes": axes,
+                    "travel_mm": [f(130), f(131), f(132)],
+                    "soft_limits": on(20),
+                    "hard_limits": on(21),
+                    "homing": on(22),
+                    "home_corner": corner,
+                    "report_inches": on(13),
+                    "max_rate_mm_min": [f(110), f(111), f(112)],
+                    "steps_per_mm": [f(100), f(101), f(102)],
+                }))
+            }
             "diagnostics" => {
                 let x: PathArgs = args(a)?;
                 let st = ctl.state();
@@ -2295,8 +2336,40 @@ impl Service {
                     "console": console,
                     "config": self.config(),
                 });
-                std::fs::write(&x.path, serde_json::to_string_pretty(&bundle)?)?;
-                Ok(json!({ "written": x.path }))
+                if !x.path.to_lowercase().ends_with(".zip") {
+                    std::fs::write(&x.path, serde_json::to_string_pretty(&bundle)?)?;
+                    return Ok(json!({ "written": x.path }));
+                }
+                // ZIP: a plain-text report plus the raw parts.
+                let c = &st.connection;
+                let mut report = vec![
+                    format!("xsender diagnostics, version {}", env!("CARGO_PKG_VERSION")),
+                    format!("Written: {}", config::utc_stamp(now_ms() / 1000)),
+                    format!("Computer: {} {}", std::env::consts::OS, std::env::consts::ARCH),
+                    format!("Connection: {:?} {:?}", c.state, c.target),
+                    format!("Firmware: {:?} {}", c.firmware, c.version.clone().unwrap_or_default()),
+                    format!("State: {}  Work position: {:?}  Machine position: {:?}", st.status.state, st.status.wpos, st.status.mpos),
+                    String::new(),
+                    "Recent alarms and errors:".into(),
+                ];
+                report.extend(alarms.iter().map(|e| format!("  {}  {}", config::utc_stamp(e.at), e.name)));
+                if alarms.is_empty() {
+                    report.push("  none".into());
+                }
+                let settings: String = st.settings.iter().map(|(k, v)| format!("${k}={v}\n")).collect();
+                let mut files = vec![
+                    ("report.txt".to_string(), (report.join("\n") + "\n").into_bytes()),
+                    ("settings.txt".to_string(), settings.into_bytes()),
+                    ("machine.json".to_string(), serde_json::to_vec_pretty(&st)?),
+                    ("alarms.json".to_string(), serde_json::to_vec_pretty(&alarms)?),
+                    ("console.txt".to_string(), console.iter().rev().map(|l| format!("{} {}\n", if l.dir == "out" { ">" } else { "<" }, l.text)).collect::<String>().into_bytes()),
+                    ("preferences.json".to_string(), serde_json::to_vec_pretty(&self.config())?),
+                ];
+                if let Some(f) = self.loaded_file() {
+                    files.push((format!("program/{}", f.name.replace(['/', '\\'], "_")), (f.lines.join("\n") + "\n").into_bytes()));
+                }
+                std::fs::write(&x.path, crate::ziplite::zip(&files))?;
+                Ok(json!({ "written": x.path, "files": files.iter().map(|f| f.0.clone()).collect::<Vec<_>>() }))
             }
             other => bail!("operation `{other}` is in the catalogue but not implemented"),
         }
