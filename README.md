@@ -1,0 +1,93 @@
+# xsender
+
+xsender is a G-code sender for Grbl and grblHAL CNC routers, written in Rust. It
+aims at feature parity with gSender, and it is CLI- and MCP-native: AI agents
+such as Claude Code can drive the machine through the same operations as the
+desktop window.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `crates/xsender-gcode` | G-code reader: parsing, modal state, toolpath, bounds, time estimate |
+| `crates/xsender-core` | Controller (Grbl/grblHAL link), job streaming, safety guards, every operation, simulator harness |
+| `apps/xsender` | `xsender` binary: daemon, CLI, MCP server (`xsender mcp`), simulator launcher (`xsender sim`) |
+| `apps/xsender-ui` | `xsender-ui` desktop window (egui + wgpu); talks to the daemon |
+| `sim/patches/` | Patch for the grblHAL simulator (virtual switches and probe) |
+| `scripts/` | Reference fetch, parity table tool, screenshot script, gSender reader oracle |
+| `docs/` | Parity, hazards, licenses, TwoTrees machines, screenshots |
+
+The daemon owns the machine connection. The window, the CLI and MCP agents all
+talk to it over a local socket (`$XSENDER_SOCKET`, default
+`~/.xsender/xsender.sock`). Settings live in `$XSENDER_HOME` (default
+`~/.xsender`).
+
+## Build and test
+
+Needs a Rust toolchain (edition 2024, Rust 1.85 or newer), plus git, cmake and a
+C compiler for the simulator.
+
+```sh
+scripts/fetch-refs.sh            # simulator (3- and 4-axis) + gSender checkout into .refs/; both are needed for the full test run
+cargo build --workspace
+cargo test --workspace --no-fail-fast
+```
+
+- `scripts/fetch-refs.sh sim` builds only the simulator. That is enough for the
+  `xsender-core` and `xsender-ui` tests, but
+  `crates/xsender-gcode/tests/gsender_oracle.rs` needs `.refs/gsender` too.
+- No CNC is needed: every machine test runs on the grblHAL simulator
+  (`.refs/Simulator/build/grblHAL_sim`, and `build4/` for the A axis). Set
+  `XSENDER_SIM` or `XSENDER_SIM4` to use another binary.
+- The simulator is slow. A full run takes several minutes; single test files
+  take one to three minutes. Run one file with
+  `cargo test -p xsender-core --test parity_rotary`.
+- Tests in one test file share one temporary `XSENDER_HOME`, so they share the
+  settings file. A test that depends on a setting must set it first (see
+  `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
+- The doc checks run in seconds, without the simulator:
+  `cargo test -p xsender-core --test parity_doc --test hazards_doc`.
+  - `parity_doc`: `docs/parity.md` and `docs/gsender-inventory.md` have the
+    same row IDs, every gSender feature folder is named in the inventory, and
+    every done row names a test (`path::test`) that exists.
+  - `hazards_doc`: every test named in `docs/hazards.md` (`module::test`) exists.
+
+## Try it on the simulator
+
+After `cargo build`, the binaries are in `target/debug/` (they are not on
+`PATH`). Use separate terminals:
+
+```sh
+target/debug/xsender sim --port 23456                 # grblHAL simulator on TCP (3-axis only)
+target/debug/xsender daemon --connect 127.0.0.1:23456 # the daemon owns the connection
+target/debug/xsender status                           # any operation: xsender <op> key=value ...
+target/debug/xsender ops                              # list operations; `xsender ops <name>` shows arguments
+target/debug/xsender-ui                               # desktop window
+```
+
+- The CLI starts a daemon itself when none is running.
+- `xsender sim` has no 4-axis option. For the A axis, run
+  `.refs/Simulator/build4/grblHAL_sim` directly.
+
+For an agent, register `xsender mcp` as a stdio MCP server (MCP – Model Context
+Protocol, the standard way AI agents call tools). Agent motion waits for a
+person's approval by default. Agents cannot approve: a person runs
+`xsender approvals` and `xsender approve <id>`. See `docs/hazards.md`.
+
+## Docs
+
+| Page | What it holds |
+|---|---|
+| [`docs/parity.md`](docs/parity.md) | Every gSender feature, its status and the test that proves it. Edit with `scripts/parity.py`: `set ID STATUS PROOF` (STATUS is `done`, `open` or `out-of-scope`), `stats`. `init` rebuilds the table from the inventory and keeps statuses, so add new rows to the inventory first |
+| [`docs/gsender-inventory.md`](docs/gsender-inventory.md) | Raw feature list with gSender source paths (commit 19b19e3) |
+| [`docs/hazards.md`](docs/hazards.md) | What can go wrong on a real machine, the guard, and its test |
+| [`docs/licenses.md`](docs/licenses.md) | gSender, SolidCraft and grblHAL license check and how each is used |
+| [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
+| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
+
+## License
+
+MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`), except `sim/patches/`,
+which patches GPL-3.0 grblHAL code and is GPL-3.0. gSender is GPL-3.0 and is used only as a
+reference and test oracle; none of its code or assets are in this repository
+(`docs/licenses.md`).
