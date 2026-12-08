@@ -17,6 +17,7 @@ mod firmware;
 mod calibrate;
 mod display;
 mod rotary;
+mod machine;
 mod toolchange;
 mod notices;
 mod stats;
@@ -109,6 +110,7 @@ pub struct App {
     tc_small: bool,
     display: display::Display,
     rot: rotary::RotaryUi,
+    profile_confirm: bool,
     panel_hidden: bool,
     tool_page: &'static str,
     tc_force_ask: bool,
@@ -216,6 +218,7 @@ impl App {
             tc_small: false,
             display: Default::default(),
             rot: Default::default(),
+            profile_confirm: false,
             panel_hidden: false,
             tool_page: "Surfacing",
             tc_force_ask: false,
@@ -734,7 +737,7 @@ impl App {
     fn tab_settings(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let connected = m.connection.state == ConnState::Connected;
         ui.horizontal(|ui| {
-            for p in ["Safety", "xsender", "Keyboard", "Firmware"] {
+            for p in ["Safety", "Machine", "xsender", "Keyboard", "Firmware"] {
                 if ui.selectable_label(self.settings_page == p, p).clicked() && self.settings_page != p {
                     if self.settings_page == "Firmware" && !self.settings_pending.is_empty() {
                         self.leave_to = Some((Tab::Settings, Some(p)));
@@ -747,6 +750,7 @@ impl App {
         ui.separator();
         match self.settings_page {
             "xsender" => return self.settings_app(ui),
+            "Machine" => return self.settings_machine(ui, m),
             "Keyboard" => return self.settings_keys(ui),
             "Firmware" => return self.settings_firmware(ui, m),
             _ => {}

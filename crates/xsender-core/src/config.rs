@@ -199,6 +199,8 @@ pub struct Config {
     pub sounds_on: bool,
     /// Seconds without a status report before the link counts as lost (2–120).
     pub status_timeout_s: f64,
+    /// Machine profile id (see `machine_profiles`).
+    pub machine_profile: String,
     /// Window look: light colours instead of dark.
     pub ui_light: bool,
     /// Window size factor (0.75–2.0).
@@ -285,6 +287,7 @@ impl Default for Config {
             toast_seconds: 5.0,
             sounds_on: true,
             status_timeout_s: 5.0,
+            machine_profile: "generic".into(),
             ui_light: false,
             ui_scale: 1.0,
             ask_on_exit: true,

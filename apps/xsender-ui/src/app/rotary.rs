@@ -231,6 +231,12 @@ impl App {
             self.be.call_toast("rotary_probe_z", json!({ "offset": off2 }), "Rotary Z set");
         }
         ui.label(RichText::new("Find the centre: start above the middle of the stock. The probe touches the back and the front, sets Y 0 halfway and Z 0 on the axis.").small().color(T.dim));
+        if let Some(h) = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).and_then(|p| p.rotary).and_then(|r| r.axis_height) {
+            let t = format!("Zero Z on the axis: touch the bed ({h} mm below the axis)");
+            if btn(ui, &t, idle && (on || !y_port)) {
+                self.be.call_toast("rotary_probe_z", json!({ "offset": -h }), "Rotary Z set");
+            }
+        }
         let can_center = idle && !(on && y_port);
         if btn(ui, "Find the rotary centre (Y and Z)", can_center) {
             self.be.call_toast("rotary_find_center", json!({ "offset": off2 }), "Rotary centre set");

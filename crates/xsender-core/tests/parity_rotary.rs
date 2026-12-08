@@ -175,3 +175,36 @@ async fn find_center_touches_both_sides_and_sets_y_and_z() {
     assert!(format!("{e:#}").contains("turn rotary mode off first"), "{e:#}");
     call(&svc, "rotary_mode", json!({ "on": false })).await;
 }
+
+#[tokio::test]
+async fn twotrees_ultra_profile_sets_travel_and_rotary() {
+    let (_sim, svc) = sim_service_axes(Some("-460,0,-460,0,-90"), true, 4).await;
+    let r = call(&svc, "machine_profiles", json!({})).await;
+    assert_eq!(r["current"], json!("generic"));
+    assert!(r["profiles"].as_array().unwrap().iter().any(|p| p["id"] == "twotrees_ttc450_ultra"));
+    let before_steps = setting(&svc, 100);
+    let r = call(&svc, "machine_profile_set", json!({ "id": "twotrees_ttc450_ultra", "apply_settings": true })).await;
+    assert_eq!(r["sent"].as_array().unwrap().len(), 9, "{r}");
+    assert!(r["before"]["$130"].is_string(), "old values come back: {r}");
+    assert_eq!((setting(&svc, 130), setting(&svc, 131), setting(&svc, 132), setting(&svc, 110)), (460.0, 460.0, 100.0, 3000.0));
+    assert_eq!(setting(&svc, 100), before_steps, "no guessed steps per mm");
+    let r = call(&svc, "machine_profiles", json!({})).await;
+    assert_eq!((r["current"].clone(), r["suggested"].clone()), (json!("twotrees_ttc450_ultra"), json!("twotrees_ttc450_ultra")));
+    // The rotary preset: a real A axis, TwoTrees chuck values.
+    let s = call(&svc, "rotary_status", json!({})).await;
+    assert_eq!((s["port"].clone(), s["resolution"].clone(), s["axis_height"].clone()), (json!("a_axis"), json!(35.556), json!(50.0)), "{s}");
+    let r = call(&svc, "rotary_mode", json!({ "on": true })).await;
+    assert!(r["sent"].to_string().contains("$103=35.556"), "{r}");
+    // Zero Z on the rotation axis by touching the bed 50 mm below it.
+    call(&svc, "goto", json!({ "x": -200, "y": -200, "z": -70, "machine": true })).await;
+    call(&svc, "rotary_probe_z", json!({ "offset": -50 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let g54 = svc.controller().state().offsets.get("G54").copied().unwrap();
+    assert!((g54[2] + 40.0).abs() < 0.1, "bed at machine Z -90 reads Z -50: {g54:?}");
+    // Profile change waits while rotary mode is on.
+    let e = svc.call("machine_profile_set", json!({ "id": "generic" }), Origin::Cli).await.unwrap_err();
+    assert!(format!("{e:#}").contains("turn rotary mode off"), "{e:#}");
+    call(&svc, "rotary_mode", json!({ "on": false })).await;
+    let e = svc.call("machine_profile_set", json!({ "id": "nope" }), Origin::Cli).await.unwrap_err();
+    assert!(format!("{e:#}").contains("unknown machine profile"));
+}

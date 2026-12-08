@@ -325,6 +325,7 @@ impl Service {
                 "max_rate": st.settings.get(&if port == RotaryPort::AAxis { 113 } else { 111 }),
             },
             "file_kind": file.flatten(),
+            "axis_height": crate::profiles::get(&self.config().machine_profile).and_then(|p| p.rotary).and_then(|r| r.axis_height),
             "position_deg": if c.enabled && port == RotaryPort::YPort { Some(st.status.wpos[1]) } else { st.status.a },
         })
     }
@@ -343,6 +344,55 @@ impl Service {
     async fn set_setting(&self, key: u32, value: &str) -> Result<()> {
         self.send(&format!("${key}={value}")).await?;
         Ok(())
+    }
+
+    pub(super) fn machine_profiles(&self) -> Value {
+        let st = self.inner.ctl.state();
+        let travel = match (st.setting_f64(130), st.setting_f64(131), st.setting_f64(132)) {
+            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+            _ => None,
+        };
+        json!({
+            "current": self.config().machine_profile,
+            "suggested": crate::profiles::suggest(travel),
+            "profiles": crate::profiles::all(),
+        })
+    }
+
+    /// Chooses a machine profile: takes its rotary preset into the rotary
+    /// settings and, when asked, writes its firmware values (the old values
+    /// are returned so they can be put back).
+    pub(super) async fn machine_profile_set(&self, id: &str, apply_settings: bool) -> Result<Value> {
+        let p = crate::profiles::get(id).ok_or_else(|| anyhow!("unknown machine profile {id}; see machine_profiles"))?;
+        let mut c = self.config();
+        if c.rotary.enabled {
+            bail!("turn rotary mode off before changing the machine profile");
+        }
+        let mut rotary_changed = false;
+        if let Some(r) = &p.rotary {
+            c.rotary.port = r.port;
+            c.rotary.resolution = r.resolution;
+            c.rotary.max_rate = r.max_rate;
+            rotary_changed = true;
+        }
+        let mut before = serde_json::Map::new();
+        let mut sent = vec![];
+        if apply_settings && !p.settings.is_empty() {
+            let st = self.rotary_require_idle()?;
+            for (k, v) in &p.settings {
+                before.insert(format!("${k}"), json!(st.settings.get(k)));
+                self.set_setting(*k, v).await?;
+                sent.push(format!("${k}={v}"));
+            }
+            let _ = self.send("$$").await;
+        }
+        c.machine_profile = p.id.to_string();
+        {
+            let mut cfg = self.inner.cfg.lock().unwrap();
+            *cfg = c;
+            cfg.save()?;
+        }
+        Ok(json!({ "profile": p, "rotary_preset_applied": rotary_changed, "sent": sent, "before": before }))
     }
 
     /// Turns rotary mode on or off.
@@ -525,8 +575,10 @@ impl Service {
             bail!("turn rotary mode on first (the rotary is on the Y port)");
         }
         let off = offset.unwrap_or(c.probe_z_offset);
-        if !(0.0..=500.0).contains(&off) {
-            bail!("offset must be 0–500 mm");
+        // Negative: the touched surface is below the axis (for example the
+        // bed under a chuck rotary whose axis height is known).
+        if !(-500.0..=500.0).contains(&off) {
+            bail!("offset must be -500–500 mm");
         }
         let lines = [
             "G91".to_string(),

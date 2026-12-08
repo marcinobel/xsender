@@ -332,6 +332,15 @@ pub struct TrackHolesArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProfileSetArgs {
+    /// Profile id from `machine_profiles`.
+    pub id: String,
+    /// Also write the profile's firmware values (default false).
+    #[serde(default)]
+    pub apply_settings: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RotaryCenterArgs {
     /// Height of the stock top above the rotation axis (mm); default rotary.probe_z_offset.
     pub offset: Option<f64>,
@@ -534,6 +543,8 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("rotary_settings", RotarySettingsArgs, Settings, true, "Set rotary steps per degree and maximum speed (degrees/min); written to the firmware where live."),
         op!("rotary_surfacing_generate", RotarySurfacingArgs, Safe, true, "Generate a rotary surfacing job (turns square stock round along X) and load it. Work zero: X 0 at the stock end, Z 0 on the rotation axis."),
         op!("rotary_track_holes_generate", TrackHolesArgs, Safe, true, "Generate the rotary track mounting-hole boring job (single pair, 6 or 10 holes) and load it. Work zero: first hole centre, Z 0 on the bed."),
+        op!("machine_profiles", NoArgs, Safe, true, "Machine profiles (generic and TwoTrees TTC450 / Pro / Ultra / 6050 / 3018): travel, firmware values, rotary preset; the current one and one suggested from $130-$132."),
+        op!("machine_profile_set", ProfileSetArgs, Settings, true, "Choose a machine profile: takes its rotary preset; with apply_settings also writes its firmware values (returns the old values)."),
         op!("rotary_find_center", RotaryCenterArgs, Motion, true, "Find the rotary centre in Y: touch the stock from the back and front, set work Y 0 halfway, then set Z so 0 is the rotation axis. Start above the middle of the stock."),
         op!("rotary_probe_z", RotaryProbeArgs, Motion, true, "Probe Z on the rotary: the touched surface becomes `offset` above the rotation axis, so work Z 0 is the axis centre."),
         op!("toolchange_status", NoArgs, Safe, true, "The tool change a job waits at: tool, line, strategy, steps to do and done, reference length."),
@@ -2034,6 +2045,11 @@ impl Service {
                 let g = rotary::track_holes(&x.params)?;
                 let info = if x.load.unwrap_or(true) { Some(self.load_text("track-holes.nc".into(), None, &g).await?) } else { None };
                 Ok(json!({ "gcode": g, "loaded": info.is_some(), "info": info, "holes": x.params.layout.holes().len() }))
+            }
+            "machine_profiles" => Ok(self.machine_profiles()),
+            "machine_profile_set" => {
+                let x: ProfileSetArgs = args(a)?;
+                self.machine_profile_set(&x.id, x.apply_settings).await
             }
             "rotary_find_center" => {
                 let x: RotaryCenterArgs = args(a)?;

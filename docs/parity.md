@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 246 · open 0 · out of scope 52**
+**Total 298 · done 248 · open 0 · out of scope 50**
 
 ## 1. Connection
 
@@ -286,8 +286,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | set-apply-pending | Edit many settings, then apply all at once; unsaved-changes prompt on navigation | done | crates/xsender-core/tests/parity_settings.rs::apply_many_export_import_and_firmware_reset;apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied;apps/xsender-ui/tests/ui_settings.rs::leaving_with_changes_asks_first |
 | set-eeprom-editing | View/edit firmware `$` settings with typed inputs (bitfield, axis mask, decimal, IP, password, etc.) | done | apps/xsender-ui/tests/ui_settings.rs::typed_inputs_hold_changes_until_applied;apps/xsender-ui/tests/ui_settings.rs::ip_and_password_inputs;crates/xsender-core/tests/parity_settings.rs::grbl_boards_get_groups_and_input_types |
 | set-eeprom-reset-one | Reset one firmware setting to default | done | crates/xsender-core/tests/parity_settings.rs::snapshot_shows_changes_and_resets_one_setting;apps/xsender-ui/tests/ui_settings.rs::snapshot_reset_one_and_firmware_reset |
-| set-machine-profile | Choose machine profile (Sienci LongMill/AltMill/Mill One variants, Generic, Shapeoko, X-Carve, Onefinity, etc.) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| set-restore-defaults | Restore firmware defaults from selected machine profile | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| set-machine-profile | Choose machine profile (Sienci LongMill/AltMill/Mill One variants, Generic, Shapeoko, X-Carve, Onefinity, etc.) | done | crates/xsender-core/tests/parity_rotary.rs::twotrees_ultra_profile_sets_travel_and_rotary;apps/xsender-ui/tests/ui_machine.rs::profile_suggested_chosen_and_written_after_a_confirm;crates/xsender-core/src/profiles.rs::profiles_are_unique_and_suggested_by_travel |
+| set-restore-defaults | Restore firmware defaults from selected machine profile | done | crates/xsender-core/tests/parity_rotary.rs::twotrees_ultra_profile_sets_travel_and_rotary;apps/xsender-ui/tests/ui_machine.rs::profile_suggested_chosen_and_written_after_a_confirm |
 | set-eeprom-import-export | Import/export firmware settings to a file | done | crates/xsender-core/tests/parity_settings.rs::apply_many_export_import_and_firmware_reset |
 | set-app-import-export-reset | Import/export/reset gSender app preferences | done | crates/xsender-core/tests/parity_settings.rs::preferences_export_import_reset_and_backup_schedule;apps/xsender-ui/tests/ui_settings.rs::backup_schedule_and_preference_reset |
 | set-backup-schedule | Automatic settings backup (on update/daily/weekly/monthly) | done | crates/xsender-core/tests/parity_settings.rs::preferences_export_import_reset_and_backup_schedule;apps/xsender-ui/tests/ui_settings.rs::backup_schedule_and_preference_reset |

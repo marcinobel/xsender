@@ -10,6 +10,7 @@ pub mod config;
 pub mod controller;
 pub mod fwinfo;
 pub mod macros;
+pub mod profiles;
 pub mod ziplite;
 pub mod generators;
 pub mod safety;
