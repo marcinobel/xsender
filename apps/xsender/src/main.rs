@@ -32,8 +32,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the daemon in the foreground (owns the machine connection).
-    Daemon,
+    /// Run the daemon in the foreground (owns the machine connection). It has
+    /// no window: the desktop app, the CLI and MCP agents all talk to it at
+    /// the same time and see the same machine.
+    Daemon {
+        /// Socket to listen on (default: $XSENDER_SOCKET or ~/.xsender/xsender.sock).
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+        /// Connect at start: host:port (or tcp://host:port), or a serial port with an optional @baud.
+        #[arg(long)]
+        connect: Option<String>,
+        /// Firmware to assume when the board does not say: grbl or grblhal.
+        #[arg(long)]
+        firmware: Option<String>,
+    },
     /// Run the MCP server on stdio (for Claude Code and other agents).
     Mcp,
     /// List operations. With a name, show its argument schema.
@@ -64,6 +76,21 @@ enum Cmd {
     /// Any catalogue operation: `xsender <op> key=value ...`
     #[command(external_subcommand)]
     Op(Vec<String>),
+}
+
+/// `host:port`, `tcp://host:port` or `/dev/ttyX[@baud]` → connect arguments.
+fn connect_args(t: &str) -> Value {
+    if let Some(a) = t.strip_prefix("tcp://") {
+        return json!({ "tcp": a });
+    }
+    let looks_serial = t.starts_with('/') || t.to_uppercase().starts_with("COM");
+    if !looks_serial && t.contains(':') {
+        return json!({ "tcp": t });
+    }
+    match t.split_once('@') {
+        Some((p, b)) => json!({ "port": p, "baud": b.parse::<u32>().unwrap_or(115200) }),
+        None => json!({ "port": t }),
+    }
 }
 
 fn print(v: &Value, compact: bool) {
@@ -121,14 +148,30 @@ async fn main() {
 async fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Daemon => {
+        Cmd::Daemon { socket, connect, firmware } => {
             tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
             let svc = Service::new(Controller::spawn());
-            let path = rpc::socket_path();
+            let path = socket.unwrap_or_else(rpc::socket_path);
             eprintln!("xsender daemon listening on {}", path.display());
-            // Reconnect to the last machine if asked to.
+            if let Some(f) = firmware {
+                let v = match f.to_lowercase().replace(['-', '_'], "").as_str() {
+                    "grbl" => "grbl",
+                    "grblhal" => "grbl_hal",
+                    other => bail!("unknown firmware `{other}` (use grbl or grblhal)"),
+                };
+                svc.call("config_set", json!({ "patch": { "fallback_firmware": v } }), Origin::Cli).await?;
+            }
             let cfg = svc.config();
-            if cfg.auto_reconnect && cfg.last_target.is_some() {
+            if let Some(t) = connect {
+                let args = connect_args(&t);
+                let s2 = svc.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = s2.call("connect", args, Origin::Cli).await {
+                        eprintln!("connect failed: {e:#}");
+                    }
+                });
+            } else if cfg.auto_reconnect && cfg.last_target.is_some() {
+                // Reconnect to the last machine if asked to.
                 let s2 = svc.clone();
                 tokio::spawn(async move {
                     let _ = s2.call("connect", json!({}), Origin::Cli).await;
@@ -258,6 +301,14 @@ fn refuse_reserved(op: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_targets() {
+        assert_eq!(connect_args("tcp://10.0.0.5:23"), json!({ "tcp": "10.0.0.5:23" }));
+        assert_eq!(connect_args("router.local:23"), json!({ "tcp": "router.local:23" }));
+        assert_eq!(connect_args("/dev/ttyUSB0@250000"), json!({ "port": "/dev/ttyUSB0", "baud": 250000 }));
+        assert_eq!(connect_args("COM3"), json!({ "port": "COM3" }));
+    }
 
     #[test]
     fn kv() {

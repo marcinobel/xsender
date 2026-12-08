@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 215 · open 28 · out of scope 55**
+**Total 298 · done 217 · open 26 · out of scope 55**
 
 ## 1. Connection
 
@@ -385,10 +385,10 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | remote-qr | QR code to open remote UI on a phone | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 | remote-mobile-ui | Mobile UI with Control (DRO, jog, WCS), Workflow (file/job), Tools (probe, macros, spindle, coolant, rotary), Info, Config | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 | remote-indicator | Remote-active indicator in top bar | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
-| headless-cli | Run headless server with `--host`, `--port`, `--remote`, `--allow-remote-access`, `--controller`, `--kiosk`, `--mount` | open |  |
+| headless-cli | Run headless server with `--host`, `--port`, `--remote`, `--allow-remote-access`, `--controller`, `--kiosk`, `--mount` – xsender: `xsender daemon --socket --connect --firmware`; the web-server flags belong to the remote web UI (out of scope) | done | apps/xsender/tests/daemon.rs::headless_flags_and_clients_share_one_machine;apps/xsender/src/main.rs::connect_targets;apps/xsender/tests/daemon.rs::daemon_reconnects_to_last_machine_on_start |
 | headless-docker-pi | Docker images incl. Raspberry Pi | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
 | remote-auth | Optional user accounts and JWT sign-in for remote access | out of scope | Owner decision 2026-12-07: phone web UI and gamepad left out; daemon, CLI and MCP cover remote control |
-| remote-multi-client | Multiple clients see shared state over Socket.IO | open |  |
+| remote-multi-client | Multiple clients see shared state over Socket.IO – xsender: window, CLI and MCP agents share one daemon over a local socket; network clients out of scope with the remote UI | done | apps/xsender/tests/daemon.rs::headless_flags_and_clients_share_one_machine;apps/xsender/tests/mcp_e2e.rs::agent_motion_waits_for_a_person_by_default |
 
 ## 24. Job history, stats and maintenance
 
