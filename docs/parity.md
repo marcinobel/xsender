@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 190 · open 54 · out of scope 54**
+**Total 298 · done 202 · open 41 · out of scope 55**
 
 ## 1. Connection
 
@@ -137,19 +137,19 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| vis-3d-toolpath | 3D toolpath preview (three.js) with grid, limits box, axes | open |  |
-| vis-camera-views | Preset views: 3D, Top, Front, Left, Right | open |  |
-| vis-zoom-pan-rotate | Zoom in/out/fit, pan, rotate, reset view (mouse + shortcuts) | open |  |
-| vis-cycle-views | Shortcut to cycle views | open |  |
-| vis-live-progress | Live cutting-tool position and processed path highlighting during job | open |  |
-| vis-laser-pointer | Laser-dot pointer instead of end mill in laser mode | open |  |
-| vis-hide-processed | Hide already-processed lines | open |  |
-| vis-lightweight-mode | Lightweight mode (feather): Light = 2D/SVG view, Everything = visualizer off | open |  |
-| vis-theme | Visualizer colour theme Light/Dark (independent of app theme) | open |  |
-| vis-tool-colours | Colour toolpath segments per tool change | open |  |
+| vis-3d-toolpath | 3D toolpath preview (three.js) with grid, limits box, axes – xsender: orthographic 3D drawn with egui | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| vis-camera-views | Preset views: 3D, Top, Front, Left, Right | done | apps/xsender-ui/src/viewport.rs::preset_views_look_along_the_right_axes;apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
+| vis-zoom-pan-rotate | Zoom in/out/fit, pan, rotate, reset view (mouse + shortcuts) | done | apps/xsender-ui/tests/ui_view.rs::mouse_rotates_pans_and_zooms;apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
+| vis-cycle-views | Shortcut to cycle views | done | apps/xsender-ui/src/viewport.rs::preset_views_look_along_the_right_axes;apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
+| vis-live-progress | Live cutting-tool position and processed path highlighting during job | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name |
+| vis-laser-pointer | Laser-dot pointer instead of end mill in laser mode | done | apps/xsender-ui/tests/ui_view.rs::lightweight_levels_and_laser_dot |
+| vis-hide-processed | Hide already-processed lines | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name;apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
+| vis-lightweight-mode | Lightweight mode (feather): Light = 2D/SVG view, Everything = visualizer off | done | apps/xsender-ui/tests/ui_view.rs::lightweight_levels_and_laser_dot;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
+| vis-theme | Visualizer colour theme Light/Dark (independent of app theme) | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name |
+| vis-tool-colours | Colour toolpath segments per tool change | done | apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options |
 | vis-rotary-render | Render rotary jobs as cylinder; optional diameter offset for non-centre-zero files | open |  |
-| vis-file-name | Show loaded file name overlay | open |  |
-| vis-web-worker-parse | Parse/render large files in a background worker with loading progress | open |  |
+| vis-file-name | Show loaded file name overlay | done | apps/xsender-ui/tests/ui_view.rs::draws_the_program_with_progress_tool_colours_and_name |
+| vis-web-worker-parse | Parse/render large files in a background worker with loading progress – xsender: background thread with a "Reading the program…" note, no percentage | done | apps/xsender-ui/tests/ui_view.rs::reading_note_while_the_program_loads |
 
 ## 8. Job run and control
 
@@ -234,7 +234,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | tc-probe-tool-length | Probe tool length wizard | open |  |
 | tc-ack-shortcut | Acknowledge tool change (shortcut Ctrl+Alt+Cmd+A) | open |  |
 | tc-helper-wizard-ui | Step-by-step helper panel for tool change (minimise, cancel, resume-job notice) | open |  |
-| tc-firmware-dialog | Show dialogs requested by firmware-side ATC macros | open |  |
+| tc-firmware-dialog | Show dialogs requested by firmware-side ATC macros | out of scope | Owner decision 2026-12-07 (Sienci-only hardware): the dialogs come from Sienci ATC macros ([MSG:ATCI:…]), not generic grblHAL |
 
 ## 13. ATC and accessory installers
 

@@ -47,7 +47,8 @@ actions! {
         ("rapid_100", "Rapids 100%"), ("rapid_50", "Rapids 50%"), ("rapid_25", "Rapids 25%"),
     ],
     "View" => [
-        ("view_3d", "3D view"), ("view_top", "Top view"), ("view_front", "Front view"), ("view_right", "Side view"),
+        ("view_3d", "3D view"), ("view_top", "Top view"), ("view_front", "Front view"), ("view_left", "Left view"), ("view_right", "Right view"),
+        ("view_cycle", "Next view"), ("view_zoom_in", "Zoom in"), ("view_zoom_out", "Zoom out"),
         ("view_fit", "Fit program"), ("view_lightweight", "Lightweight view"),
     ],
     "Window" => [

@@ -193,6 +193,14 @@ pub struct Config {
     pub sounds_on: bool,
     /// Single cues switched off: job_done, alarm, tool_change, probe_ok.
     pub sounds_off: Vec<String>,
+    /// 3D view: light colours.
+    pub vis_light_theme: bool,
+    /// 3D view: hide lines already cut.
+    pub vis_hide_done: bool,
+    /// 3D view: a colour for each tool.
+    pub vis_tool_colours: bool,
+    /// 3D view: lightweight mode shows "light" (box) or "off" (nothing).
+    pub vis_light_level: String,
     pub show_spindle: bool,
     /// Spindle speed as a slider instead of a number box.
     pub spindle_slider: bool,
@@ -251,6 +259,10 @@ impl Default for Config {
             toast_seconds: 5.0,
             sounds_on: true,
             sounds_off: vec![],
+            vis_light_theme: false,
+            vis_hide_done: false,
+            vis_tool_colours: true,
+            vis_light_level: "light".into(),
             show_spindle: true,
             spindle_slider: false,
             show_coolant: true,
@@ -349,6 +361,10 @@ pub fn default_shortcuts() -> BTreeMap<String, String> {
         ("view_right", "Shift+O"),
         ("view_fit", "Shift+I"),
         ("view_lightweight", "Shift+M"),
+        ("view_left", ""),
+        ("view_cycle", ""),
+        ("view_zoom_in", ""),
+        ("view_zoom_out", ""),
         // Window.
         ("tab_control", ""),
         ("tab_probe", ""),

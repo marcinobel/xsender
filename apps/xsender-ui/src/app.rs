@@ -270,6 +270,9 @@ impl App {
     pub fn viewport(&self) -> &Viewport {
         &self.view
     }
+    pub fn viewport_mut(&mut self) -> &mut Viewport {
+        &mut self.view
+    }
     /// Changes tab; asks first when firmware setting changes are not applied.
     pub(super) fn switch_tab(&mut self, t: Tab) {
         if t != self.tab && self.tab == Tab::Settings && self.settings_page == "Firmware" && !self.settings_pending.is_empty() {
@@ -305,6 +308,10 @@ impl App {
             }
             return;
         }
+        self.view.light_theme = have["vis_light_theme"].as_bool().unwrap_or(false);
+        self.view.hide_done = have["vis_hide_done"].as_bool().unwrap_or(false);
+        self.view.tool_colours = have["vis_tool_colours"].as_bool().unwrap_or(true);
+        self.view.light_level = if have["vis_light_level"] == json!("off") { crate::viewport::VisMode::Off } else { crate::viewport::VisMode::Light };
         if self.preset.is_empty() {
             let p = have["jog"]["active"].as_str().unwrap_or("normal").to_string();
             let c = &have["jog"][&p];
@@ -410,6 +417,9 @@ impl eframe::App for App {
                 done_line: machine.as_ref().filter(|m| m.job.state != JobState::Loaded && m.job.state != JobState::None).map(|m| m.job.current_line).unwrap_or(0),
                 tool: machine.as_ref().filter(|m| m.connection.state == ConnState::Connected).map(|m| m.status.wpos),
                 travel,
+                laser: machine.as_ref().is_some_and(|m| m.settings.get(&32).is_some_and(|v| v.trim() == "1")),
+                name: status.as_ref().and_then(|s| s["file"]["name"].as_str()),
+                loading: status.as_ref().and_then(|s| s["file"]["revision"].as_u64()).is_some() && prog.is_none(),
             };
             let vp = Rect::from_min_max(full.min + vec2(0.0, 46.0), full.max - vec2(0.0, 26.0));
             self.view.show(ui, vp, &scene);
@@ -682,16 +692,54 @@ impl App {
         egui::Area::new(Id::unique("view_buttons")).fixed_pos(Pos2::new(cx - 150.0, full.min.y + 58.0)).order(Order::Middle).show(ctx, |ui| {
             egui::Frame::new().fill(T.panel.gamma_multiply(0.92)).stroke(Stroke::new(1.0, T.border)).corner_radius(14).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (v, l) in [(View::Iso, "3D"), (View::Top, "Top"), (View::Front, "Front"), (View::Right, "Side")] {
-                        if ui.add(egui::Button::new(RichText::new(l).size(12.0)).frame(false)).clicked() {
+                    for (v, l) in [(View::Iso, "3D"), (View::Top, "Top"), (View::Front, "Front"), (View::Left, "Left"), (View::Right, "Right")] {
+                        let on = self.view.current == v;
+                        let t = RichText::new(l).size(12.0).color(if on { T.accent } else { T.text });
+                        if ui.add(egui::Button::new(t).frame(false)).clicked() {
                             self.view.set_view(v);
                         }
                     }
                     ui.separator();
+                    for (t, label, f) in [("−", "Zoom out", 1.0 / 1.25), ("+", "Zoom in", 1.25)] {
+                        let r = ui.add(egui::Button::new(RichText::new(t).size(13.0)).frame(false));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                        if r.clicked() {
+                            self.view.zoom_by(f);
+                        }
+                    }
                     if ui.add(egui::Button::new(RichText::new("Fit").size(12.0)).frame(false)).on_hover_text("Fit the program (double-click the view)").clicked() {
                         self.view.follow_fit = true;
-                        self.view.set_view(View::Iso);
+                        self.view.set_view(self.view.current);
                     }
+                    ui.separator();
+                    ui.menu_button(RichText::new("View options").size(12.0), |ui| {
+                        let cfg = self.cfg();
+                        let mut light = cfg["vis_light_theme"].as_bool().unwrap_or(false);
+                        if ui.checkbox(&mut light, "Light view colours").changed() {
+                            self.cfg_set(json!({ "vis_light_theme": light }));
+                        }
+                        let mut hide = cfg["vis_hide_done"].as_bool().unwrap_or(false);
+                        if ui.checkbox(&mut hide, "Hide lines already cut").changed() {
+                            self.cfg_set(json!({ "vis_hide_done": hide }));
+                        }
+                        let mut tools = cfg["vis_tool_colours"].as_bool().unwrap_or(true);
+                        if ui.checkbox(&mut tools, "A colour for each tool").changed() {
+                            self.cfg_set(json!({ "vis_tool_colours": tools }));
+                        }
+                        let mut lw = self.view.lightweight;
+                        if ui.checkbox(&mut lw, "Lightweight mode").changed() {
+                            self.view.lightweight = lw;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Lightweight shows");
+                            let lvl = cfg["vis_light_level"].as_str().unwrap_or("light").to_string();
+                            for (v, t) in [("light", "Box only"), ("off", "Nothing")] {
+                                if ui.selectable_label(lvl == v, t).clicked() {
+                                    self.cfg_set(json!({ "vis_light_level": v }));
+                                }
+                            }
+                        });
+                    });
                 });
             });
         });

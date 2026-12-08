@@ -122,6 +122,9 @@ pub struct Segment {
     pub kind: SegKind,
     /// 0-based index of the source line.
     pub line: u32,
+    /// Selected tool number when this move runs.
+    #[serde(default)]
+    pub tool: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -582,6 +585,7 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
         if let Some(s) = b.get('S') {
             info.spindle_range = Some(match info.spindle_range { None => (s, s), Some((a, c)) => (a.min(s), c.max(s)) });
         }
+        let seg_tool = b.get('T').map(|t| t as u32).unwrap_or(it.modal.tool);
         let eff = it.exec(&b, |from, to, kind| {
             let l = dist(from, to);
             match kind {
@@ -596,7 +600,7 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
             }
             first_seg = false;
             if opts.keep_segments {
-                segments.push(Segment { from, to, kind, line: idx as u32 });
+                segments.push(Segment { from, to, kind, line: idx as u32, tool: seg_tool });
             }
         });
         if b.get('F').is_some() && !it.modal.inverse_time {
