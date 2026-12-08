@@ -24,6 +24,11 @@ impl App {
             }
             return;
         }
+        // Stacked layout: no room for the console card (Pop out still works
+        // through its shortcut).
+        if super::display::narrow(&self.cfg(), full) {
+            return;
+        }
         let h = if self.console_open { 190.0 } else { 34.0 } + if bar { 30.0 } else { 0.0 };
         let pos = Pos2::new(left, full.max.y - 26.0 - 10.0 - h);
         egui::Area::new(Id::unique("console_card")).fixed_pos(pos).order(Order::Middle).show(ctx, |ui| {

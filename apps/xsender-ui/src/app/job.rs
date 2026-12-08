@@ -18,7 +18,9 @@ pub struct Editor {
 impl App {
     pub(super) fn program_card(&mut self, ctx: &egui::Context, full: Rect, status: &Option<Value>, m: &Option<MachineState>) {
         let top = full.min + vec2(10.0, 56.0);
-        let h = full.height() - 56.0 - 36.0;
+        let narrow = super::display::narrow(&self.cfg(), full);
+        let h = if narrow { (full.height() * 0.42).max(260.0) - 56.0 } else { full.height() - 56.0 - 36.0 };
+        let w = if narrow { super::display::narrow_program_width(full) - 20.0 } else { 292.0 };
         let file = status.as_ref().map(|s| s["file"].clone()).unwrap_or(Value::Null);
         let rev = file["revision"].as_u64();
         let connected = m.as_ref().is_some_and(|m| m.connection.state == ConnState::Connected);
@@ -32,7 +34,7 @@ impl App {
         }
         egui::Area::new(Id::unique("program_card")).fixed_pos(top).order(Order::Middle).show(ctx, |ui| {
             card_frame().show(ui, |ui| {
-                ui.set_width(292.0);
+                ui.set_width(w);
                 ui.set_height(h - 20.0);
                 self.program_header(ui, &file);
                 if file.is_null() {
@@ -55,8 +57,9 @@ impl App {
     }
 
     fn program_header(&mut self, ui: &mut egui::Ui, file: &Value) {
+        // Title on its own row: the buttons do not fit beside it.
+        ui.heading("Program");
         ui.horizontal(|ui| {
-            ui.heading("Program");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if btn(ui, "Open…", true) {
                     self.open_file_dialog();
@@ -77,6 +80,26 @@ impl App {
                 });
                 if recent.response.clicked() {
                     self.be.fetch("recent", "recent_files", json!({}));
+                }
+                if self.cfg()["watch_dir"].as_str().is_some_and(|d| !d.is_empty()) {
+                    let watched = ui.menu_button("Watched", |ui| {
+                        let list = self.be.shared.lock().unwrap().slots.get("watched").cloned().unwrap_or(Value::Null);
+                        let files = list["files"].as_array().cloned().unwrap_or_default();
+                        if files.is_empty() {
+                            ui.label(RichText::new("No G-code files in the folder").small().color(T.dim));
+                        }
+                        for f in files.iter().take(30) {
+                            let name = f["name"].as_str().unwrap_or("").to_string();
+                            let p = f["path"].as_str().unwrap_or("").to_string();
+                            if ui.button(&name).on_hover_text(&p).clicked() {
+                                self.be.call_toast("file_load", json!({ "path": p }), "Program loaded");
+                                ui.close();
+                            }
+                        }
+                    });
+                    if watched.response.clicked() {
+                        self.be.fetch("watched", "watch_files", json!({}));
+                    }
                 }
                 if !file.is_null() {
                     if ui.small_button("Close").on_hover_text("Close the program").clicked() {
@@ -130,7 +153,9 @@ impl App {
             ui.label(RichText::new(format!("{warn_n} lines need a look (see Info)")).small().color(T.warn));
         }
         let d_slot = self.be.shared.lock().unwrap().slots.get("dry_run").cloned();
-        if let Some(d) = d_slot.filter(|d| d.is_object()) {
+        // The fit check is for the next run: hide it while a job runs.
+        let busy = self.snapshot().1.is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
+        if let Some(d) = d_slot.filter(|d| d.is_object() && !busy) {
             let ok = d["ok"].as_bool().unwrap_or(false);
             let n = d["blocking"].as_array().map(|a| a.len()).unwrap_or(0);
             let w = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
@@ -324,7 +349,7 @@ impl App {
         let Some(mut ed) = self.editor.take() else { return };
         let mut open = true;
         let mut save: Option<Option<String>> = None;
-        egui::Window::new("Edit program").open(&mut open).default_size(vec2(640.0, 520.0)).show(ctx, |ui| {
+        egui::Window::new("Edit program").open(&mut open).default_size(vec2(640.0, 520.0)).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut ed.find).hint_text("Find").desired_width(180.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find"));

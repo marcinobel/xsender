@@ -31,7 +31,7 @@ pub struct Tokens {
     pub done: Color32,
 }
 
-pub const T: Tokens = Tokens {
+pub const DARK: Tokens = Tokens {
     bar: Color32::from_rgb(0x17, 0x1B, 0x21),
     field: Color32::from_rgb(0x1A, 0x1F, 0x26),
     panel: Color32::from_rgb(0x22, 0x27, 0x2F),
@@ -56,6 +56,63 @@ pub const T: Tokens = Tokens {
     rapid: Color32::from_rgba_premultiplied(0x6A, 0x5A, 0x2C, 0xA0),
     done: Color32::from_rgb(0x5E, 0x67, 0x75),
 };
+
+pub const LIGHT: Tokens = Tokens {
+    bar: Color32::from_rgb(0xE6, 0xE9, 0xEE),
+    field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    panel: Color32::from_rgb(0xF4, 0xF6, 0xF8),
+    header: Color32::from_rgb(0xE9, 0xEC, 0xF0),
+    rule: Color32::from_rgb(0xD5, 0xDA, 0xE1),
+    hover: Color32::from_rgb(0xDD, 0xE3, 0xEA),
+    border: Color32::from_rgb(0xC9, 0xD0, 0xD9),
+    control_border: Color32::from_rgb(0xAE, 0xB7, 0xC3),
+    text: Color32::from_rgb(0x1C, 0x22, 0x2B),
+    dim: Color32::from_rgb(0x5B, 0x65, 0x73),
+    accent: Color32::from_rgb(0x0E, 0x7C, 0x99),
+    accent_soft: Color32::from_rgb(0xC9, 0xE8, 0xF0),
+    view_top: Color32::from_rgb(0xF2, 0xF4, 0xF7),
+    view_bottom: Color32::from_rgb(0xDC, 0xE1, 0xE8),
+    grid: Color32::from_rgb(0xD0, 0xD6, 0xDE),
+    grid_major: Color32::from_rgb(0xB4, 0xBD, 0xC9),
+    ok: Color32::from_rgb(0x1E, 0x8A, 0x5A),
+    warn: Color32::from_rgb(0xA8, 0x6A, 0x00),
+    err: Color32::from_rgb(0xC6, 0x2F, 0x2B),
+    axis: [Color32::from_rgb(0xC6, 0x2F, 0x2B), Color32::from_rgb(0x2E, 0x8B, 0x45), Color32::from_rgb(0x1F, 0x5F, 0xD0)],
+    cut: Color32::from_rgb(0x0E, 0x7C, 0x99),
+    rapid: Color32::from_rgba_premultiplied(0x8A, 0x6A, 0x1C, 0xA0),
+    done: Color32::from_rgb(0x9A, 0xA3, 0xAF),
+};
+
+thread_local! {
+    // The window draws on one thread; each test window has its own.
+    static LIGHT_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The active colour set. `T.panel` reads the dark or the light value.
+pub struct Active;
+pub static T: Active = Active;
+impl std::ops::Deref for Active {
+    type Target = Tokens;
+    fn deref(&self) -> &Tokens {
+        if is_light() {
+            &LIGHT
+        } else {
+            &DARK
+        }
+    }
+}
+
+pub fn is_light() -> bool {
+    LIGHT_ON.with(|l| l.get())
+}
+
+/// Switches the colour set and re-applies the egui style.
+pub fn set_light(ctx: &egui::Context, light: bool) {
+    if is_light() != light {
+        LIGHT_ON.with(|l| l.set(light));
+        style(ctx);
+    }
+}
 
 pub fn card_shadow() -> Shadow {
     Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(70) }
@@ -91,8 +148,13 @@ pub fn apply(ctx: &egui::Context) {
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().skip(1).cloned());
     fonts.families.insert(FontFamily::Name("semibold".into()), semibold);
     ctx.set_fonts(fonts);
+    style(ctx);
+}
 
-    let mut v = egui::Visuals::dark();
+/// Colours and spacing from the active colour set.
+fn style(ctx: &egui::Context) {
+    let light = is_light();
+    let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = T.panel;
     v.window_fill = T.panel;
     v.window_stroke = Stroke::new(1.0, T.border);
@@ -109,8 +171,9 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = T.hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, T.accent);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, T.text);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    let strong = if light { Color32::BLACK } else { Color32::WHITE };
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, strong);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, strong);
     v.widgets.open.fg_stroke = Stroke::new(1.0, T.text);
     v.weak_text_color = Some(T.dim);
     v.widgets.active.bg_fill = T.accent_soft;
@@ -122,7 +185,7 @@ pub fn apply(ctx: &egui::Context) {
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.hovered] {
         w.corner_radius = CornerRadius::same(4);
     }
-    ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
+    ctx.options_mut(|o| o.theme_preference = if light { egui::ThemePreference::Light } else { egui::ThemePreference::Dark });
     ctx.set_visuals_of(egui::Theme::Dark, v.clone());
     ctx.set_visuals_of(egui::Theme::Light, v);
     for theme in [egui::Theme::Dark, egui::Theme::Light] {

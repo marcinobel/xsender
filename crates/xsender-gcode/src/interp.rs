@@ -125,6 +125,9 @@ pub struct Segment {
     /// Selected tool number when this move runs.
     #[serde(default)]
     pub tool: u32,
+    /// Rotary A position in degrees at the start and end of the move.
+    #[serde(default)]
+    pub a: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -198,6 +201,15 @@ pub struct FileInfo {
     pub invalid_lines: Vec<LineNote>,
     pub unsupported: Vec<LineNote>,
     pub program_end: bool,
+    /// The program moves the A (rotary) axis.
+    #[serde(default)]
+    pub a_used: bool,
+    /// The program has Y words.
+    #[serde(default)]
+    pub y_used: bool,
+    /// Cylinder diameter from a CAM comment, e.g. `(Cylinder Dia: 64.38)`.
+    #[serde(default)]
+    pub cylinder_diameter: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +243,8 @@ pub struct Interpreter {
     pub pos: V3,
     pub g92: V3,
     pub rapid_rate: f64,
+    /// Rotary A position in degrees (A words are degrees in any unit mode).
+    pub a: f64,
 }
 
 /// What a block did.
@@ -253,7 +267,7 @@ const MM_PER_INCH: f64 = 25.4;
 
 impl Interpreter {
     pub fn new(rapid_rate: f64) -> Self {
-        Interpreter { modal: Modal::default(), pos: [0.0; 3], g92: [0.0; 3], rapid_rate }
+        Interpreter { modal: Modal::default(), pos: [0.0; 3], g92: [0.0; 3], rapid_rate, a: 0.0 }
     }
 
     fn to_mm(&self, v: f64) -> f64 {
@@ -354,7 +368,7 @@ impl Interpreter {
         }
 
         let ax = |b: &Block, l: char| b.get(l);
-        let has_axis = ['X', 'Y', 'Z'].iter().any(|l| b.get(*l).is_some());
+        let has_axis = ['X', 'Y', 'Z', 'A'].iter().any(|l| b.get(*l).is_some());
 
         if let Some(nm) = non_modal {
             match nm as i32 {
@@ -395,6 +409,9 @@ impl Interpreter {
         }
         if !has_axis {
             return eff;
+        }
+        if let Some(v) = b.get('A') {
+            self.a = if self.modal.absolute { v } else { self.a + v };
         }
         let start = self.pos;
         let mut target = start;
@@ -560,6 +577,9 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
         invalid_lines: vec![],
         unsupported: vec![],
         program_end: false,
+        a_used: false,
+        y_used: false,
+        cylinder_diameter: None,
     };
     let mut bounds = Bounds::empty();
     let mut cut = Bounds::empty();
@@ -568,6 +588,9 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
     // its start point is not part of the program's extent.
     let mut first_seg = true;
     for (idx, raw) in lines.iter().enumerate() {
+        if info.cylinder_diameter.is_none() {
+            info.cylinder_diameter = cylinder_diameter(raw);
+        }
         let b = parse_line(raw);
         if let Some(bad) = &b.invalid {
             if !raw.trim_start().starts_with('$') {
@@ -586,6 +609,10 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
             info.spindle_range = Some(match info.spindle_range { None => (s, s), Some((a, c)) => (a.min(s), c.max(s)) });
         }
         let seg_tool = b.get('T').map(|t| t as u32).unwrap_or(it.modal.tool);
+        info.a_used |= b.get('A').is_some();
+        info.y_used |= b.get('Y').is_some();
+        let a_before = it.a;
+        let first_new = segments.len();
         let eff = it.exec(&b, |from, to, kind| {
             let l = dist(from, to);
             match kind {
@@ -600,9 +627,17 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
             }
             first_seg = false;
             if opts.keep_segments {
-                segments.push(Segment { from, to, kind, line: idx as u32, tool: seg_tool });
+                segments.push(Segment { from, to, kind, line: idx as u32, tool: seg_tool, a: [0.0; 2] });
             }
         });
+        // Spread the A move over the block's segments.
+        if opts.keep_segments {
+            let n = (segments.len() - first_new).max(1) as f64;
+            let da = it.a - a_before;
+            for (k, sg) in segments[first_new..].iter_mut().enumerate() {
+                sg.a = [a_before + da * k as f64 / n, a_before + da * (k + 1) as f64 / n];
+            }
+        }
         if b.get('F').is_some() && !it.modal.inverse_time {
             let f = it.modal.feed;
             info.feed_range = Some(match info.feed_range { None => (f, f), Some((a, c)) => (a.min(f), c.max(f)) });
@@ -630,6 +665,27 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
     info.bounds = (!bounds.is_empty()).then_some(bounds);
     info.cut_bounds = (!cut.is_empty()).then_some(cut);
     Analysis { info, segments, lines }
+}
+
+/// Reads a cylinder diameter from a CAM comment such as `(Cylinder Dia: 64.38)`.
+pub fn cylinder_diameter(line: &str) -> Option<f64> {
+    let l = line.to_ascii_lowercase();
+    let i = l.find("cylinder")?;
+    let rest = &l[i + 8..];
+    let rest = rest.trim_start().strip_prefix("dia").or_else(|| rest.trim_start().strip_prefix("diameter"))?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start().strip_prefix(':')?.trim_start();
+    let num: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+').collect();
+    num.parse().ok().filter(|d: &f64| *d > 0.0)
+}
+
+/// Rotary kind of a program: `"rotary"` (A moves only), `"four_axis"` (A and
+/// Y together) or `None`.
+pub fn rotary_kind(info: &FileInfo) -> Option<&'static str> {
+    match (info.a_used, info.y_used) {
+        (true, true) => Some("four_axis"),
+        (true, false) => Some("rotary"),
+        _ => None,
+    }
 }
 
 /// Splits text into lines the way gSender does (`\n`, with `\r` removed).

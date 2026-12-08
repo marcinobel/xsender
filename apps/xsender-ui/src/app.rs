@@ -15,6 +15,7 @@ mod info;
 mod job;
 mod firmware;
 mod calibrate;
+mod display;
 mod toolchange;
 mod notices;
 mod stats;
@@ -105,6 +106,9 @@ pub struct App {
     settings_page: &'static str,
     info_page: &'static str,
     tc_small: bool,
+    display: display::Display,
+    panel_hidden: bool,
+    tool_page: &'static str,
     tc_force_ask: bool,
     tc_code: std::collections::HashMap<String, String>,
     notices_open: bool,
@@ -208,6 +212,9 @@ impl App {
             settings_page: "Safety",
             info_page: "Machine",
             tc_small: false,
+            display: Default::default(),
+            panel_hidden: false,
+            tool_page: "Surfacing",
             tc_force_ask: false,
             tc_code: Default::default(),
             notices_open: false,
@@ -407,6 +414,7 @@ impl eframe::App for App {
         self.sync_program(&status);
         self.sync_config();
         self.handle_keys(&ctx, &machine);
+        self.display_tick(&ctx, &machine);
         self.jog_tick(&ctx);
         let full = ui.max_rect();
 
@@ -584,7 +592,7 @@ impl App {
                     ui.label(RichText::new(format!("MPos {:.3} {:.3} {:.3}", p[0], p[1], p[2])).monospace().small().color(T.dim));
                     ui.separator();
                     ui.label(RichText::new(format!("F {:.0}  S {:.0}", m.status.feed, m.status.spindle_rpm)).monospace().small().color(T.dim));
-                    if let Some(modal) = &m.modal {
+                    if let Some(modal) = m.modal.as_ref().filter(|_| full.width() >= 1100.0) {
                         ui.separator();
                         ui.label(RichText::new(modal).monospace().small().color(T.dim));
                     }
@@ -603,15 +611,35 @@ impl App {
     }
 
     fn machine_card(&mut self, ctx: &egui::Context, full: Rect, m: &Option<MachineState>) {
-        let w = 330.0;
-        let top = Pos2::new(full.max.x - w - 10.0 - 20.0, full.min.y + 56.0);
-        let h = full.height() - 56.0 - 36.0;
+        let narrow = display::narrow(&self.cfg(), full);
+        let (w, top, h) = if narrow {
+            // Stacked: the machine card takes the lower part, full width.
+            let y = full.min.y + (full.height() * 0.42).max(260.0);
+            (full.width() - 40.0, Pos2::new(full.min.x + 10.0, y), full.max.y - 36.0 - y + 10.0)
+        } else {
+            (330.0, Pos2::new(full.max.x - 330.0 - 10.0 - 20.0, full.min.y + 56.0), full.height() - 56.0 - 36.0)
+        };
+        if self.panel_hidden {
+            egui::Area::new(Id::unique("panel_show")).fixed_pos(Pos2::new(full.max.x - 130.0, full.min.y + 56.0)).order(Order::Middle).show(ctx, |ui| {
+                card_frame().show(ui, |ui| {
+                    if btn(ui, "Show panel", true) {
+                        self.panel_hidden = false;
+                    }
+                });
+            });
+            return;
+        }
         egui::Area::new(Id::unique("machine_card")).fixed_pos(top).order(Order::Middle).show(ctx, |ui| {
             card_frame().show(ui, |ui| {
                 ui.set_width(w);
                 ui.set_height(h - 20.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    let r = ui.small_button("»").on_hover_text("Hide this panel to see more of the 3D view");
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Hide panel"));
+                    if r.clicked() {
+                        self.panel_hidden = true;
+                    }
                     for t in [Tab::Control, Tab::Probe, Tab::Macros, Tab::Tools, Tab::Settings, Tab::Info] {
                         let sel = self.tab == t;
                         let b = egui::Button::new(RichText::new(t.label()).size(12.0).color(if sel { T.text } else { T.dim }))
@@ -636,9 +664,42 @@ impl App {
         });
     }
 
-    fn tab_tools(&mut self, ui: &mut egui::Ui, _m: &MachineState) {
-        self.surfacing_panel(ui);
+    fn tab_tools(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        // Every tool and helper in one place.
+        let idle = m.status.state == "Idle";
+        ui.horizontal_wrapped(|ui| {
+            for p in ["Surfacing", "Outline", "Calibrate", "Tool change"] {
+                if ui.selectable_label(self.tool_page == p, p).clicked() {
+                    self.tool_page = p;
+                }
+            }
+        });
         ui.separator();
+        match self.tool_page {
+            "Outline" => {}
+            "Calibrate" => {
+                section(ui, "Calibrate");
+                ui.label(RichText::new("Check and fix how far each axis moves, and square the X and Y axes.").small().color(T.dim));
+                ui.horizontal(|ui| {
+                    if btn(ui, "Movement tuning…", idle) {
+                        self.open_calibration(None);
+                    }
+                    if btn(ui, "XY squaring…", idle) {
+                        self.open_squaring();
+                    }
+                });
+                return;
+            }
+            "Tool change" => {
+                let c = self.cfg();
+                self.toolchange_settings(ui, &c, Some(m));
+                return;
+            }
+            _ => {
+                self.surfacing_panel(ui);
+                return;
+            }
+        }
         section(ui, "Outline");
         ui.label(RichText::new("Traces the program's outline at safe height so you can check it fits the stock.").small().color(T.dim));
         ui.horizontal(|ui| {
@@ -693,8 +754,9 @@ impl App {
     }
 
     fn view_buttons(&mut self, ctx: &egui::Context, full: Rect) {
-        let left = full.min.x + 10.0 + 312.0 + 10.0;
-        let right = full.max.x - 360.0 - 10.0;
+        let narrow = display::narrow(&self.cfg(), full);
+        let left = if narrow { full.min.x + 10.0 + display::narrow_program_width(full) + 10.0 } else { full.min.x + 10.0 + 312.0 + 10.0 };
+        let right = if narrow { full.max.x - 10.0 } else { full.max.x - 360.0 - 10.0 };
         let cx = (left + right) / 2.0;
         egui::Area::new(Id::unique("view_buttons")).fixed_pos(Pos2::new(cx - 150.0, full.min.y + 58.0)).order(Order::Middle).show(ctx, |ui| {
             egui::Frame::new().fill(T.panel.gamma_multiply(0.92)).stroke(Stroke::new(1.0, T.border)).corner_radius(14).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
@@ -844,6 +906,7 @@ impl App {
                 Ok(()) => eprintln!("screenshot saved to {}", s.path.display()),
                 Err(e) => eprintln!("screenshot failed: {e}"),
             }
+            self.display.close_ok = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }

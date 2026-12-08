@@ -101,6 +101,16 @@ impl App {
         self.toolchange_settings(ui, &c, m.as_ref());
 
         section(ui, "Files and jobs");
+        ui.horizontal(|ui| {
+            let l = ui.label("Watch folder");
+            let buf = self.tc_code.entry("watch_dir".into()).or_insert_with(|| c["watch_dir"].as_str().unwrap_or("").to_string());
+            let r = ui.add(egui::TextEdit::singleline(buf).hint_text("/path/to/jobs").desired_width(200.0)).labelled_by(l.id)
+                .on_hover_text("Files saved here by your CAM program show under Watched in the program card. Default: none");
+            if r.lost_focus() {
+                let v = buf.clone();
+                self.cfg_set(json!({ "watch_dir": v }));
+            }
+        });
         let mut col = c["check_on_load"].as_bool().unwrap_or(false);
         if ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed() {
             self.cfg_set(json!({ "check_on_load": col }));
@@ -192,6 +202,8 @@ impl App {
                 ui.end_row();
             }
         });
+        self.display_settings(ui, &c);
+
         section(ui, "Messages and sounds");
         ui.horizontal(|ui| {
             ui.label("Pop-up messages");
@@ -233,6 +245,17 @@ impl App {
                         self.sound(cue);
                     }
                 });
+            }
+        });
+
+        section(ui, "Laser outline");
+        ui.horizontal(|ui| {
+            let l = ui.label("Laser on during outline");
+            let mut p = c["laser_outline_power"].as_f64().unwrap_or(0.0);
+            let r = ui.add(egui::DragValue::new(&mut p).range(0.0..=100.0).speed(0.5).suffix(" %")).labelled_by(l.id)
+                .on_hover_text("Laser mode only. Traces the outline with the laser on at this power, so you can see it on the work. 0 = off. Default: 0");
+            if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
+                self.cfg_set(json!({ "laser_outline_power": p }));
             }
         });
     }

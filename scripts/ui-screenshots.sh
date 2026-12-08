@@ -19,7 +19,19 @@ sim_pid=$!
 daemon_pid=$!
 sleep 1.5
 x() { "$bin/xsender" --compact "$@" >/dev/null; }
+# Waits up to 60 s for the machine to be Idle (the simulator can lag).
+wait_idle() {
+  i=0
+  while [ $i -lt 120 ]; do
+    "$bin/xsender" --compact status | grep -q '"state":"Idle"' && return 0
+    sleep 0.5; i=$((i + 1))
+  done
+  echo "machine did not become Idle" >&2; return 1
+}
 
+# The simulator falls far behind real time on short moves and goes quiet for
+# seconds; real boards answer within milliseconds.
+x config_set patch.status_timeout_s=60
 x connect tcp=127.0.0.1:$port
 for s in 22=1 20=1 130=300 131=300 132=100 110=3000 111=3000 112=1500; do
   x settings_set key=${s%%=*} value=${s#*=}
@@ -38,17 +50,20 @@ x macro_save name="Go to safe height" gcode='G53 G0 Z-1'
 shot() { "$bin/xsender-ui" --screenshot "$out/$1.png" --after "${3:-4}" --tab "$2" --size 1600x1000; }
 
 shot 01-loaded control
+# The simulator locks up on tball.gcode near line 121 (it falls behind real
+# time and stops answering), so the running shots use a simple demo.
+x file_load path="$root/docs/samples/star.nc"
 x job_run
-sleep 6
-shot 02-running control
+sleep 1.5
+shot 02-running control 3
 x job_pause
-sleep 2
+sleep 1
 shot 03-paused probe
 shot 04-macros macros 3
 shot 05-settings settings 4
 shot 06-tools tools 3
 x job_stop
-sleep 3
+wait_idle
 # An agent asks to move, through MCP; the window must ask the person.
 ( printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"demo-agent","version":"1"}}}' \
@@ -58,4 +73,19 @@ sleep 3
 sleep 2
 shot 07-agent-approval control 3
 x deny 1 || true
+# Light look and the stacked layout for narrow or tall windows.
+x config_set patch.ui_light=true
+shot 08-light control 3
+x config_set patch.ui_light=false
+"$bin/xsender-ui" --screenshot "$out/09-narrow.png" --after 4 --tab control --size 800x900
+# Tool change helper (flexible re-zero).
+x config_set patch.toolchange.strategy=flexible
+printf 'G21 G90\nG0 Z5\nG0 X5 Y5\nT2 M6\nG0 X10\nM30\n' >"$work/tc.nc"
+x file_load path="$work/tc.nc"
+wait_idle
+x job_run
+sleep 4
+shot 10-tool-change control 3
+x job_stop
+x config_set patch.toolchange.strategy=pause
 echo "screenshots in $out"

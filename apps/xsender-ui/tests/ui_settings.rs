@@ -256,9 +256,9 @@ fn backup_schedule_and_preference_reset() {
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "settings_backup": "weekly" } }));
     h.get_by_label("Export preferences…");
     h.get_by_label("Import preferences…");
-    h.get_by_label("Reset preferences…").click();
+    h.get_by_label("Reset preferences…").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("Yes, reset preferences").click();
+    h.get_by_label("Yes, reset preferences").click_accesskit();
     h.run_steps(2);
     assert_eq!(calls(&h, "config_reset").len(), 1);
 }

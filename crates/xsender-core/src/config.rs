@@ -165,6 +165,9 @@ pub struct Config {
     pub safe_height: f64,
     /// Outline feed (mm/min); 0 = rapid.
     pub outline_feed: f64,
+    /// Laser mode: keep the laser on at this power (percent of $30) while it
+    /// traces the outline; 0 = off.
+    pub laser_outline_power: f64,
     pub automations: Automations,
     /// Park position in machine coordinates.
     pub park: Option<[f64; 3]>,
@@ -192,6 +195,22 @@ pub struct Config {
     pub toast_seconds: f64,
     /// Sound cues on or off.
     pub sounds_on: bool,
+    /// Seconds without a status report before the link counts as lost (2–120).
+    pub status_timeout_s: f64,
+    /// Window look: light colours instead of dark.
+    pub ui_light: bool,
+    /// Window size factor (0.75–2.0).
+    pub ui_scale: f32,
+    /// Ask before the window closes.
+    pub ask_on_exit: bool,
+    /// Keep the screen awake while a job runs.
+    pub keep_awake: bool,
+    /// No animations.
+    pub reduce_motion: bool,
+    /// Screen reader: announce job progress every N percent (0 = off).
+    pub announce_step: u32,
+    /// Window layout: "auto" (narrow windows stack the panels), "wide" or "narrow".
+    pub ui_layout: String,
     /// Single cues switched off: job_done, alarm, tool_change, probe_ok.
     pub sounds_off: Vec<String>,
     /// 3D view: light colours.
@@ -212,6 +231,8 @@ pub struct Config {
     /// "dark" or "light"
     pub theme: String,
     pub recent_files: Vec<String>,
+    /// Folder to watch for G-code files (empty = none).
+    pub watch_dir: String,
     /// Laser offset from the spindle (mm), applied when switching to laser mode.
     pub laser_offset: [f64; 2],
     /// Keyboard shortcuts: action → key chord, e.g. "jog_x_plus" → "Shift+Right".
@@ -246,6 +267,7 @@ impl Default for Config {
             toolchange: ToolChangeConfig::default(),
             safe_height: 5.0,
             outline_feed: 0.0,
+            laser_outline_power: 0.0,
             automations: Automations::default(),
             park: None,
             spindle_delay_s: 3.0,
@@ -259,6 +281,14 @@ impl Default for Config {
             toast_mode: "timed".into(),
             toast_seconds: 5.0,
             sounds_on: true,
+            status_timeout_s: 5.0,
+            ui_light: false,
+            ui_scale: 1.0,
+            ask_on_exit: true,
+            keep_awake: true,
+            reduce_motion: false,
+            announce_step: 10,
+            ui_layout: "auto".into(),
             sounds_off: vec![],
             vis_light_theme: false,
             vis_hide_done: false,
@@ -271,6 +301,7 @@ impl Default for Config {
             dro_decimals: 3,
             theme: "dark".into(),
             recent_files: vec![],
+            watch_dir: String::new(),
             laser_offset: [0.0, 0.0],
             shortcuts: default_shortcuts(),
             check_on_load: false,

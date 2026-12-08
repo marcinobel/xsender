@@ -30,7 +30,8 @@ impl App {
         });
 
         // Spindle choice on grblHAL boards with more than one.
-        if connected && m.connection.firmware == Some(Firmware::GrblHal) && !self.spindles_asked {
+        let job_on = matches!(m.job.state, xsender_core::state::JobState::Running | xsender_core::state::JobState::Paused);
+        if connected && !job_on && m.connection.firmware == Some(Firmware::GrblHal) && !self.spindles_asked {
             self.spindles_asked = true;
             self.be.fetch("spindles", "spindles_list", json!({}));
         }

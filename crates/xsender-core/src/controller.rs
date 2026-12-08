@@ -278,7 +278,18 @@ struct Actor {
 }
 
 const POLL: Duration = Duration::from_millis(200);
-const LOST_AFTER: Duration = Duration::from_secs(5);
+/// Silence after which the link counts as lost (milliseconds). Set from the
+/// `status_timeout_s` setting; one daemon drives one machine.
+static LOST_AFTER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5000);
+
+/// Sets how long the controller may stay silent before the link counts as lost.
+pub fn set_lost_after(d: Duration) {
+    LOST_AFTER_MS.store(d.as_millis().clamp(2000, 120_000) as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn lost_after() -> Duration {
+    Duration::from_millis(LOST_AFTER_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 impl Actor {
     fn new(state_tx: watch::Sender<MachineState>, ev: broadcast::Sender<Event>) -> Self {
@@ -794,7 +805,7 @@ impl Actor {
                 }
                 self.on_closed("handshake timed out".into());
             }
-        } else if silent > LOST_AFTER {
+        } else if silent > lost_after() {
             self.on_closed(format!("no status report for {:.1}s", silent.as_secs_f64()));
             return;
         }

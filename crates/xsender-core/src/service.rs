@@ -463,6 +463,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("file_save", FileSaveArgs, Safe, true, "Save (edited) G-code to disk and reload it."),
         op!("file_unload", NoArgs, Safe, true, "Unload the current file."),
         op!("recent_files", NoArgs, Safe, true, "Recently loaded files."),
+        op!("watch_files", NoArgs, Safe, true, "G-code files in the watch folder (setting `watch_dir`), newest first."),
         op!("file_reload", NoArgs, Safe, true, "Read the loaded file again from disk (after an edit in another program)."),
         op!("job_dry_run", DryRunArgs, Safe, true, "Pre-run check with no motion: work envelope, machine limits, warnings; optional controller check mode."),
         op!("job_run", RunArgs, Motion, true, "Run the loaded file (optionally from a line). Blocked if the pre-run check fails."),
@@ -600,6 +601,26 @@ pub fn active_wcs(st: &MachineState) -> Option<String> {
 }
 
 /// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
+/// G-code files in a folder, newest first: name, path, size and age.
+pub fn watch_files(dir: &std::path::Path) -> Result<Vec<Value>> {
+    const EXT: &[&str] = &["nc", "gcode", "gc", "ngc", "tap", "cnc", "txt"];
+    let mut v: Vec<(std::time::SystemTime, Value)> = vec![];
+    for e in std::fs::read_dir(dir).with_context(|| format!("read watch folder {}", dir.display()))? {
+        let e = e?;
+        let p = e.path();
+        let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+        if !p.is_file() || !EXT.contains(&ext.as_str()) {
+            continue;
+        }
+        let md = e.metadata()?;
+        let t = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let age = std::time::SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
+        v.push((t, json!({ "name": e.file_name().to_string_lossy(), "path": p.to_string_lossy(), "size": md.len(), "age_s": age })));
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(v.into_iter().map(|x| x.1).collect())
+}
+
 pub fn is_wcs(w: &str) -> bool {
     matches!(w, "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3")
 }
@@ -629,6 +650,7 @@ const T30: Duration = Duration::from_secs(30);
 
 impl Service {
     pub fn new(ctl: Controller) -> Self {
+        crate::controller::set_lost_after(Duration::from_secs_f64(Config::load().status_timeout_s));
         let inner = Arc::new(Inner {
             ctl,
             cfg: Mutex::new(Config::load()),
@@ -1694,6 +1716,13 @@ impl Service {
                 Ok(json!({ "unloaded": true }))
             }
             "recent_files" => Ok(json!(self.config().recent_files)),
+            "watch_files" => {
+                let dir = self.config().watch_dir;
+                if dir.trim().is_empty() {
+                    return Ok(json!({ "dir": null, "files": [] }));
+                }
+                Ok(json!({ "dir": dir, "files": watch_files(std::path::Path::new(&dir))? }))
+            }
             "job_dry_run" => {
                 let x: DryRunArgs = args(a)?;
                 let p = self.preflight()?;
@@ -1804,9 +1833,22 @@ impl Service {
                 let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
                 let cfg = self.config();
                 let safe = f.info.bounds.map(|b| b.max[2]).unwrap_or(0.0).max(cfg.safe_height);
-                let lines = generators::outline(&f.segments, x.style.unwrap_or(OutlineStyle::Square), safe, x.feed.unwrap_or(cfg.outline_feed));
+                let laser = st.settings.get(&32).is_some_and(|v| v.trim() == "1");
+                let power = if laser { cfg.laser_outline_power.clamp(0.0, 100.0) } else { 0.0 };
+                if power > 0.0 && origin == Origin::Agent {
+                    bail!("a person must start a laser outline with the laser on (it fires the laser)");
+                }
+                // A laser only fires on feed moves, so a lit outline never uses rapids.
+                let feed = x.feed.unwrap_or(cfg.outline_feed);
+                let feed = if power > 0.0 && feed <= 0.0 { 1000.0 } else { feed };
+                let mut lines = generators::outline(&f.segments, x.style.unwrap_or(OutlineStyle::Square), safe, feed);
                 if lines.is_empty() {
                     bail!("the file has no moves");
+                }
+                if power > 0.0 {
+                    let max_s = st.settings.get(&30).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(1000.0);
+                    lines.insert(3, format!("M4 S{}", fmt_num((max_s * power / 100.0).round())));
+                    lines.push("M5 S0".into());
                 }
                 // Check the outline corners fit.
                 let p = self.preflight()?;
@@ -1817,7 +1859,7 @@ impl Service {
                     self.send(l).await?;
                 }
                 self.sync().await?;
-                Ok(json!({ "traced": lines.len() - 2, "gcode": lines }))
+                Ok(json!({ "traced": lines.iter().filter(|l| l.contains(" X")).count(), "laser_power": power, "gcode": lines }))
             }
             "probe" => {
                 let x: ProbeArgs = args(a)?;
@@ -2166,6 +2208,7 @@ impl Service {
                 let new: Config = serde_json::from_value(v).map_err(|e| anyhow!("invalid settings: {e}"))?;
                 *c = new;
                 c.save()?;
+                crate::controller::set_lost_after(Duration::from_secs_f64(c.status_timeout_s));
                 Ok(json!(*c))
             }
             "policy_get" => Ok(json!({ "machine": self.machine_key(), "policy": self.policy() })),

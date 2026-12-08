@@ -70,6 +70,7 @@ impl App {
         if self.info_pages(ui) {
             return;
         }
+        self.tips_panel(ui, m);
         let connected = m.connection.state == ConnState::Connected;
         section(ui, "Active modes");
         let modal = m.modal.clone().unwrap_or_default();

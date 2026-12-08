@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 217 · open 26 · out of scope 55**
+**Total 298 · done 233 · open 10 · out of scope 55**
 
 ## 1. Connection
 
@@ -130,7 +130,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | file-warn-bad-file | Warn about invalid/unsupported commands found when opening | done | crates/xsender-gcode/src/parse.rs::invalid_token_flagged;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
 | file-warn-soft-limits | Warn if the toolpath exceeds machine limits from current zero | done | crates/xsender-core/tests/sim_service.rs::preflight_blocks_out_of_bounds_and_reports_envelope;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
 | file-rotary-detect | Detect rotary/4-axis files and prompt to switch to rotary mode | open |  |
-| file-watch-directory | Watch a folder for G-code files (server API; UI component present but not mounted) | open |  |
+| file-watch-directory | Watch a folder for G-code files (server API; UI component present but not mounted) | done | crates/xsender-core/tests/parity_extras.rs::watch_folder_lists_gcode_newest_first;apps/xsender-ui/tests/ui_display.rs::watched_folder_menu_and_laser_outline_power |
 | file-gcode-download | Download the currently loaded G-code via API | done | crates/xsender-core/tests/parity_job.rs::file_load_reload_recent_and_check_on_load |
 
 ## 7. Visualizer
@@ -202,7 +202,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | laser-test-fire | Laser test fire at chosen power for a set duration | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
 | laser-offset | Laser X/Y offset from spindle, applied to WCS on mode switch | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | laser-min-max-power | Laser min/max power settings | done | crates/xsender-core/tests/parity_spindle.rs::laser_mode_swaps_ranges_applies_offset_and_test_fires;apps/xsender-ui/tests/ui_spindle.rs::laser_mode_power_and_test_fire |
-| laser-outline-on | Keep laser on (low power) during outline | open |  |
+| laser-outline-on | Keep laser on (low power) during outline | done | crates/xsender-core/tests/parity_extras.rs::laser_outline_keeps_the_laser_on_at_low_power;apps/xsender-ui/tests/ui_display.rs::watched_folder_menu_and_laser_outline_power |
 | laser-config-test | Laser test button in Config | done | apps/xsender-ui/tests/ui_settings.rs::section_tools_test_spindle_outputs_limits_and_axes |
 
 ## 11. Coolant and accessory outputs
@@ -410,10 +410,10 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 |---|---|---|---|
 | help-alarm-error-text | Built-in alarm/error code descriptions for grbl and grblHAL | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
 | help-grblhal-alarm-details | Read alarm/error descriptions from firmware | done | crates/xsender-core/tests/parity_connection.rs::initial_read_and_grblhal_descriptions;crates/xsender-core/src/fwinfo.rs::parses_grblhal_enumerations |
-| help-info-helper | Info helper panel with contextual tips (alarms, visualizer issues) | open |  |
+| help-info-helper | Info helper panel with contextual tips (alarms, visualizer issues) | done | apps/xsender-ui/tests/ui_display.rs::tips_follow_the_machine_state |
 | help-limit-reset | Clear limit alarm (soft reset + `$X`) | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
 | help-confirm-dialog | Generic confirmation dialog for risky actions | done | apps/xsender-ui/tests/ui_settings.rs::snapshot_reset_one_and_firmware_reset;apps/xsender-ui/tests/ui_macros.rs::run_move_and_delete_with_a_confirm;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm;apps/xsender-ui/tests/ui_position.rs::zero_asks_first_when_that_option_is_on |
-| help-tooltips | Tooltips with descriptions and defaults on controls and settings | open |  |
+| help-tooltips | Tooltips with descriptions and defaults on controls and settings | done | apps/xsender-ui/tests/ui_display.rs::look_size_motion_and_tooltips |
 
 ## 26. Notifications
 
@@ -427,18 +427,18 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| ui-dark-mode | Dark mode for the app | open |  |
-| ui-units | Carve screen units mm/inch (Config always metric) | open |  |
-| ui-tool-tabs | Tools area tabs: Probe, Macros, Spindle/Laser, ATC, Coolant, Rotary, Console (hidden by feature toggles) | open |  |
-| ui-navbar | Pages: Carve, Stats, Tools, Config; collapsible sidebar | open |  |
-| ui-tools-hub | Tools page with cards for each tool/wizard | open |  |
-| ui-prompt-exit | Confirm before exiting the app | open |  |
-| ui-power-saving | Allow/prevent screen sleep | open |  |
-| ui-display-scale | App display scale | open |  |
-| ui-a11y-announcements | Screen-reader announcements for machine status and job progress (with increment) | open |  |
-| ui-a11y-focus | Focus rings, focus trapping, reduced motion | open |  |
-| ui-a11y-visualizer-keys | Keyboard control of the visualizer and text job summary | open |  |
-| ui-responsive-portrait | Portrait/tablet layout | open |  |
+| ui-dark-mode | Dark mode for the app | done | apps/xsender-ui/tests/ui_display.rs::look_size_motion_and_tooltips |
+| ui-units | Carve screen units mm/inch (Config always metric) | done | apps/xsender-ui/tests/ui_position.rs::units_badge_switches_and_converts_display |
+| ui-tool-tabs | Tools area tabs: Probe, Macros, Spindle/Laser, ATC, Coolant, Rotary, Console (hidden by feature toggles) | done | apps/xsender-ui/tests/ui_display.rs::tools_hub_opens_each_tool;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
+| ui-navbar | Pages: Carve, Stats, Tools, Config; collapsible sidebar | done | apps/xsender-ui/tests/ui_display.rs::panel_hides_and_stacks_in_narrow_layout;apps/xsender-ui/tests/ui_keys.rs::window_actions_are_bindable |
+| ui-tools-hub | Tools page with cards for each tool/wizard | done | apps/xsender-ui/tests/ui_display.rs::tools_hub_opens_each_tool |
+| ui-prompt-exit | Confirm before exiting the app | done | apps/xsender-ui/tests/ui_display.rs::closing_asks_first_and_warns_about_a_running_job |
+| ui-power-saving | Allow/prevent screen sleep | done | apps/xsender-ui/tests/ui_display.rs::screen_stays_awake_only_while_a_job_runs |
+| ui-display-scale | App display scale | done | apps/xsender-ui/tests/ui_display.rs::look_size_motion_and_tooltips |
+| ui-a11y-announcements | Screen-reader announcements for machine status and job progress (with increment) | done | apps/xsender-ui/tests/ui_display.rs::screen_reader_hears_state_and_progress_in_steps |
+| ui-a11y-focus | Focus rings, focus trapping, reduced motion – xsender: Tab focus order and egui focus rings, "Reduce motion" setting; dialogs are egui modals that block the rest of the window | done | apps/xsender-ui/tests/ui_display.rs::keyboard_focus_moves_with_tab;apps/xsender-ui/tests/ui_display.rs::look_size_motion_and_tooltips |
+| ui-a11y-visualizer-keys | Keyboard control of the visualizer and text job summary – xsender: bindable view keys (view_top/front/left/right/iso/cycle/zoom) and the program card's text facts | done | apps/xsender-ui/tests/ui_view.rs::view_buttons_zoom_cycle_and_options;apps/xsender-ui/tests/ui_job.rs::facts_fit_check_on_load_and_test_run |
+| ui-responsive-portrait | Portrait/tablet layout – xsender: narrow or tall windows stack the panels (Settings → Display → Layout); touch input is egui's | done | apps/xsender-ui/tests/ui_display.rs::panel_hides_and_stacks_in_narrow_layout |
 
 ## 28. Updates and telemetry
 

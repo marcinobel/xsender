@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([1100.0, 700.0]).with_title("xsender"),
+        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([640.0, 600.0]).with_title("xsender"),
         ..Default::default()
     };
     eframe::run_native("xsender", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, tab, shot)))))
