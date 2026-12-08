@@ -101,3 +101,39 @@ fn rotary_file_wraps_around_x_in_the_3d_view() {
     // 1 X move + a 90° turn split every 5° (18 pieces).
     assert_eq!(h.state().viewport().drawn, 19);
 }
+
+#[test]
+fn rotary_tools_surfacing_centre_and_track_holes() {
+    let mut h = harness(Tab::Tools, status(&a_axis_machine()));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Find the rotary centre (Y and Z)").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_find_center"), json!({ "offset": 39.0 }));
+    h.get_by_label("Final diameter").set_value_accesskit(30.0);
+    h.run_steps(2);
+    h.get_by_label("Make and load the surfacing job").click_accesskit();
+    h.run_steps(2);
+    let a = last(&h, "rotary_surfacing_generate");
+    assert_eq!((a["final_diameter"].clone(), a["start_diameter"].clone()), (json!(30.0), json!(50.0)), "{a}");
+    h.get_by_label("10 holes (460 mm extension)").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("1/8\"").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Make and load the hole job").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_track_holes_generate"), json!({ "layout": "ten_holes460", "bit_diameter": 3.175 }));
+}
+
+#[test]
+fn centre_finder_waits_while_a_y_port_rotary_is_on() {
+    let mut h = harness(Tab::Tools, status(&machine("Idle")));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true, "enabled": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Turn rotary mode off first: Y must move the gantry.");
+    h.get_by_label("Find the rotary centre (Y and Z)").click();
+    h.run_steps(2);
+    assert!(calls(&h, "rotary_find_center").is_empty());
+}

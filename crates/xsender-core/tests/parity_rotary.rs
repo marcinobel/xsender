@@ -109,3 +109,69 @@ async fn rotary_probe_z_sets_zero_at_the_axis_centre() {
     let s = svc.controller().state();
     assert!((s.status.mpos[2] + 58.0).abs() < 0.1, "lifted 2 mm after the touch: {:?}", s.status.mpos);
 }
+
+#[tokio::test]
+async fn rotary_surfacing_turns_the_stock_on_the_a_axis() {
+    let (_sim, svc) = sim_service_axes(None, true, 4).await;
+    call(&svc, "goto", json!({ "x": -250, "y": -150, "z": -60, "machine": true })).await;
+    call(&svc, "zero", json!({})).await;
+    let r = call(&svc, "rotary_surfacing_generate", json!({ "length": 20, "start_diameter": 30, "final_diameter": 26, "stepdown": 1, "bit_diameter": 6, "stepover": 50, "feed": 1500, "spindle_rpm": 10000 })).await;
+    let g = r["gcode"].as_str().unwrap();
+    // Two passes of 1 mm off the radius: 15 -> 14 -> 13.
+    assert!(g.contains("(pass 1 at diameter 28)") && g.contains("(pass 2 at diameter 26)") && !g.contains("pass 3"), "{g}");
+    // Pass 1 ends at 2 + 20/3 + 1 turns = 3480°; pass 2 turns back.
+    assert!(g.contains("G1 X20 A3120\nG1 A3480\n(pass 2") && g.contains("G1 Z13 A3120"), "pass 2 ramps down turning back: {g}");
+    assert!(g.ends_with("M5\nG10 L20 P0 A0\nM30\n"));
+    assert_eq!(r["info"]["a_used"], json!(true));
+    call(&svc, "rotary_mode", json!({ "on": true })).await;
+    run_to_end(&svc).await;
+    let s = svc.controller().state();
+    assert!(s.status.a.unwrap().abs() < 0.05, "A set back to 0 without unwinding: {:?}", s.status.a);
+    assert!(s.status.wpos[1].abs() < 0.001 && s.status.wpos[0].abs() < 0.001, "{:?}", s.status.wpos);
+    // Bad sizes are refused.
+    let e = svc.call("rotary_surfacing_generate", json!({ "start_diameter": 20, "final_diameter": 30 }), Origin::Cli).await.unwrap_err();
+    assert!(format!("{e:#}").contains("larger than the final"), "{e:#}");
+}
+
+#[tokio::test]
+async fn track_holes_bore_each_hole() {
+    let (_sim, svc) = sim_service(None, true).await;
+    // Layout geometry.
+    let r = call(&svc, "rotary_track_holes_generate", json!({ "layout": "ten_holes460", "load": false })).await;
+    assert_eq!(r["holes"], json!(10));
+    let g = r["gcode"].as_str().unwrap();
+    assert!(g.contains("G0 X1182.825 Y80") && g.contains("(hole 10)"), "last column at X 1180 (+ 2.825 mm path radius)");
+    assert_eq!(g.matches("G1 Z0 F").count(), 10);
+    // One pair runs on the machine: 12 mm holes with a 1/8\" bit, 3 mm deep.
+    call(&svc, "goto", json!({ "x": -150, "y": -200, "z": -10, "machine": true })).await;
+    call(&svc, "zero", json!({})).await;
+    let r = call(&svc, "rotary_track_holes_generate", json!({ "layout": "single_pair", "bit_diameter": 3.175, "depth": 3, "pitch": 1 })).await;
+    let g = r["gcode"].as_str().unwrap();
+    assert_eq!(g.matches("G2 ").count(), 2 * 4, "3 helix turns and a flat turn per hole: {g}");
+    let b = &r["info"]["bounds"];
+    assert!((b["min"][2].as_f64().unwrap() + 3.0).abs() < 1e-6 && (b["max"][1].as_f64().unwrap() - 84.4125).abs() < 1e-3, "{b}");
+    run_to_end(&svc).await;
+    let e = svc.call("rotary_track_holes_generate", json!({ "bit_diameter": 12 }), Origin::Cli).await.unwrap_err();
+    assert!(format!("{e:#}").contains("wider than the bit"));
+}
+
+#[tokio::test]
+async fn find_center_touches_both_sides_and_sets_y_and_z() {
+    // Stock 40 mm wide (machine Y -170..-130), top at machine Z -60.
+    let (_sim, svc) = sim_service(Some("-300,0,-170,-130,-60"), true).await;
+    call(&svc, "goto", json!({ "x": -150, "y": -147, "z": -40, "machine": true })).await;
+    let r = call(&svc, "rotary_find_center", json!({ "offset": 20 })).await;
+    assert!((r["rear_y"].as_f64().unwrap() + 130.0).abs() < 0.05 && (r["front_y"].as_f64().unwrap() + 170.0).abs() < 0.05, "{r}");
+    assert!((r["width"].as_f64().unwrap() - 40.0).abs() < 0.1, "{r}");
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let g54 = svc.controller().state().offsets.get("G54").copied().unwrap();
+    assert!((g54[1] + 150.0).abs() < 0.05, "Y 0 at the centre: {g54:?}");
+    assert!((g54[2] + 80.0).abs() < 0.1, "Z 0 is 20 mm below the top: {g54:?}");
+    let s = svc.controller().state();
+    assert!((s.status.mpos[1] + 150.0).abs() < 0.05 && (s.status.mpos[2] + 58.0).abs() < 0.1, "{:?}", s.status.mpos);
+    // On a Y-port rotary in rotary mode the Y axis turns the rotary: refused.
+    call(&svc, "rotary_mode", json!({ "on": true })).await;
+    let e = svc.call("rotary_find_center", json!({}), Origin::Cli).await.unwrap_err();
+    assert!(format!("{e:#}").contains("turn rotary mode off first"), "{e:#}");
+    call(&svc, "rotary_mode", json!({ "on": false })).await;
+}

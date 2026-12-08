@@ -80,6 +80,211 @@ pub fn effective_port(cfg: &RotaryConfig, st: &MachineState) -> RotaryPort {
     }
 }
 
+/// Rotary surfacing: turns square or rough stock round.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RotarySurfacingParams {
+    /// Length to turn along X, from work X 0 (mm).
+    pub length: f64,
+    /// Diameter that fully clears the stock (for square stock: the diagonal) (mm).
+    pub start_diameter: f64,
+    /// Finished diameter (mm).
+    pub final_diameter: f64,
+    /// Depth taken off the radius per pass (mm).
+    pub stepdown: f64,
+    /// Bit diameter (mm).
+    pub bit_diameter: f64,
+    /// Advance per turn as a percentage of the bit diameter.
+    pub stepover: f64,
+    /// Cutting speed at the surface (mm/min).
+    pub feed: f64,
+    pub spindle_rpm: f64,
+    /// Wait after spindle start (s); 0 = no wait.
+    pub spindle_dwell: f64,
+    /// Set the A angle back to 0 at the end without unwinding.
+    pub reset_a: bool,
+}
+
+impl Default for RotarySurfacingParams {
+    fn default() -> Self {
+        RotarySurfacingParams {
+            length: 100.0,
+            start_diameter: 50.0,
+            final_diameter: 40.0,
+            stepdown: 2.0,
+            bit_diameter: 6.35,
+            stepover: 50.0,
+            feed: 1500.0,
+            spindle_rpm: 17000.0,
+            spindle_dwell: 0.0,
+            reset_a: true,
+        }
+    }
+}
+
+/// Makes a rotary surfacing program. Work zero: X 0 at one end of the stock,
+/// Z 0 on the rotation axis (use the rotary Z probe), A 0 anywhere.
+pub fn rotary_surfacing(p: &RotarySurfacingParams) -> Result<String> {
+    let r0 = p.start_diameter / 2.0;
+    let rf = p.final_diameter / 2.0;
+    if !(p.length > 0.0 && p.length <= 5000.0) {
+        bail!("length must be 0–5000 mm");
+    }
+    if !(rf > 0.0 && r0 > rf) {
+        bail!("start diameter must be larger than the final diameter, and both above 0");
+    }
+    if !(p.stepdown > 0.0 && p.bit_diameter > 0.0 && p.stepover > 0.0 && p.stepover <= 100.0 && p.feed > 0.0) {
+        bail!("stepdown, bit diameter, feed must be above 0; stepover 1–100%");
+    }
+    if (r0 - rf) / p.stepdown > 1000.0 {
+        bail!("more than 1000 passes: use a larger stepdown");
+    }
+    let pitch = p.bit_diameter * p.stepover / 100.0;
+    let turns = (p.length / pitch).max(1.0);
+    let safe = r0 + 3.0;
+    let f = |v: f64| fmt_num((v * 1000.0).round() / 1000.0);
+    // Degrees per minute that give `feed` at the surface of radius r.
+    let deg_feed = |r: f64| f(p.feed * 360.0 / (2.0 * std::f64::consts::PI * r.max(0.5)));
+    let mut g = vec![
+        "(xsender rotary surfacing)".to_string(),
+        format!("(length {} mm, diameter {} -> {} mm, stepdown {} mm)", f(p.length), f(p.start_diameter), f(p.final_diameter), f(p.stepdown)),
+        "G21 G90 G94".into(),
+        format!("M3 S{}", f(p.spindle_rpm)),
+    ];
+    if p.spindle_dwell > 0.0 {
+        g.push(format!("G4 P{}", f(p.spindle_dwell)));
+    }
+    g.push(format!("G0 Z{}", f(safe)));
+    g.push("G0 X0 A0".into());
+    let mut a = 0.0;
+    let mut r = r0;
+    let mut pass = 0;
+    while r > rf + 1e-9 {
+        let next = (r - p.stepdown).max(rf);
+        let fwd = pass % 2 == 0;
+        let s = if fwd { 1.0 } else { -1.0 };
+        g.push(format!("(pass {} at diameter {})", pass + 1, f(next * 2.0)));
+        if pass == 0 {
+            g.push(format!("G1 Z{} F{}", f(r), f(p.feed * 0.2)));
+        }
+        // Ramp down over one turn, then one turn at depth.
+        a += s * 360.0;
+        g.push(format!("G1 Z{} A{} F{}", f(next), f(a), deg_feed(next)));
+        a += s * 360.0;
+        g.push(format!("G1 A{}", f(a)));
+        // Spiral along the stock.
+        a += s * 360.0 * turns;
+        g.push(format!("G1 X{} A{}", if fwd { f(p.length) } else { "0".into() }, f(a)));
+        a += s * 360.0;
+        g.push(format!("G1 A{}", f(a)));
+        r = next;
+        pass += 1;
+    }
+    g.push(format!("G0 Z{}", f(safe)));
+    g.push("G0 X0".into());
+    g.push("M5".into());
+    if p.reset_a {
+        g.push("G10 L20 P0 A0".into());
+    }
+    g.push("M30".into());
+    Ok(g.join("\n") + "\n")
+}
+
+/// Hole layouts for rotary track mounting (Sienci rotary track).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackLayout {
+    /// The track does not line up with the bed: one pair, move and repeat.
+    SinglePair,
+    /// Standard track: 6 holes.
+    #[default]
+    SixHoles,
+    /// Track with the 400 mm extension: 10 holes.
+    TenHoles400,
+    /// Track with the 460 mm extension: 10 holes.
+    TenHoles460,
+}
+
+impl TrackLayout {
+    /// Hole centres (X, Y) in mm from the first hole.
+    pub fn holes(self) -> Vec<(f64, f64)> {
+        let cols: &[f64] = match self {
+            TrackLayout::SinglePair => &[0.0],
+            TrackLayout::SixHoles => &[0.0, 360.0, 720.0],
+            TrackLayout::TenHoles400 => &[0.0, 360.0, 720.0, 810.0, 1110.0],
+            TrackLayout::TenHoles460 => &[0.0, 360.0, 720.0, 800.0, 1180.0],
+        };
+        let mut v = vec![];
+        for (i, x) in cols.iter().enumerate() {
+            let rows = if i % 2 == 0 { [0.0, 80.0] } else { [80.0, 0.0] };
+            for y in rows {
+                v.push((*x, y));
+            }
+        }
+        v
+    }
+}
+
+/// Boring the mounting holes for a rotary track.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct TrackHolesParams {
+    pub layout: TrackLayout,
+    /// Bit diameter (mm); 6.35 (1/4") or 3.175 (1/8").
+    pub bit_diameter: f64,
+    /// Hole diameter (mm).
+    pub hole_diameter: f64,
+    /// Hole depth (mm).
+    pub depth: f64,
+    /// Depth per turn of the helix (mm).
+    pub pitch: f64,
+    pub feed: f64,
+    pub spindle_rpm: f64,
+}
+
+impl Default for TrackHolesParams {
+    fn default() -> Self {
+        TrackHolesParams { layout: TrackLayout::SixHoles, bit_diameter: 6.35, hole_diameter: 12.0, depth: 15.24, pitch: 0.5, feed: 1000.0, spindle_rpm: 18000.0 }
+    }
+}
+
+/// Makes the track hole program (helical boring). Work zero: X/Y on the first
+/// hole centre, Z 0 on the bed surface.
+pub fn track_holes(p: &TrackHolesParams) -> Result<String> {
+    if !(p.bit_diameter > 0.0 && p.hole_diameter > p.bit_diameter) {
+        bail!("the hole must be wider than the bit");
+    }
+    if !(p.depth > 0.0 && p.depth <= 100.0 && p.pitch > 0.0 && p.feed > 0.0) {
+        bail!("depth must be 0–100 mm; pitch and feed above 0");
+    }
+    let f = |v: f64| fmt_num((v * 1000.0).round() / 1000.0);
+    let rp = (p.hole_diameter - p.bit_diameter) / 2.0;
+    let holes = p.layout.holes();
+    let mut g = vec![
+        "(xsender rotary track mounting holes)".to_string(),
+        format!("({} holes, {} mm wide, {} mm deep, {} mm bit)", holes.len(), f(p.hole_diameter), f(p.depth), f(p.bit_diameter)),
+        "G21 G90 G94 G17".into(),
+        format!("M3 S{}", f(p.spindle_rpm)),
+        "G0 Z5".into(),
+    ];
+    for (n, (cx, cy)) in holes.iter().enumerate() {
+        g.push(format!("(hole {})", n + 1));
+        g.push(format!("G0 X{} Y{}", f(cx + rp), f(*cy)));
+        g.push(format!("G1 Z0 F{}", f(p.feed / 3.0)));
+        let mut z = 0.0;
+        while z > -p.depth + 1e-9 {
+            z = (z - p.pitch).max(-p.depth);
+            g.push(format!("G2 X{} Y{} Z{} I{} J0 F{}", f(cx + rp), f(*cy), f(z), f(-rp), f(p.feed)));
+        }
+        g.push(format!("G2 X{} Y{} I{} J0", f(cx + rp), f(*cy), f(-rp)));
+        g.push(format!("G1 X{} Y{}", f(*cx), f(*cy)));
+        g.push("G0 Z5".into());
+    }
+    g.push("M5".into());
+    g.push("M30".into());
+    Ok(g.join("\n") + "\n")
+}
+
 impl Service {
     /// A moves must be sent as Y moves right now.
     pub(super) fn rotary_y_active(&self) -> bool {
@@ -240,6 +445,74 @@ impl Service {
         let mut out = self.rotary_status();
         out["sent"] = json!(sent);
         Ok(out)
+    }
+
+    /// Finds the rotary centre in Y: touches the stock (or chuck) from the
+    /// back and the front, sets work Y 0 halfway, then probes Z there and sets
+    /// it to `offset` above the axis. Start above the middle of the stock.
+    pub(super) async fn rotary_find_center(&self, offset: Option<f64>, reach: Option<f64>, below: Option<f64>) -> Result<Value> {
+        let st = self.rotary_require_idle()?;
+        self.require_spindle_off(&st, "probe")?;
+        if self.rotary_y_active() {
+            bail!("turn rotary mode off first: the Y axis must move the gantry for this");
+        }
+        let c = self.config().rotary;
+        let off = offset.unwrap_or(c.probe_z_offset);
+        let reach = reach.unwrap_or(32.0);
+        let below = below.unwrap_or(3.0);
+        if !(0.0..=500.0).contains(&off) || !(5.0..=200.0).contains(&reach) || !(0.5..=50.0).contains(&below) {
+            bail!("offset 0–500 mm, reach 5–200 mm, below 0.5–50 mm");
+        }
+        let start_y = st.status.mpos[1];
+        let res: Result<(f64, f64, f64)> = async {
+            self.send("G91").await?;
+            self.send("G21").await?;
+            self.tc_probe("G38.2 Z-30 F150".into()).await?;
+            self.send("G0 Z2").await?;
+            // Back side: come in from +Y.
+            self.send(&format!("G0 Y{}", fmt_num(reach))).await?;
+            self.send(&format!("G0 Z{}", fmt_num(-(2.0 + below)))).await?;
+            self.tc_probe(format!("G38.2 Y{} F150", fmt_num(-reach))).await?;
+            self.send("G0 Y1").await?;
+            let rear = self.tc_probe("G38.2 Y-2 F50".into()).await?[1];
+            self.send("G0 Y1").await?;
+            self.send(&format!("G0 Z{}", fmt_num(2.0 + below))).await?;
+            // Front side: come in from -Y.
+            self.send(&format!("G53 G0 Y{}", fmt_num(start_y - reach))).await?;
+            self.send(&format!("G0 Z{}", fmt_num(-(2.0 + below)))).await?;
+            self.tc_probe(format!("G38.2 Y{} F150", fmt_num(reach))).await?;
+            self.send("G0 Y-1").await?;
+            let front = self.tc_probe("G38.2 Y2 F50".into()).await?[1];
+            self.send("G0 Y-1").await?;
+            self.send(&format!("G0 Z{}", fmt_num(2.0 + below))).await?;
+            let centre = (rear + front) / 2.0;
+            self.send(&format!("G53 G0 Y{}", fmt_num(centre))).await?;
+            self.send("G10 L20 P0 Y0").await?;
+            // Z on top of the stock at the centre.
+            self.tc_probe("G38.2 Z-7 F150".into()).await?;
+            self.send("G0 Z1").await?;
+            let z = self.tc_probe("G38.2 Z-2 F50".into()).await?[2];
+            self.send(&format!("G10 L20 P0 Z{}", fmt_num(off))).await?;
+            self.send("G0 Z2").await?;
+            self.send("G90").await?;
+            Ok((rear, front, z))
+        }
+        .await;
+        let (rear, front, z) = match res {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = self.send("G90").await;
+                return Err(e);
+            }
+        };
+        self.sync().await?;
+        {
+            let mut zz = self.inner.zeros.lock().unwrap();
+            zz.zeroed_since_home[1] = true;
+            zz.zeroed_since_home[2] = true;
+        }
+        let _ = self.send("$#").await;
+        Ok(json!({ "rear_y": rear, "front_y": front, "centre_y": (rear + front) / 2.0, "width": rear - front, "top_z": z, "z_set_to": off }))
     }
 
     /// Probes Z on the rotary: the touched surface becomes `offset` above the

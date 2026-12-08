@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 243 · open 0 · out of scope 55**
+**Total 298 · done 246 · open 0 · out of scope 52**
 
 ## 1. Connection
 
@@ -343,9 +343,9 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | rot-settings | Rotary resolution (steps/deg) and max speed; firmware swap on mode change | done | crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a;crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y;apps/xsender-ui/tests/ui_rotary.rs::rotary_page_shows_on_request_and_sends_its_actions |
 | rot-force-limits | Force soft/hard limits when entering rotary mode | done | crates/xsender-core/tests/parity_rotary.rs::y_port_mode_swaps_settings_and_sends_a_as_y |
 | rot-probe-z | Rotary Z-axis probing routine | done | crates/xsender-core/tests/parity_rotary.rs::rotary_probe_z_sets_zero_at_the_axis_centre |
-| rot-y-alignment | Rotary Y-axis alignment routine | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| rot-mounting-setup | Mounting setup: generate drilling job for rotary track mounting holes | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| rot-surfacing | Rotary surfacing: turn square stock round (length, start/final diameter, stepdown, rehoming) | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
+| rot-y-alignment | Rotary Y-axis alignment routine | done | crates/xsender-core/tests/parity_rotary.rs::find_center_touches_both_sides_and_sets_y_and_z;apps/xsender-ui/tests/ui_rotary.rs::centre_finder_waits_while_a_y_port_rotary_is_on |
+| rot-mounting-setup | Mounting setup: generate drilling job for rotary track mounting holes | done | crates/xsender-core/tests/parity_rotary.rs::track_holes_bore_each_hole;apps/xsender-ui/tests/ui_rotary.rs::rotary_tools_surfacing_centre_and_track_holes |
+| rot-surfacing | Rotary surfacing: turn square stock round (length, start/final diameter, stepdown, rehoming) | done | crates/xsender-core/tests/parity_rotary.rs::rotary_surfacing_turns_the_stock_on_the_a_axis;apps/xsender-ui/tests/ui_rotary.rs::rotary_tools_surfacing_centre_and_track_holes |
 | rot-a-jog-config | A-axis jog test in Config | done | crates/xsender-core/tests/parity_rotary.rs::a_axis_board_sends_a_as_a;apps/xsender-ui/tests/ui_rotary.rs::rotary_page_shows_on_request_and_sends_its_actions |
 
 ## 21. SD card (grblHAL)

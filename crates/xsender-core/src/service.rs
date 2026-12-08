@@ -26,7 +26,7 @@ use xsender_gcode::{fmt_num, AnalyzeOptions, FileInfo, Segment};
 /// Who is asking.
 mod toolchange;
 mod rotary;
-pub use rotary::{a_to_y, program_a_to_y};
+pub use rotary::{a_to_y, program_a_to_y, rotary_surfacing, track_holes, RotarySurfacingParams, TrackHolesParams, TrackLayout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -316,6 +316,32 @@ pub struct RotarySettingsArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RotarySurfacingArgs {
+    #[serde(flatten)]
+    pub params: RotarySurfacingParams,
+    /// Load the program (default true).
+    pub load: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TrackHolesArgs {
+    #[serde(flatten)]
+    pub params: TrackHolesParams,
+    /// Load the program (default true).
+    pub load: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RotaryCenterArgs {
+    /// Height of the stock top above the rotation axis (mm); default rotary.probe_z_offset.
+    pub offset: Option<f64>,
+    /// How far out to go on each side before touching (mm, default 32).
+    pub reach: Option<f64>,
+    /// How far below the top the side touches happen (mm, default 3).
+    pub below: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RotaryProbeArgs {
     /// Height of the touched surface above the rotation axis (mm); default
     /// from settings (rotary.probe_z_offset). For round stock: diameter / 2.
@@ -506,6 +532,9 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("rotary_status", NoArgs, Safe, true, "Rotary: mode on or off, wiring (a_axis or y_port), whether A moves go to the Y motor, steps per degree, speed, A position and the loaded file's rotary kind."),
         op!("rotary_mode", RotaryModeArgs, Settings, true, "Turn rotary mode on or off. Y port: writes the rotary values into $101/$111/$20/$21 (saved and put back when off) and sends A moves as Y. A axis: makes sure $103/$113 hold the rotary values."),
         op!("rotary_settings", RotarySettingsArgs, Settings, true, "Set rotary steps per degree and maximum speed (degrees/min); written to the firmware where live."),
+        op!("rotary_surfacing_generate", RotarySurfacingArgs, Safe, true, "Generate a rotary surfacing job (turns square stock round along X) and load it. Work zero: X 0 at the stock end, Z 0 on the rotation axis."),
+        op!("rotary_track_holes_generate", TrackHolesArgs, Safe, true, "Generate the rotary track mounting-hole boring job (single pair, 6 or 10 holes) and load it. Work zero: first hole centre, Z 0 on the bed."),
+        op!("rotary_find_center", RotaryCenterArgs, Motion, true, "Find the rotary centre in Y: touch the stock from the back and front, set work Y 0 halfway, then set Z so 0 is the rotation axis. Start above the middle of the stock."),
         op!("rotary_probe_z", RotaryProbeArgs, Motion, true, "Probe Z on the rotary: the touched surface becomes `offset` above the rotation axis, so work Z 0 is the axis centre."),
         op!("toolchange_status", NoArgs, Safe, true, "The tool change a job waits at: tool, line, strategy, steps to do and done, reference length."),
         op!("toolchange_step", TcStepArgs, Motion, true, "Do one tool change step: change, manual_location, probe_initial, probe_length, probe_new, probe_plate, zero_here, choose_full, choose_probe_only."),
@@ -1993,6 +2022,22 @@ impl Service {
             "rotary_settings" => {
                 let x: RotarySettingsArgs = args(a)?;
                 self.rotary_settings(x.resolution, x.max_rate).await
+            }
+            "rotary_surfacing_generate" => {
+                let x: RotarySurfacingArgs = args(a)?;
+                let g = rotary::rotary_surfacing(&x.params)?;
+                let info = if x.load.unwrap_or(true) { Some(self.load_text("rotary-surfacing.nc".into(), None, &g).await?) } else { None };
+                Ok(json!({ "gcode": g, "loaded": info.is_some(), "info": info }))
+            }
+            "rotary_track_holes_generate" => {
+                let x: TrackHolesArgs = args(a)?;
+                let g = rotary::track_holes(&x.params)?;
+                let info = if x.load.unwrap_or(true) { Some(self.load_text("track-holes.nc".into(), None, &g).await?) } else { None };
+                Ok(json!({ "gcode": g, "loaded": info.is_some(), "info": info, "holes": x.params.layout.holes().len() }))
+            }
+            "rotary_find_center" => {
+                let x: RotaryCenterArgs = args(a)?;
+                self.rotary_find_center(x.offset, x.reach, x.below).await
             }
             "rotary_probe_z" => {
                 let x: RotaryProbeArgs = args(a)?;

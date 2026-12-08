@@ -31,8 +31,28 @@ pub fn current_a(cfg: &Value, m: &MachineState) -> f64 {
     }
 }
 
+pub struct Surf {
+    pub length: f64,
+    pub start: f64,
+    pub finish: f64,
+    pub stepdown: f64,
+    pub bit: f64,
+    pub stepover: f64,
+    pub feed: f64,
+    pub rpm: f64,
+}
+
+impl Default for Surf {
+    fn default() -> Self {
+        Surf { length: 100.0, start: 50.0, finish: 40.0, stepdown: 2.0, bit: 6.35, stepover: 50.0, feed: 1500.0, rpm: 17000.0 }
+    }
+}
+
 #[derive(Default)]
 pub struct RotaryUi {
+    pub surf: Surf,
+    pub track_layout: Option<&'static str>,
+    pub track_bit: Option<f64>,
     cache: Option<(u64, i64, i64, Arc<Vec<Segment>>)>,
     pub prompt_seen: Option<u64>,
     pub resolution: Option<f64>,
@@ -209,6 +229,66 @@ impl App {
         self.rot.probe_offset = Some(off2);
         if btn(ui, "Probe rotary Z", idle && (on || !y_port)) {
             self.be.call_toast("rotary_probe_z", json!({ "offset": off2 }), "Rotary Z set");
+        }
+        ui.label(RichText::new("Find the centre: start above the middle of the stock. The probe touches the back and the front, sets Y 0 halfway and Z 0 on the axis.").small().color(T.dim));
+        let can_center = idle && !(on && y_port);
+        if btn(ui, "Find the rotary centre (Y and Z)", can_center) {
+            self.be.call_toast("rotary_find_center", json!({ "offset": off2 }), "Rotary centre set");
+        }
+        if on && y_port {
+            ui.label(RichText::new("Turn rotary mode off first: Y must move the gantry.").small().color(T.warn));
+        }
+
+        section(ui, "Rotary surfacing");
+        ui.label(RichText::new("Turns square stock round along X. Zero X at the stock end and Z on the axis first.").small().color(T.dim));
+        let s = &mut self.rot.surf;
+        egui::Grid::new("rot_surf").num_columns(2).show(ui, |ui| {
+            for (label, v, range, suffix) in [
+                ("Length (X)", &mut s.length, 1.0..=5000.0, " mm"),
+                ("Start diameter", &mut s.start, 1.0..=500.0, " mm"),
+                ("Final diameter", &mut s.finish, 1.0..=500.0, " mm"),
+                ("Stepdown", &mut s.stepdown, 0.05..=50.0, " mm"),
+                ("Bit diameter", &mut s.bit, 0.1..=50.0, " mm"),
+                ("Stepover", &mut s.stepover, 1.0..=100.0, " %"),
+                ("Feed", &mut s.feed, 1.0..=20000.0, " mm/min"),
+                ("Spindle speed", &mut s.rpm, 0.0..=60000.0, " rpm"),
+            ] {
+                let l = ui.label(label);
+                ui.add(egui::DragValue::new(v).range(range).speed(0.1).suffix(suffix)).labelled_by(l.id);
+                ui.end_row();
+            }
+        });
+        if btn(ui, "Make and load the surfacing job", true) {
+            let s = &self.rot.surf;
+            self.be.call_toast(
+                "rotary_surfacing_generate",
+                json!({ "length": s.length, "start_diameter": s.start, "final_diameter": s.finish, "stepdown": s.stepdown, "bit_diameter": s.bit, "stepover": s.stepover, "feed": s.feed, "spindle_rpm": s.rpm }),
+                "Rotary surfacing job loaded",
+            );
+        }
+
+        section(ui, "Track mounting holes");
+        ui.label(RichText::new("Bores 12 mm holes for a rotary track (Sienci layout). Zero X/Y on the first hole and Z on the bed.").small().color(T.dim));
+        let layout = *self.rot.track_layout.get_or_insert("six_holes");
+        ui.horizontal_wrapped(|ui| {
+            for (v, t) in [("single_pair", "One pair"), ("six_holes", "6 holes"), ("ten_holes400", "10 holes (400 mm extension)"), ("ten_holes460", "10 holes (460 mm extension)")] {
+                if ui.selectable_label(layout == v, t).clicked() {
+                    self.rot.track_layout = Some(v);
+                }
+            }
+        });
+        let bit = *self.rot.track_bit.get_or_insert(6.35);
+        ui.horizontal(|ui| {
+            ui.label("Bit");
+            for (v, t) in [(6.35, "1/4\""), (3.175, "1/8\"")] {
+                if ui.selectable_label(bit == v, t).clicked() {
+                    self.rot.track_bit = Some(v);
+                }
+            }
+        });
+        if btn(ui, "Make and load the hole job", true) {
+            let l = self.rot.track_layout.unwrap_or("six_holes");
+            self.be.call_toast("rotary_track_holes_generate", json!({ "layout": l, "bit_diameter": self.rot.track_bit.unwrap_or(6.35) }), "Track hole job loaded");
         }
     }
 }
