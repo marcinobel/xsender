@@ -142,6 +142,9 @@ pub struct Viewport {
     pub tool_style: &'static str,
     /// A move preview (ghost target) was drawn in the last frame.
     pub preview_drawn: bool,
+    /// Corners of the preview path drawn last frame (2: a straight line;
+    /// 4: lift, X and Y, then Z).
+    pub preview_points: usize,
     /// Segments of a generated program preview drawn in the last frame.
     pub preview_segments_drawn: usize,
 }
@@ -168,6 +171,7 @@ impl Default for Viewport {
             colours: 0,
             tool_style: "none",
             preview_drawn: false,
+            preview_points: 0,
             preview_segments_drawn: 0,
         }
     }
@@ -185,6 +189,25 @@ pub struct Preview {
     pub from: Option<[f64; 3]>,
     /// Where it ends, in work coordinates.
     pub target: [f64; 3],
+    /// The work Z the X/Y part of the move runs at, when the move goes
+    /// "Z to this height, then X and Y, then Z" (`goto` lifts to the safe
+    /// height first). `None`: one straight line.
+    pub xy_at: Option<f64>,
+}
+
+impl Preview {
+    /// The corners of the path from `from`, in order, ending at the target.
+    pub fn path(&self, from: [f64; 3]) -> Vec<[f64; 3]> {
+        let t = self.target;
+        match self.xy_at {
+            None => vec![from, t],
+            Some(z) => {
+                let mut p = vec![from, [from[0], from[1], z], [t[0], t[1], z], t];
+                p.dedup();
+                p
+            }
+        }
+    }
 }
 
 /// Ghost target size and dash pattern (screen points).
@@ -284,12 +307,12 @@ impl Viewport {
         if !any {
             return;
         }
-        let size = (hi - lo).max(vec2(10.0, 10.0));
+        let size = (hi - lo).max(FIT_MIN);
         // Keep clear of the floating cards on both sides.
         let usable = vec2((rect.width() - 720.0).max(rect.width() * 0.35), rect.height() * 0.5);
         self.zoom = (usable.x / size.x).min(usable.y / size.y).clamp(0.05, 200.0);
         let mid = (lo + hi) * 0.5;
-        self.pan = vec2(-mid.x * self.zoom, mid.y * self.zoom) + vec2(-20.0, -rect.height() * 0.11);
+        self.pan = vec2(-mid.x * self.zoom, mid.y * self.zoom) + vec2(-FIT_NUDGE_X, -rect.height() * 0.11);
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, scene: &Scene) {
@@ -476,9 +499,12 @@ impl Viewport {
         self.preview_drawn = false;
         if let Some(pv) = scene.preview {
             let to = self.to_screen(rect, self.project(pv.target));
+            self.preview_points = 0;
             if let Some(from) = pv.from.or(scene.tool) {
-                let a = self.to_screen(rect, self.project(from));
-                painter.extend(Shape::dashed_line(&[a, to], Stroke::new(GHOST_W, pal.live), GHOST_DASH.0, GHOST_DASH.1));
+                // The path the move really takes (lift, X and Y, then Z).
+                let pts: Vec<Pos2> = pv.path(from).into_iter().map(|p| self.to_screen(rect, self.project(p))).collect();
+                self.preview_points = pts.len();
+                painter.extend(Shape::dashed_line(&pts, Stroke::new(GHOST_W, pal.live), GHOST_DASH.0, GHOST_DASH.1));
             }
             painter.circle_stroke(to, GHOST_R, Stroke::new(GHOST_W, pal.live));
             painter.line_segment([to - vec2(GHOST_R + 4.0, 0.0), to + vec2(GHOST_R + 4.0, 0.0)], Stroke::new(1.0, pal.live));
@@ -548,9 +574,16 @@ impl Viewport {
     }
 }
 
+/// The box a view note is centred in.
+const NOTE_SIZE: Vec2 = vec2(260.0, 20.0);
+/// Fit: the least extent framed (a single point still gets a sane zoom),
+/// and how far left of centre the program sits (the right cards are wider).
+const FIT_MIN: Vec2 = vec2(10.0, 10.0);
+const FIT_NUDGE_X: f32 = 20.0;
+
 /// A text label centred on `at` (a real widget, so screen readers see it).
 fn note(ui: &mut egui::Ui, at: Pos2, text: &str, color: Color32, size: f32) {
-    let r = Rect::from_center_size(at, vec2(260.0, 20.0));
+    let r = Rect::from_center_size(at, NOTE_SIZE);
     ui.put(r, egui::Label::new(egui::RichText::new(text).size(size).color(color)).selectable(false));
 }
 
@@ -645,5 +678,18 @@ mod rotary_tests {
         // Surface-zeroed file: Z 0 sits one radius above the axis.
         let out = rotary_segments(&[seg([5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0])], 0.0, 32.0);
         assert_eq!(out[0].to, [5.0, 0.0, 32.0]);
+    }
+
+    #[test]
+    fn preview_path_follows_the_move() {
+        let from = [0.0, 0.0, -20.0];
+        let straight = Preview { from: Some(from), target: [10.0, 5.0, -20.0], xy_at: None };
+        assert_eq!(straight.path(from), vec![from, [10.0, 5.0, -20.0]]);
+        // Lift to the safe height, X and Y there, then down to the target.
+        let lifted = Preview { from: Some(from), target: [10.0, 5.0, -3.0], xy_at: Some(30.0) };
+        assert_eq!(lifted.path(from), vec![from, [0.0, 0.0, 30.0], [10.0, 5.0, 30.0], [10.0, 5.0, -3.0]]);
+        // Already at the height: no zero-length legs.
+        let level = Preview { from: Some(from), target: [10.0, 5.0, -20.0], xy_at: Some(-20.0) };
+        assert_eq!(level.path(from), vec![from, [10.0, 5.0, -20.0]]);
     }
 }

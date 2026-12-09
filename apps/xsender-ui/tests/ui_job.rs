@@ -324,8 +324,8 @@ fn summary_at_job_end_and_restart_near_the_stop_line() {
     // The fit is checked again once the job ended.
     assert_eq!(calls(&h, "job_dry_run").len(), 2);
     fits(&mut h);
-    reveal(&mut h, "Line 30");
-    h.get_by_label("Line 30").click();
+    reveal(&mut h, "Start 10 lines before the stop (line 30)");
+    h.get_by_label("Start 10 lines before the stop (line 30)").click();
     h.run_steps(2);
     // Starting part-way asks first and says what the program set before.
     h.get_by_label("Run from line 30").click();

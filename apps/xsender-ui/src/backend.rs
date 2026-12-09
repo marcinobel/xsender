@@ -344,7 +344,9 @@ pub fn apply_event(s: &mut Shared, e: Event) {
         }
         Event::Job { state: xsender_core::state::JobState::Paused, message: Some(m) } if m.starts_with("tool change") => {
             s.cues.push("tool_change");
-            s.toast(format!("T{}", &m[1..]), false);
+            // "Tool change: tool 2 (line 40)", in the card's words: the card
+            // says which step comes first.
+            s.toast(format!("T{}", m[1..].replacen("insert tool", "tool", 1)), false);
         }
         Event::Probe { ok: true, .. } => s.cues.push("probe_ok"),
         Event::Message { text } => s.toast(text, false),

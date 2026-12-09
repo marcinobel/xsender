@@ -24,7 +24,9 @@ const TOAST_BAR_W: f32 = 3.0;
 pub const APPROVAL_ARM: Duration = Duration::from_millis(800);
 /// Approval dialog width and its Allow button.
 const APPROVAL_W: f32 = 440.0;
-const ALLOW_SIZE: egui::Vec2 = egui::vec2(110.0, 36.0);
+/// The banner's and a toast's leading icon.
+const BANNER_ICON: f32 = 18.0;
+const TOAST_ICON: f32 = 16.0;
 /// Agent operations that move the machine to a place.
 const MOVE_OPS: [&str; 7] = ["jog", "jog_continuous", "goto", "goto_zero", "goto_corner", "park", "home"];
 
@@ -34,6 +36,9 @@ enum Banner {
     Alarm { code: u32, title: String },
     /// The connection dropped while a job was being sent.
     Lost { args: Value },
+    /// A limit alarm was unlocked; the machine still has to get off the
+    /// switch and home before the next run.
+    LimitFollowUp { code: u32 },
     /// An error while pop-ups are off (it would be lost otherwise).
     Error { id: u64, text: String },
     Tip(&'static str),
@@ -53,7 +58,7 @@ fn pending_approvals(status: &Option<Value>) -> Vec<Value> {
 
 /// Where an agent's move would end, in work coordinates, when the request
 /// says so (jog, goto, goto_zero).
-pub(super) fn approval_preview(a: &Value, m: &MachineState) -> Option<Preview> {
+pub(super) fn approval_preview(a: &Value, m: &MachineState, safe_height: f64) -> Option<Preview> {
     let args = &a["args"];
     let w = m.status.wpos;
     let get = |k: &str| args[k].as_f64();
@@ -69,7 +74,17 @@ pub(super) fn approval_preview(a: &Value, m: &MachineState) -> Option<Preview> {
         }
         _ => return None,
     };
-    Some(Preview { from: Some(w), target })
+    let xy_at = approval_path(a).map(|_| xy_height(m, safe_height));
+    Some(Preview { from: Some(w), target, xy_at })
+}
+
+/// The work Z a `goto` moves X and Y at: the safe height (`safe_height` mm
+/// under the top of Z travel) when travel is known and the tool is below it,
+/// else where the tool is – the same rule as the daemon's lift.
+pub(super) fn xy_height(m: &MachineState, safe_height: f64) -> f64 {
+    let here = m.status.wpos[2];
+    let safe = xsender_core::safety::machine_limits(m).filter(|_| m.status.homed).map(|l| l.max[2] - safe_height - m.status.wco[2]);
+    safe.map_or(here, |z| z.max(here))
 }
 
 /// What an approval request asks for, in plain words: "Go to", "Go to,
@@ -100,7 +115,33 @@ pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
     xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
 }
 
+/// What to do after a limit alarm is unlocked. After a hard limit (1) the
+/// position is probably lost, so homing comes before anything else.
+pub(super) fn limit_follow_text(code: u32) -> &'static str {
+    match code {
+        1 => "Jog off the switch, then home again before running: the position may be lost.",
+        _ => "Jog away from the limit, then Home before running.",
+    }
+}
+
 impl App {
+    /// Keeps the limit follow-up banner from the limit alarm (1, 2) until
+    /// the machine homes, the link drops, or it is dismissed. A new alarm
+    /// replaces it (the alarm banner shows first).
+    pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
+        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
+            self.limit_follow = None;
+            return;
+        };
+        match m.status.state.as_str() {
+            "Alarm" => {
+                self.limit_follow = m.alarm.as_ref().map(|a| a.code).filter(|c| matches!(c, 1 | 2));
+            }
+            "Home" => self.limit_follow = None,
+            _ => {}
+        }
+    }
+
     /// The free view column between the cards (x range).
     pub(super) fn view_column(&self) -> (f32, f32) {
         let r = &self.rects;
@@ -129,6 +170,9 @@ impl App {
         }
         if let Some(args) = &self.lost_job {
             return Some(Banner::Lost { args: args.clone() });
+        }
+        if let Some(code) = self.limit_follow {
+            return Some(Banner::LimitFollowUp { code });
         }
         if mode == "off" {
             let s = self.be.shared.lock().unwrap();
@@ -164,6 +208,7 @@ impl App {
                 Icon::Plug,
             ),
             Banner::Error { text, .. } => ("Error".to_string(), text.clone(), Tone::Danger, Icon::Warning),
+            Banner::LimitFollowUp { code } => (format!("After alarm {code}"), limit_follow_text(*code).to_string(), Tone::Warn, Icon::Warning),
             Banner::Tip(t) => ("Tip".to_string(), t.to_string(), Tone::Primary, Icon::Info),
         };
         let edge = ui_kit::tone_color(tone);
@@ -178,7 +223,7 @@ impl App {
             frame.show(ui, |ui| {
                 ui.set_width(w - 2.0 * space::M);
                 ui.horizontal_top(|ui| {
-                    let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                    let (ir, _) = ui.allocate_exact_size(vec2(BANNER_ICON, BANNER_ICON), egui::Sense::hover());
                     crate::ui_kit::icons::paint(ui.painter(), ir, icon, edge);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&title).text_style(ty::title()).color(if urgent { T.err } else { T.text }));
@@ -235,6 +280,17 @@ impl App {
                     self.panel_hidden = false;
                     self.switch_tab(Tab::Info);
                     self.info_page = "Machine";
+                }
+            }
+            Banner::LimitFollowUp { .. } => {
+                let g = self.frame_machine.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                let r = g.explain(tone_btn(ui, "Home now", Tone::Primary, g.allowed()));
+                if r.clicked() {
+                    self.be.call("home", json!({}));
+                    self.limit_follow = None;
+                }
+                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
+                    self.limit_follow = None;
                 }
             }
             Banner::Lost { args } => {
@@ -321,11 +377,11 @@ impl App {
                     }
                     UndoAction::None => i += 1,
                 }
-                ui.add_space(space::S - 2.0);
+                ui.add_space(space::S - ui.spacing().item_spacing.y);
             }
             for t in toasts.iter().rev() {
                 self.toast(ui, t, width);
-                ui.add_space(space::S - 2.0);
+                ui.add_space(space::S - ui.spacing().item_spacing.y);
             }
             let rect = ui.min_rect();
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
@@ -356,15 +412,15 @@ impl App {
                     .fill(T.panel)
                     .stroke(Stroke::new(1.0, T.border))
                     .corner_radius(radius::LG)
-                    .inner_margin(egui::Margin { left: pad + TOAST_BAR_W as i8 + 2, right: pad, top: pad, bottom: pad })
+                    .inner_margin(egui::Margin { left: pad + (TOAST_BAR_W + space::XXS) as i8, right: pad, top: pad, bottom: pad })
                     .shadow(elevation::e2())
                     .show(ui, |ui| {
-                        let inner = width - 2.0 * space::S - TOAST_BAR_W - 2.0;
+                        let inner = width - 2.0 * space::S - TOAST_BAR_W - space::XXS;
                         ui.set_width(inner);
                         ui.horizontal_top(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                            let (ir, _) = ui.allocate_exact_size(vec2(TOAST_ICON, TOAST_ICON), egui::Sense::hover());
                             crate::ui_kit::icons::paint(ui.painter(), ir, icon, c);
-                            let text_w = (inner - 16.0 - close - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+                            let text_w = (inner - TOAST_ICON - close - 2.0 * ui.spacing().item_spacing.x).max(40.0);
                             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                                 ui.set_max_width(text_w);
                                 ui.horizontal_wrapped(|ui| {
@@ -410,9 +466,14 @@ impl App {
     }
 
     /// The ghost target for the first waiting approval, for the 3D view.
-    pub(super) fn approval_target(status: &Option<Value>, m: &Option<MachineState>) -> Option<Preview> {
+    pub(super) fn approval_target(&self, status: &Option<Value>, m: &Option<MachineState>) -> Option<Preview> {
         let a = pending_approvals(status).into_iter().next()?;
-        approval_preview(&a, m.as_ref()?)
+        approval_preview(&a, m.as_ref()?, self.safe_height())
+    }
+
+    /// The safe height (mm under the top of Z travel) the daemon lifts to.
+    pub(super) fn safe_height(&self) -> f64 {
+        self.cfg()["safe_height"].as_f64().unwrap_or(5.0)
     }
 
     /// Agent requests as a modal dialog on a scrim (the safety buttons stay
@@ -462,8 +523,9 @@ impl App {
                 ui.label(RichText::new(format!("{op} {}", a["args"])).monospace().text_style(egui::TextStyle::Small).color(T.dim));
             });
             ui.add_space(space::L);
+            let size = metrics::current().safety_btn;
             ui.horizontal(|ui| {
-                let deny = tone_btn_sized(ui, "Deny", Tone::Neutral, true, ALLOW_SIZE);
+                let deny = tone_btn_sized(ui, "Deny", Tone::Neutral, true, size);
                 if first {
                     deny.request_focus();
                 }
@@ -471,14 +533,15 @@ impl App {
                     self.be.call("deny", json!({ "id": id }));
                 }
                 ui.add_space(space::L);
-                let allow = tone_btn_sized(ui, "Allow", Tone::Ok, can_allow, ALLOW_SIZE);
+                let allow = tone_btn_sized(ui, "Allow", Tone::Ok, can_allow, size);
                 let allow = if !armed { ui_kit::tip(allow, "Allow unlocks in a moment") } else { free.explain(allow) };
                 if allow.clicked() && can_allow {
                     self.be.call("approve", json!({ "id": id }));
                 }
                 if pending.len() > 1 {
                     ui.add_space(space::L);
-                    if tone_btn(ui, "Deny all", Tone::Danger, true).clicked() {
+                    // Denying is the safe choice: neutral, not red.
+                    if tone_btn(ui, "Deny all", Tone::Neutral, true).clicked() {
                         for d in &ids {
                             self.be.call("deny", json!({ "id": d }));
                         }
@@ -493,7 +556,7 @@ impl App {
     /// colours, from where, how far, and what the agent asks for. The raw
     /// call stays in the collapsed Details.
     fn approval_facts(&self, ui: &mut egui::Ui, a: &Value, m: &Option<MachineState>) {
-        let preview = m.as_ref().and_then(|m| approval_preview(a, m));
+        let preview = m.as_ref().and_then(|m| approval_preview(a, m, self.safe_height()));
         egui::Grid::new("approval_facts").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             let key = |ui: &mut egui::Ui, k: &str| {
                 ui.label(RichText::new(k).color(T.dim));

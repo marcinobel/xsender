@@ -76,7 +76,13 @@ impl App {
         ui.separator();
         section(ui, if self.macro_old.is_some() { "Edit macro" } else { "New macro" });
         let l = ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut self.macro_name).hint_text("Name")).labelled_by(l.id);
+        let name = ui.add(egui::TextEdit::singleline(&mut self.macro_name).hint_text("Name")).labelled_by(l.id);
+        // Edit fills this form at the foot of the tab: bring it into view
+        // and put the cursor in the name, so the click visibly did something.
+        if std::mem::take(&mut self.macro_focus) {
+            name.request_focus();
+            name.scroll_to_me(Some(egui::Align::Center));
+        }
         let l = ui.label("Description");
         ui.add(egui::TextEdit::singleline(&mut self.macro_desc).hint_text("What it does (optional)")).labelled_by(l.id);
         ui.horizontal(|ui| {
@@ -178,6 +184,7 @@ impl App {
                     self.macro_old = Some(name.clone());
                     self.macro_desc = desc.clone();
                     self.macro_code = gcode.clone();
+                    self.macro_focus = true;
                 }
                 let set = if key.is_empty() { "Set key" } else { "Change key" };
                 if ui.button(set).clicked() {

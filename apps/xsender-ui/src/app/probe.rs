@@ -11,6 +11,9 @@ use egui::{vec2, Align2, FontId, Rect, RichText, Sense, Stroke};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
 
+/// Undo the probe zero.
+const UNDO_W: f32 = 80.0;
+
 /// Common bit sizes: label and diameter in mm.
 pub const BITS: &[(&str, f64)] = &[("1/8 in", 3.175), ("1/4 in", 6.35), ("1/2 in", 12.7), ("3 mm", 3.0), ("6 mm", 6.0), ("8 mm", 8.0), ("12 mm", 12.0)];
 /// Plate corners as (key, label), laid out back row first like the table.
@@ -356,7 +359,7 @@ impl App {
             let r = ui.label(RichText::new(format!("Zero set: {}", text.join(" "))).color(T.ok));
             ui_kit::a11y::live(&r, false);
             ui.horizontal(|ui| {
-                let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(80.0, crate::theme::layout::current().small_h), g.allowed());
+                let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(UNDO_W, crate::theme::layout::current().small_h), g.allowed());
                 if g.explain(r).clicked() {
                     if let Some(z) = &undo {
                         self.undo_zero(z, m);

@@ -7,17 +7,16 @@ use super::toolchange::GoOn;
 use super::{btn, fmt_time, App, Tab};
 use crate::backend::Shared;
 use crate::theme::{card_frame, layout as metrics, radius, section, space, ty, Tone, T};
-use crate::ui_kit::{self, icons::Icon, tone_btn, Choice, Confirm};
+use crate::ui_kit::{self, icons::Icon, tone_btn_lg, Choice, Confirm};
 use egui::{vec2, Align, Layout, Rect, RichText};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, JobState, MachineState, PauseReason};
 
 /// Stacked layout: height of the G-code list inside the scrolling card.
 const NARROW_GCODE_H: f32 = 240.0;
-/// Wide layout: share of the card below the run row that the details take
-/// (the G-code list gets the rest), and their least height.
-const DETAILS_SHARE: f32 = 0.45;
-const DETAILS_MIN_H: f32 = 160.0;
+/// Wide layout: the details are as tall as their content, but always leave
+/// the G-code list at least this much; with less room they scroll.
+const GCODE_MIN_H: f32 = 200.0;
 /// Width of the ⋯ menu.
 const MENU_W: f32 = 200.0;
 /// Watched-folder files listed in the ⋯ menu.
@@ -35,6 +34,10 @@ const CURRENT_BAR_W: f32 = 3.0;
 const OUTLINE_STYLE_W: f32 = 84.0;
 /// Fit-check rows shown before "See all".
 const DRY_ROWS: usize = 4;
+/// Default size of the G-code editor window.
+const EDITOR_SIZE: egui::Vec2 = egui::vec2(640.0, 520.0);
+/// The restart offer after a stop starts this many lines earlier.
+const RESTART_BACK: usize = 10;
 /// Why loading, closing or reloading a program is refused.
 pub(super) const LOAD_BUSY: &str = "Stop the job before loading another program";
 
@@ -42,6 +45,50 @@ pub(super) const LOAD_BUSY: &str = "Stop the job before loading another program"
 /// being sent (running, paused or stopping).
 pub(super) fn load_gate(m: Option<&MachineState>) -> Gate {
     if m.is_some_and(gate::job_active) { Gate::closed(LOAD_BUSY) } else { Gate::open() }
+}
+
+/// The fit check's all-clear: "Fits the machine", with the warning count
+/// when there are any.
+pub(super) fn fits_text(warnings: usize) -> String {
+    match warnings {
+        0 => "Fits the machine".into(),
+        1 => "Fits the machine · 1 warning".into(),
+        w => format!("Fits the machine · {w} warnings"),
+    }
+}
+
+/// The progress word and bar colour for a job state. Stopped is dim: a
+/// plain end, not amber like a pause next to a green Idle.
+pub(super) fn progress_look(js: JobState) -> (&'static str, egui::Color32) {
+    match js {
+        JobState::Running => ("Running", T.accent),
+        JobState::Paused => ("Paused", T.warn),
+        JobState::Stopping => ("Stopping", T.warn),
+        JobState::Completed => ("Finished", T.ok),
+        JobState::Stopped => ("Stopped", T.dim),
+        _ => ("Failed", T.err),
+    }
+}
+
+/// "Running · line 63/118" and the times: on one row with the times at the
+/// right when both fit, else the times on a line of their own – never past
+/// the card's padding.
+fn progress_row(ui: &mut egui::Ui, state: &str, times: &str) {
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), small.clone(), egui::Color32::PLACEHOLDER).size().x;
+    let fits = w(state) + ui.spacing().item_spacing.x * 2.0 + w(times) <= ui.available_width();
+    let times_label = |ui: &mut egui::Ui| {
+        ui.label(RichText::new(times).text_style(egui::TextStyle::Small).color(T.dim));
+    };
+    if fits {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(state).text_style(egui::TextStyle::Small));
+            ui.with_layout(Layout::right_to_left(Align::Center), times_label);
+        });
+    } else {
+        ui.label(RichText::new(state).text_style(egui::TextStyle::Small));
+        times_label(ui);
+    }
 }
 
 /// "1 problem blocks the run", "3 problems block the run".
@@ -120,15 +167,21 @@ impl App {
                 self.empty_program(ui, m.as_ref());
                 return;
             }
-            // The run row and the job's state stay put; the rest scrolls.
+            // The run row, the job's state and anything that blocks the run
+            // stay put; the rest scrolls.
             if let Some(m) = m.as_ref() {
-                self.run_row(ui, m);
+                // While the tool-change card shows its steps it has the
+                // job's actions; the card here keeps the one-line reason.
+                if !self.tc_steps_shown(m) {
+                    self.run_row(ui, m);
+                }
                 self.job_status(ui, m);
             }
             self.job_summary_inset(ui);
-            ui.separator();
             if self.narrow {
+                ui.separator();
                 super::layout::card_body(ui, "program_scroll", |ui| {
+                    self.run_blockers(ui, &file, m.as_ref());
                     self.program_details(ui, &file, m.as_ref());
                     if let Some(m) = m.as_ref() {
                         ui.separator();
@@ -138,13 +191,15 @@ impl App {
                 });
                 return;
             }
-            // Wide: the details scroll in the upper part, the G-code list
-            // takes the rest of the card.
-            let details_h = (ui.available_height() * DETAILS_SHARE).max(DETAILS_MIN_H);
-            let out = egui::ScrollArea::vertical().id_salt("program_details").max_height(details_h).auto_shrink([false, true]).show(ui, |ui| {
+            self.run_blockers(ui, &file, m.as_ref());
+            ui.separator();
+            // Wide: the details are as tall as their content (so no row is
+            // cut in half at the usual window size) and the G-code list takes
+            // the rest; with too little room the details scroll.
+            let room = (ui.available_height() - GCODE_MIN_H).max(0.0);
+            let out = egui::ScrollArea::vertical().id_salt("program_details").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
                 self.program_details(ui, &file, m.as_ref());
             });
-            // A row cut by the bottom edge reads as "more below", not broken.
             super::layout::scroll_fade(ui, out.inner_rect, out.state.clamped_offset().y, out.content_size.y);
             if let Some(m) = m.as_ref() {
                 ui.separator();
@@ -159,11 +214,34 @@ impl App {
         self.run_from_modal(ctx, m);
     }
 
-    /// Facts, the fit check, the rotary prompt, start line, checks and
-    /// outline.
+    /// What stops the next run, kept in view: the rotary prompt (with its
+    /// fix buttons) and the fit check's summary and blocking problems.
+    fn run_blockers(&mut self, ui: &mut egui::Ui, file: &Value, m: Option<&MachineState>) {
+        self.rotary_prompt(ui, file, m);
+        if let Some(d) = self.fit_slot() {
+            self.fit_summary(ui, &d);
+        }
+    }
+
+    /// The fit check result for the next run, while no job is being sent.
+    fn fit_slot(&self) -> Option<Value> {
+        let d_slot = self.be.shared.lock().unwrap().slots.get("dry_run").cloned();
+        let busy = self.frame_machine.as_ref().is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
+        d_slot.filter(|d| d.is_object() && !busy)
+    }
+
+    /// Whether the tool-change card shows its steps (a tool-change pause,
+    /// not folded with Hide steps).
+    pub(super) fn tc_steps_shown(&self, m: &MachineState) -> bool {
+        gate::tool_change_pause(m) && !self.tc_small
+    }
+
+    /// Facts, the fit-check warnings, start line, checks and outline.
     fn program_details(&mut self, ui: &mut egui::Ui, file: &Value, m: Option<&MachineState>) {
         self.program_facts(ui, file);
-        self.rotary_prompt(ui, file, m);
+        if let Some(d) = self.fit_slot() {
+            self.fit_warnings(ui, &d);
+        }
         if let Some(m) = m {
             ui.separator();
             self.run_details(ui, m, file);
@@ -237,7 +315,9 @@ impl App {
             let t = ui.label(RichText::new("PROGRAM").text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6));
             ui_kit::a11y::heading_named(&t, 2, "Program");
             right_aligned(ui, "program_header", |ui| {
-                let r = ui_kit::tone_btn_sized(ui, "Open…", Tone::Primary, load.allowed(), vec2(0.0, metrics::current().control_h));
+                // The main action only while nothing is loaded; then Run is.
+            let tone = if file.is_null() { Tone::Primary } else { Tone::Neutral };
+            let r = ui_kit::tone_btn_styled(ui, "Open…", tone, load.allowed(), vec2(0.0, metrics::current().control_h), egui::TextStyle::Button);
                 if load.explain(r).clicked() {
                     self.open_file_dialog();
                 }
@@ -363,7 +443,8 @@ impl App {
         // Key and value share one row height and centre line, so the small
         // key sits level with its mono value.
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(ui.text_style_height(&egui::TextStyle::Small));
-        egui::Grid::new("file_stats").num_columns(2).spacing(vec2(gap, space::XXS)).min_col_width(FACT_KEY_W).show(ui, |ui| {
+        // One text line per row: no control-height floor between the rows.
+        egui::Grid::new("file_stats").num_columns(2).spacing(vec2(gap, space::XS)).min_row_height(row_h).min_col_width(FACT_KEY_W).show(ui, |ui| {
             let kv = |ui: &mut egui::Ui, k: &str, v: String| {
                 ui.allocate_ui_with_layout(vec2(FACT_KEY_W, row_h), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_size(vec2(FACT_KEY_W, row_h));
@@ -399,12 +480,6 @@ impl App {
         if warn_n > 0 {
             ui.label(RichText::new(format!("{warn_n} lines need a look (see Info)")).text_style(egui::TextStyle::Small).color(T.warn));
         }
-        let d_slot = self.be.shared.lock().unwrap().slots.get("dry_run").cloned();
-        // The fit check is for the next run: hide it while a job runs.
-        let busy = self.frame_machine.as_ref().is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
-        if let Some(d) = d_slot.filter(|d| d.is_object() && !busy) {
-            self.fit_check(ui, &d);
-        }
         let c_slot = self.be.shared.lock().unwrap().slots.get("check_run").cloned();
         if let Some(c) = c_slot.filter(|d| d.is_object()) {
             let cm = &c["check_mode"];
@@ -421,34 +496,38 @@ impl App {
         }
     }
 
-    /// The fit check result: a summary line, blocking problems (each with a
-    /// fix where there is one) and warnings, the first few or all.
-    fn fit_check(&mut self, ui: &mut egui::Ui, d: &Value) {
+    /// The fit check's summary line and every blocking problem (each with
+    /// a fix where there is one). The all-clear is green only while the run
+    /// can start: when something else blocks it (the rotary setup), it is
+    /// dim and the Run reason line above says what.
+    fn fit_summary(&mut self, ui: &mut egui::Ui, d: &Value) {
         let ok = d["ok"].as_bool().unwrap_or(false);
         let blocking: Vec<Value> = d["blocking"].as_array().cloned().unwrap_or_default();
-        let warnings: Vec<Value> = d["warnings"].as_array().cloned().unwrap_or_default();
-        let c = if ok { T.ok } else { T.err };
-        let head = if ok {
-            match warnings.len() {
-                1 => "Fits the machine · 1 warning".to_string(),
-                w => format!("Fits the machine · {w} warnings"),
-            }
-        } else {
-            blocking_text(blocking.len())
+        let warnings = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
+        let held = self.frame_machine.as_ref().is_some_and(|m| !self.run_gate(m).allowed());
+        let (head, c) = match (ok, held) {
+            (true, false) => (fits_text(warnings), T.ok),
+            (true, true) => (fits_text(warnings), T.dim),
+            (false, _) => (blocking_text(blocking.len()), T.err),
         };
         ui.label(RichText::new(head).small().color(c));
-        let total = blocking.len() + warnings.len();
-        let shown = if self.dry_all { total } else { DRY_ROWS };
-        for (k, i) in blocking.iter().chain(warnings.iter()).enumerate().take(shown) {
+        for i in &blocking {
             let msg = i["message"].as_str().unwrap_or("");
-            if k >= blocking.len() {
-                ui.label(RichText::new(format!("· {msg}")).small().color(T.dim));
-                continue;
-            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("· {msg}")).small().color(T.err));
                 self.fit_fix(ui, i["id"].as_str().unwrap_or(""));
             });
+        }
+    }
+
+    /// The fit check's warnings, the first few or all.
+    fn fit_warnings(&mut self, ui: &mut egui::Ui, d: &Value) {
+        let warnings: Vec<Value> = d["warnings"].as_array().cloned().unwrap_or_default();
+        let total = warnings.len();
+        let shown = if self.dry_all { total } else { DRY_ROWS };
+        for i in warnings.iter().take(shown) {
+            let msg = i["message"].as_str().unwrap_or("");
+            ui.label(RichText::new(format!("· {msg}")).small().color(T.dim));
         }
         if total > DRY_ROWS {
             let text = if self.dry_all { "Show fewer".to_string() } else { format!("See all ({total})") };
@@ -462,7 +541,15 @@ impl App {
     fn fit_fix(&mut self, ui: &mut egui::Ui, id: &str) {
         let m = self.frame_machine.clone();
         if matches!(id, "not_homed" | "alarm") {
-            // Homing clears an alarm, so it is offered there too.
+            // Homing clears an alarm, so it is offered there too – but only
+            // where the alarm banner offers it as well (alarm 11): after a
+            // limit (1, 2) the banner's next step is to unlock and jog away,
+            // and two different next steps would contradict each other.
+            let code = m.as_ref().filter(|m| m.status.state == "Alarm").and_then(|m| m.alarm.as_ref().map(|a| a.code));
+            if code.is_some_and(|c| c != 11) {
+                ui.label(RichText::new("See the alarm banner").small().color(T.dim));
+                return;
+            }
             let alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm" && !gate::job_active(m));
             let g = m.as_ref().map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
             let g = if alarm { Gate::open() } else { g };
@@ -514,13 +601,13 @@ impl App {
                 (JobState::Paused, None) => {
                     match self.go_on(m) {
                         GoOn::ToolChange(g) => {
-                            if g.explain(tone_btn(ui, "Continue job", Tone::Ok, g.allowed())).on_hover_text("Leave the tool change and go on with the job").clicked() {
+                            if g.explain(tone_btn_lg(ui, "Continue job", Tone::Ok, g.allowed())).on_hover_text("Leave the tool change and go on with the job").clicked() {
                                 self.resume(m);
                             }
                         }
                         go => {
                             let g = go.gate().cloned().unwrap_or_else(Gate::open);
-                            if g.explain(tone_btn(ui, "Resume", Tone::Ok, g.allowed())).clicked() {
+                            if g.explain(tone_btn_lg(ui, "Resume", Tone::Ok, g.allowed())).clicked() {
                                 self.resume(m);
                             }
                         }
@@ -532,10 +619,10 @@ impl App {
                     // After a feed hold the job still runs: Resume (cycle
                     // start), the same as the top bar.
                     if let GoOn::Cycle(g) = self.go_on(m) {
-                        if g.explain(tone_btn(ui, "Resume", Tone::Ok, g.allowed())).on_hover_text("Resume from the hold (cycle start)").clicked() {
+                        if g.explain(tone_btn_lg(ui, "Resume", Tone::Ok, g.allowed())).on_hover_text("Resume from the hold (cycle start)").clicked() {
                             self.resume(m);
                         }
-                    } else if tone_btn(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: slow down and pause").clicked() {
+                    } else if tone_btn_lg(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: slow down and pause").clicked() {
                         // The same Hold as the top bar.
                         self.hold();
                     }
@@ -555,16 +642,23 @@ impl App {
                 _ => {
                     let g = self.run_gate(m);
                     let label = if self.start_line > 1 { format!("Run from line {}", self.start_line) } else { "Run".to_string() };
-                    if g.explain(tone_btn(ui, &label, Tone::Ok, g.allowed())).clicked() {
+                    if g.explain(tone_btn_lg(ui, &label, Tone::Ok, g.allowed())).clicked() {
                         self.start_run();
                     }
                 }
             }
         });
+        // Why Run is off, readable without hover (touch, gloves).
+        if !gate::job_active(m) {
+            let g = self.run_gate(m);
+            if !g.allowed() {
+                ui_kit::off_line(ui, "Run is off", g.reason());
+            }
+        }
         if let (true, Some(line)) = (self.skip_ask, rejected) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("Skip line {line}? The next moves run without it.")).color(T.warn));
-                if tone_btn(ui, "Yes, skip it", Tone::Warn, true).clicked() {
+                if tone_btn_lg(ui, "Yes, skip it", Tone::Warn, true).clicked() {
                     self.skip_line(m);
                 }
                 if ui_kit::btn_sm(ui, "Cancel", true).clicked() {
@@ -575,7 +669,7 @@ impl App {
     }
 
     fn stop_job_btn(&mut self, ui: &mut egui::Ui) {
-        if tone_btn(ui, "Stop job", Tone::Danger, true).on_hover_text("Stop sending the program; the machine stops at a safe point").clicked() {
+        if tone_btn_lg(ui, "Stop job", Tone::Danger, true).on_hover_text("Stop sending the program; the machine stops at a safe point").clicked() {
             self.be.call("job_stop", json!({}));
         }
     }
@@ -593,28 +687,41 @@ impl App {
         }
         let total = m.job.total_lines.max(1);
         let f = m.job.current_line.min(total) as f32 / total as f32;
-        let (word, color) = match js {
-            JobState::Running => ("Running", T.accent),
-            JobState::Paused => ("Paused", T.warn),
-            JobState::Stopping => ("Stopping", T.warn),
-            JobState::Completed => ("Finished", T.ok),
-            JobState::Stopped => ("Stopped", T.warn),
-            _ => ("Failed", T.err),
-        };
+        let (word, color) = progress_look(js);
         ui.add_space(space::XS);
         ui.add(egui::ProgressBar::new(f).desired_height(PROGRESS_H).fill(color).corner_radius(radius::PILL));
-        let rem = m.job.remaining_seconds.map(fmt_time).unwrap_or_else(|| "–".into());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{word} · line {}/{}", m.job.current_line, total)).text_style(egui::TextStyle::Small));
-            right_aligned(ui, "progress_times", |ui| {
-                ui.label(RichText::new(format!("{} · left {}", fmt_time(m.job.elapsed_seconds), rem)).monospace().color(T.dim));
-            });
-        });
+        // The time left and Big progress only mean something while the job
+        // goes on; after it ends they would be stale or dead.
+        let live = matches!(js, JobState::Running | JobState::Paused);
+        let state = format!("{word} · line {}/{}", m.job.current_line, total);
+        let times = if live {
+            let rem = m.job.remaining_seconds.map(fmt_time).unwrap_or_else(|| "–".into());
+            format!("{} · left {}", fmt_time(m.job.elapsed_seconds), rem)
+        } else {
+            fmt_time(m.job.elapsed_seconds)
+        };
+        progress_row(ui, &state, &times);
+        if self.narrow && live {
+            self.current_line_row(ui, m);
+        }
+        if !live {
+            return;
+        }
         let mut big = self.big_progress;
         let r = ui.checkbox(&mut big, RichText::new("Big progress").text_style(egui::TextStyle::Small)).on_hover_text("Distance mode: percent, time left, Hold and Stop job, large in the middle of the view");
         if r.changed() {
             self.big_progress = big;
             self.cfg_set(json!({ "big_progress": big }));
+        }
+    }
+
+    /// Stacked layout: the line being cut, under the progress bar (the
+    /// G-code list is further down the card there).
+    fn current_line_row(&self, ui: &mut egui::Ui, m: &MachineState) {
+        let n = m.job.current_line;
+        let line = self.program.lock().unwrap().as_ref().and_then(|p| p.lines.get(n.saturating_sub(1)).cloned());
+        if let Some(l) = line.filter(|_| n > 0) {
+            ui.add(egui::Label::new(RichText::new(format!("line {n}: {}", l.trim())).monospace().color(T.text)).truncate());
         }
     }
 
@@ -644,16 +751,16 @@ impl App {
                     ui.label(RichText::new("The next moves assume this line ran. Stop the job, or skip the line if you are sure.").text_style(egui::TextStyle::Small).color(T.dim));
                 }
                 Some(PauseReason::ToolChange { tool, line }) => {
-                    ui.horizontal_wrapped(|ui| {
-                        title(ui, format!("Tool change · T{tool} · line {line}"));
-                        if self.tc_small {
-                            if ui_kit::btn_sm(ui, "Show steps", true).clicked() {
-                                self.tc_small = false;
-                            }
-                        } else {
-                            ui.label(RichText::new("Follow the steps in the tool-change card.").text_style(egui::TextStyle::Small).color(T.dim));
+                    // Title and help on their own lines, like the other
+                    // pause reasons.
+                    title(ui, format!("Tool change · T{tool} · line {line}"));
+                    if self.tc_small {
+                        if ui_kit::btn_sm(ui, "Show steps", true).clicked() {
+                            self.tc_small = false;
                         }
-                    });
+                    } else {
+                        ui.label(RichText::new("Follow the steps in the tool-change card.").text_style(egui::TextStyle::Small).color(T.dim));
+                    }
                 }
                 Some(PauseReason::User) | None => {
                     title(ui, "Paused by you".into());
@@ -675,14 +782,15 @@ impl App {
             let l = ui.label(RichText::new("Start at line").text_style(egui::TextStyle::Small).color(T.dim));
             // Typed, not dragged: a drag would change the start by accident.
             ui.add(egui::DragValue::new(&mut self.start_line).range(1..=total.max(1)).speed(0.0)).labelled_by(l.id);
-            // After a stop, suggest a restart a little before the stop line.
-            if let Some(stop) = self.last_stop_line.filter(|_| !active) {
-                let s = stop.saturating_sub(10).max(1);
-                if ui_kit::btn_sm(ui, format!("Line {s}"), true).on_hover_text(format!("The last job stopped at line {stop}; start 10 lines earlier")).clicked() {
-                    self.start_line = s;
-                }
-            }
         });
+        // After a stop, suggest a restart a little before the stop line.
+        if let Some(stop) = self.last_stop_line.filter(|_| !active) {
+            let s = stop.saturating_sub(RESTART_BACK).max(1);
+            let text = format!("Start {RESTART_BACK} lines before the stop (line {s})");
+            if ui_kit::btn_sm(ui, text, true).on_hover_text(format!("The last job stopped at line {stop}")).clicked() {
+                self.start_line = s;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if idle_gate.explain(ui_kit::btn_sm(ui, "Check", idle_gate.allowed())).on_hover_text("Check the program fits the machine").clicked() {
                 self.be.fetch("dry_run", "job_dry_run", json!({}));
@@ -691,6 +799,9 @@ impl App {
                 self.be.fetch("check_run", "job_dry_run", json!({ "check": true }));
             }
         });
+        if !outline_gate.allowed() && !active {
+            ui_kit::off_line(ui, "Outline is off", outline_gate.reason());
+        }
         ui.horizontal_wrapped(|ui| {
             let r = outline_gate.explain(ui_kit::motion_btn(ui, "Outline", outline_gate.allowed()));
             if r.on_hover_text("Trace the program's outline at safe height").clicked() {
@@ -725,9 +836,10 @@ impl App {
     /// without scrolling.
     fn job_summary_inset(&mut self, ui: &mut egui::Ui) {
         if let Some(s) = self.job_summary.clone() {
+            // Stopped is a plain end (dim), not a warning like a pause.
             let (title, tone) = match s.0 {
                 JobState::Completed => ("Job finished", Tone::Ok),
-                JobState::Stopped => ("Job stopped", Tone::Warn),
+                JobState::Stopped => ("Job stopped", Tone::Neutral),
                 _ => ("Job failed", Tone::Danger),
             };
             ui_kit::inset(ui, tone, |ui| {
@@ -773,12 +885,14 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_height(row_h);
                     if is_cur {
-                        let row = ui.max_rect().expand2(vec2(space::XS, 1.0));
+                        let row = ui.max_rect().expand2(vec2(space::XS, space::XXS / 2.0));
                         ui.painter().rect_filled(row, radius::SM, T.accent_soft);
                         let bar = Rect::from_min_size(row.min, vec2(CURRENT_BAR_W, row.height()));
                         ui.painter().rect_filled(bar, 0.0, ui_kit::tone_color(Tone::Primary));
                     }
-                    let num_color = if is_cur { T.accent } else { T.dim };
+                    // The accent bar marks the current line; its number is
+                    // `text` (accent on the soft fill is below 4.5:1).
+                    let num_color = if is_cur { T.text } else { T.dim };
                     ui.allocate_ui_with_layout(vec2(gutter_w, row_h), Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(format!("{n}")).monospace().color(num_color));
                     });
@@ -814,7 +928,7 @@ impl App {
         let Some(mut ed) = self.editor.take() else { return };
         let mut open = true;
         let mut save: Option<Option<String>> = None;
-        egui::Window::new("Edit program").open(&mut open).default_size(vec2(640.0, 520.0)).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+        egui::Window::new("Edit program").open(&mut open).default_size(EDITOR_SIZE).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut ed.find).hint_text("Find").desired_width(180.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find"));

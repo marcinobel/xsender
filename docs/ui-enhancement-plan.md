@@ -90,6 +90,7 @@ Base 13 pt, ratio 1.125 (major second) for UI text, with an intentional jump for
 | `ty::MONO` | 12 | Plex Mono | 16 | G-code list, console, gutter (same size so baselines match) |
 | `ty::DRO` | 28 | Plex Mono | 32 | Work position (Comfortable) |
 | `ty::DRO_LG` | 44 | Plex Mono | 48 | Work position, "Big DRO" |
+| `ty::DRO_SM` | 21 | Plex Mono | 28 | Work position when the value is too long for its column (one size down, never clipped) |
 | `ty::DISPLAY` | 64 | Plex Mono | 72 | Distance-mode progress percent |
 
 Minimum text size anywhere is 11.5 (was 10.5). UI size choices become 85, 100, 115, 130, 150, 175, 200 %, and keyboard zoom is saved.
@@ -116,7 +117,7 @@ Surfaces and text (unchanged unless marked):
 | `accent_soft` | #174655 | #C9E8F0 | Selected fill (always paired with an accent stroke) |
 | `ok` (light changed) | #46C08A | #17704A | Text use – 6.55:1 dark panel, 5.00:1 light bar |
 | `warn` (light changed) | #E8A93C | #8A5600 | Text use – 7.27:1 dark panel, 5.06:1 light bar |
-| `err` | #EE5E5A | #C62F2B | Text use – 4.56:1 dark panel, 5.04:1 light panel |
+| `err` (light changed) | #EE5E5A | #C02B27 | Text use – 4.56:1 dark panel, 4.77:1 light bar (Stop now sits on the bar), 5.36:1 light panel |
 
 Action fills and their text colours (new; `Tone` maps to these pairs):
 
@@ -125,9 +126,9 @@ Action fills and their text colours (new; `Tone` maps to these pairs):
 | `Neutral` | #2A303A / #E1E5EA | 10.49 | #E9ECF0 / #1C222B | 13.50 |
 | `Primary` (accent) | #22A6C8 / #0E1116 | 6.62 | #0B6A83 / #FFFFFF | 6.17 |
 | `Ok` (Run, Resume, Allow) | #46C08A / #0E1116 | 8.26 | #17704A / #FFFFFF | 6.08 |
-| `Warn` (Hold, Pause, Unlock) | #E8A93C / #0E1116 | 9.16 | #8A5600 / #FFFFFF | 6.16 |
-| `Danger` (Stop job, Stop now in alarm, Deny-all) | #C4363A / #FFFFFF | 5.34 | #C62F2B / #FFFFFF | 5.46 |
-| `DangerOutline` (Stop now at rest, Stop jog) | transparent, 1.5 px #EE5E5A / #EE5E5A | 5.25 on bar | transparent, 1.5 px #C62F2B / #C62F2B | 5.04 on panel |
+| `Warn` (Hold, Pause, Unlock) | #E8A93C / #0E1116 | 9.16 | #E8A93C / #1C222B | 7.75 |
+| `Danger` (Stop job, Stop now in alarm) | #C4363A / #FFFFFF | 5.34 | #C62F2B / #FFFFFF | 5.46 |
+| `DangerOutline` (Stop now at rest, Stop jog) | transparent, 1.5 px #EE5E5A / #EE5E5A | 5.25 on bar | transparent, 1.5 px #C02B27 / #C02B27 | 4.77 on bar |
 
 Deliberate choice: in dark mode every fill carries near-black text, except Danger, which is a deeper red with white text. Stop is therefore the only white-on-colour button in the dark UI, so it stands out by shape, colour and text treatment at once.
 
@@ -169,7 +170,7 @@ Shop floor (high-visibility) overrides: `control_border` = `text` at 1.5 px, foc
 | Focus (keyboard) | global 2 px `accent` ring, 2 px outside, `R_SM+2` – shown only after Tab/arrow input ("focus-visible") | same ring, sits on the panel, not on the fill | same | ring plus 1.5 px accent border while editing |
 | Pressed | `pressed` fill, label offset 1 px down | fill darkened 12 % | `pressed` | – |
 | Selected | – | – | `accent_soft` fill + 1.5 px `accent` stroke + semibold + leading check glyph; AccessKit `selected`/`toggled` | – |
-| Disabled | transparent fill, 1 px `border`, text `dim` at 70 %; reason via `on_disabled_hover_text` (and on focus) | same as neutral disabled (never a grey filled box that looks available) | items `dim` 70 % | `field`, 1 px `border`, `dim` |
+| Disabled | transparent fill, 1 px `control_border`, text `dim` (at least 3:1; egui's own widgets fade to `DISABLED_ALPHA` 0.6, also at least 3:1); reason via `on_disabled_hover_text` (and on focus), plus one visible reason line per disabled group for touch (`ui_kit::off_line`; Run shows its first reason) | same as neutral disabled (never a grey filled box that looks available) | items `dim` 70 % | `field`, 1 px `border`, `dim` |
 | Error | – | – | – | 1.5 px `err` stroke + message line below in `err` with "!" glyph, AccessKit live assertive |
 | Loading | – | label replaced by spinner + verb ("Probing…") | – | – |
 | Success | inline "✓" + `ok` text for 2 s, or toast | | | |
@@ -266,7 +267,7 @@ Changes:
 - Toasts: anchored to `toast_anchor` (top-right of view rect under the toolbar; bottom-centre above the action bar in narrow), stacked, 3 px left tone bar, "Error:/Done:/Info:" prefix plus glyph, live region (assertive for errors), close button named "Dismiss notification", fade in BASE / out FAST. Error toasts are never dropped in "off" mode – they go to the banner or Notifications.
 - Error copy: `op_label(op)` and `humanize(err)` in `backend.rs` call sites used by toasts; raw text kept behind "Details" in Notifications.
 - Notifications window anchored under the bell, constrained to screen.
-- Approvals as `egui::Modal` with scrim: title "Agent wants to move the machine" (or the op's plain name), key-value block with target X/Y/Z in axis colours, from-position and distance, raw args in a collapsed "Details"; Deny (neutral outline, focused, left) and Allow (Ok, 110×36, right) `space::L` apart; Allow armed after 0.8 s and only while `machine_free`; "Deny all" when more than one; Enter = Deny, Shift+Enter = Allow inside the modal; AlertDialog role; ghost target and dashed path in the viewport through a new `Scene.preview` field.
+- Approvals as `egui::Modal` with scrim: title "Agent wants to move the machine" (or the op's plain name), key-value block with target X/Y/Z in axis colours, from-position and distance, raw args in a collapsed "Details"; Deny (neutral outline, focused, left) and Allow (Ok, the safety-cluster size 112×40 / 128×52, right) `space::L` apart; Allow armed after 0.8 s and only while `machine_free`; "Deny all" (neutral: denying is the safe choice) when more than one; Enter = Deny, Shift+Enter = Allow inside the modal; AlertDialog role; ghost target and dashed path in the viewport through a new `Scene.preview` field.
 - Narrow layout: program card run row pinned, rest scrolls; machine card scrolls; "Console" tab in the machine card (calls `console_body`) and a Console button in the view toolbar opening the pop-out; bottom action bar with the safety cluster.
 - Collapsed machine panel becomes a 40 px icon rail with one-click tabs; hide control is a sidebar icon at the panel's top-right.
 - Disconnected state: "Connect a machine" card in the machine panel (segmented Network/USB, host or port, Connect 36 px, last three targets as chips, Reconnect on start, simulator hint). Daemon missing: spinner, plain explanation, Copy command and Retry, same short message in the machine card.

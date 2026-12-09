@@ -10,23 +10,28 @@ use egui::{Align2, RichText};
 const NOTICES_W: f32 = 420.0;
 /// Height of the Notifications list before it scrolls.
 const NOTICES_LIST_H: f32 = 320.0;
-/// Unread badge on the bell.
+/// Unread badge on the bell, and how far its centre sits inside the bell's
+/// corner (so it is never cut by the window edge).
 const BADGE_R: f32 = 7.0;
+const BADGE_INSET: f32 = BADGE_R - space::XXS;
+/// With no bell drawn yet: the list's top, under the top bar.
+const NOTICES_TOP: f32 = 64.0;
 
 impl App {
     /// The bell in the top bar: opens the Notifications window. A badge
     /// counts notices that arrived since the window was last open – red when
     /// one of them is an error.
     pub(super) fn notice_button(&mut self, ui: &mut egui::Ui) {
-        let (n, unread, unread_err) = {
+        let (unread, unread_err) = {
             let s = self.be.shared.lock().unwrap();
             let new: Vec<_> = s.notices.iter().filter(|t| t.id > self.notices_seen).collect();
-            (s.notices.len(), new.len(), new.iter().any(|t| t.error))
+            (new.len(), new.iter().any(|t| t.error))
         };
-        // Name kept short and stable: the count is all notices in the list.
-        let r = ui_kit::icon_btn(ui, Icon::Bell, &format!("Notifications ({n})"), true);
+        // The name says what matters to a screen reader: the unread count.
+        let name = if unread > 0 { format!("Notifications, {unread} unread") } else { "Notifications, none unread".to_string() };
+        let r = ui_kit::icon_btn(ui, Icon::Bell, &name, true);
         if unread > 0 {
-            let c = r.rect.right_top() + egui::vec2(-2.0, 3.0);
+            let c = r.rect.right_top() + egui::vec2(-BADGE_INSET, BADGE_INSET);
             let fill = if unread_err { T.danger_fill } else { T.accent_fill };
             let fg = if unread_err { T.on_danger } else { T.on_accent };
             ui.painter().circle_filled(c, BADGE_R, fill);
@@ -54,7 +59,7 @@ impl App {
         let mut open = true;
         // Hangs under the bell and stays on screen.
         let bell = self.bell_rect;
-        let at = if bell.is_positive() { bell.right_bottom() + egui::vec2(0.0, space::S) } else { ctx.content_rect().right_top() + egui::vec2(-space::M, 64.0) };
+        let at = if bell.is_positive() { bell.right_bottom() + egui::vec2(0.0, space::S) } else { ctx.content_rect().right_top() + egui::vec2(-space::M, NOTICES_TOP) };
         egui::Window::new("Notifications")
             .open(&mut open)
             .default_width(NOTICES_W)

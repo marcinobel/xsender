@@ -47,19 +47,31 @@ fn shade(c: Color32, amount: f32) -> Color32 {
 
 /// A button whose fill, text and edge come from `tone` (the token pairs), so
 /// the label is always legible on its fill. Disabled buttons are an outline
-/// with dim text, never a grey box that looks available.
+/// with dim text, never a grey box that looks available. Body-size label;
+/// the safety cluster, run row and main actions use `tone_btn_lg`.
 pub fn tone_btn(ui: &mut Ui, text: &str, tone: Tone, enabled: bool) -> Response {
+    tone_btn_styled(ui, text, tone, enabled, vec2(TONE_MIN_W, layout::current().motion_h), egui::TextStyle::Button)
+}
+
+/// `tone_btn` with the large label (`ty::BUTTON_LG`): the run row and a
+/// card's main action.
+pub fn tone_btn_lg(ui: &mut Ui, text: &str, tone: Tone, enabled: bool) -> Response {
     tone_btn_sized(ui, text, tone, enabled, vec2(TONE_MIN_W, layout::current().motion_h))
 }
 
-/// `tone_btn` with a larger minimum size (safety cluster, approval buttons,
-/// the narrow action bar).
+/// `tone_btn_lg` with a larger minimum size (safety cluster, approval
+/// buttons, the narrow action bar).
 pub fn tone_btn_sized(ui: &mut Ui, text: &str, tone: Tone, enabled: bool, min: egui::Vec2) -> Response {
+    tone_btn_styled(ui, text, tone, enabled, min, ty::button_lg())
+}
+
+/// A tone button with a given minimum size and label style.
+pub fn tone_btn_styled(ui: &mut Ui, text: &str, tone: Tone, enabled: bool, min: egui::Vec2, style: egui::TextStyle) -> Response {
     let id = ui.next_auto_id();
     // Hover and press shading from the previous frame's response of this button.
     let (hovered, down) = ui.ctx().read_response(id).map(|r| (r.hovered(), r.is_pointer_button_down_on())).unwrap_or_default();
     let (fill, fg, stroke) = tone_look(tone, enabled, hovered, down);
-    let b = egui::Button::new(RichText::new(text).text_style(ty::button_lg()).color(fg))
+    let b = egui::Button::new(RichText::new(text).text_style(style).color(fg))
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(radius::SM))
@@ -74,19 +86,58 @@ pub fn tone_btn_sized(ui: &mut Ui, text: &str, tone: Tone, enabled: bool, min: e
 }
 
 /// Fill, text colour and edge of a tone button in its current state.
-/// Disabled is a quiet outline: no fill, `dim` text and a `control_border`
-/// edge, both at least 3:1 on the panels, so the button can still be found.
+/// Disabled is `disabled_look`.
 fn tone_look(tone: Tone, enabled: bool, hovered: bool, down: bool) -> (Color32, Color32, Stroke) {
+    if !enabled {
+        return disabled_look();
+    }
     let (fill, fg, stroke) = theme::solid(tone);
-    let fill = match (enabled, down, hovered) {
-        (false, ..) => Color32::TRANSPARENT,
-        (true, true, _) => shade(fill, -0.12),
-        (true, false, true) => shade(fill, 0.08),
+    let fill = match (down, hovered) {
+        (true, _) => shade(fill, -0.12),
+        (false, true) => shade(fill, 0.08),
         _ => fill,
     };
-    let fg = if enabled { fg } else { T.dim };
-    let stroke = if enabled { stroke } else { Stroke::new(1.0, T.control_border) };
     (fill, fg, stroke)
+}
+
+/// (fill, text, edge) of every disabled button: a quiet outline – no fill,
+/// full `dim` text and a `control_border` edge, both at least 3:1 on the
+/// panels – so it can still be found and never looks like an available,
+/// filled control.
+pub fn disabled_look() -> (Color32, Color32, Stroke) {
+    (Color32::TRANSPARENT, T.dim, Stroke::new(1.0, T.control_border))
+}
+
+/// Adds an egui button with the shared disabled look instead of egui's
+/// fade (which would dim it below 3:1).
+fn plain_btn(ui: &mut Ui, b: egui::Button, enabled: bool) -> Response {
+    let b = if enabled {
+        b
+    } else {
+        let (fill, _, stroke) = disabled_look();
+        b.fill(fill).stroke(stroke)
+    };
+    let alpha = ui.visuals().disabled_alpha;
+    ui.visuals_mut().disabled_alpha = 1.0;
+    let r = ui.add_enabled(enabled, b);
+    ui.visuals_mut().disabled_alpha = alpha;
+    r
+}
+
+/// `text` in `dim` when disabled (rich text keeps its other styling).
+fn plain_text(text: impl Into<WidgetText>, enabled: bool) -> WidgetText {
+    let t = text.into();
+    if enabled { t } else { t.color(T.dim) }
+}
+
+/// One visible line saying why a group of controls is off ("Jogging is
+/// off: wait until the machine stops moving"), for touch screens and
+/// gloves, where the hover tooltip never shows. `what` names the group.
+pub fn off_line(ui: &mut Ui, what: &str, reason: &str) -> Response {
+    let why = reason.get(..1).map(|c| c.to_lowercase() + &reason[1..]).unwrap_or_default();
+    let r = ui.label(RichText::new(format!("{what}: {why}")).text_style(egui::TextStyle::Small).color(T.warn));
+    a11y::live(&r, false);
+    r
 }
 
 /// `tone_btn_sized` with a key chord drawn in small text under the label
@@ -114,7 +165,9 @@ pub fn tone_btn_hint(ui: &mut Ui, text: &str, hint: Option<&str>, tone: Tone, en
         p.rect(rect, CornerRadius::same(radius::SM), fill, stroke, egui::StrokeKind::Inside);
         let top = rect.center().y - text_h / 2.0;
         p.galley(egui::pos2(rect.center().x - label.size().x / 2.0, top), label, fg);
-        p.galley(egui::pos2(rect.center().x - chord.size().x / 2.0, top + text_h - chord.size().y), chord, fg.gamma_multiply(0.85));
+        // Full colour: size and weight set the chord apart, not a fade that
+        // would drop it below 4.5:1 on the fill.
+        p.galley(egui::pos2(rect.center().x - chord.size().x / 2.0, top + text_h - chord.size().y), chord, fg);
     }
     r.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, text));
     let chord = hint.to_string();
@@ -125,19 +178,36 @@ pub fn tone_btn_hint(ui: &mut Ui, text: &str, hint: Option<&str>, tone: Tone, en
 /// A neutral button at the density's control height. Returns whether it was
 /// clicked.
 pub fn btn(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(0.0, layout::current().control_h))).clicked()
+    btn_h(ui, text, enabled, layout::current().control_h).clicked()
+}
+
+/// A neutral button at least `h` high, with the shared disabled look.
+pub fn btn_h(ui: &mut Ui, text: impl Into<WidgetText>, enabled: bool, h: f32) -> Response {
+    plain_btn(ui, egui::Button::new(plain_text(text, enabled)).min_size(vec2(0.0, h)), enabled)
+}
+
+/// A neutral button of at least `min`, with the shared disabled look.
+pub fn btn_sized(ui: &mut Ui, text: impl Into<WidgetText>, enabled: bool, min: egui::Vec2) -> Response {
+    plain_btn(ui, egui::Button::new(plain_text(text, enabled)).min_size(min), enabled)
 }
 
 /// A compact neutral button (secondary actions in rows), never shorter than
 /// the density's small control height.
 pub fn btn_sm(ui: &mut Ui, text: impl Into<WidgetText>, enabled: bool) -> Response {
-    ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(0.0, layout::current().small_h)))
+    btn_h(ui, text, enabled, layout::current().small_h)
 }
 
 /// A button for an action that moves the machine or changes zero: never
 /// shorter than the density's motion floor.
 pub fn motion_btn(ui: &mut Ui, text: impl Into<WidgetText>, enabled: bool) -> Response {
-    ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(0.0, layout::current().motion_h)))
+    btn_h(ui, text, enabled, layout::current().motion_h)
+}
+
+/// A framed toggle that stays pressed while `on` ("Go to…"), at least `h`
+/// high, with the shared disabled look.
+pub fn toggle_btn(ui: &mut Ui, on: bool, text: &str, enabled: bool, h: f32) -> Response {
+    let b = egui::Button::selectable(on, plain_text(text, enabled)).frame_when_inactive(true).min_size(vec2(0.0, h));
+    plain_btn(ui, b, enabled)
 }
 
 /// An icon-only button with an accessible name and a tooltip of the same
@@ -155,7 +225,7 @@ pub fn icon_btn(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> Response 
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, radius::SM, fill);
-        let color = if enabled { T.text } else { T.dim.gamma_multiply(0.7) };
+        let color = if enabled { T.text } else { T.dim };
         icons::paint(ui.painter(), rect.shrink(space::XS), icon, color);
     }
     r.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, name));
@@ -173,9 +243,33 @@ pub fn tip(r: Response, text: impl Into<WidgetText>) -> Response {
     if r.enabled() { r.on_hover_text(text) } else { r.on_disabled_hover_text(text) }
 }
 
+/// Whether the pointer was on the next widget `ui` adds, last frame (for
+/// a hover look that has to be chosen before the widget is added).
+fn next_hovered(ui: &Ui) -> bool {
+    ui.ctx().read_response(ui.next_auto_id()).is_some_and(|r| r.hovered())
+}
+
+/// A selectable button with the selected look of plan 1.7: a leading check
+/// glyph and strong text when `on` (the fill and accent edge come from the
+/// selection style); unselected it is `dim`, and `text` on hover.
+fn check_selectable(ui: &mut Ui, on: bool, label: &str, min: egui::Vec2, framed: bool) -> Response {
+    let text = RichText::new(label);
+    if !on {
+        let c = if next_hovered(ui) { T.text } else { T.dim };
+        return ui.add(egui::Button::selectable(false, text.color(c)).frame_when_inactive(framed).min_size(min));
+    }
+    let check = egui::IdSalt::new("selected_check");
+    let atoms = (egui::Atom::custom(check, vec2(CHECK_SIZE, CHECK_SIZE)), text.strong().color(T.text));
+    let r = egui::Button::selectable(true, atoms).min_size(min).atom_ui(ui);
+    if let Some(rect) = r.rect(check) {
+        icons::paint(ui.painter(), rect, Icon::Check, T.accent);
+    }
+    r.response
+}
+
 /// A row of mutually exclusive options on a shared track. Each option is a
-/// selectable button, so AccessKit reports which one is on. Returns true when
-/// the value changed.
+/// selectable button, so AccessKit reports which one is on; the selected one
+/// carries a check glyph. Returns true when the value changed.
 pub fn segmented<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V, &str)]) -> bool {
     let mut changed = false;
     egui::Frame::new()
@@ -188,9 +282,8 @@ pub fn segmented<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V
                 ui.spacing_mut().item_spacing.x = space::XXS;
                 for (v, label) in options {
                     let on = value == v;
-                    let text = if on { RichText::new(*label).strong().color(T.text) } else { RichText::new(*label).color(T.dim) };
-                    let b = egui::Button::selectable(on, text).min_size(vec2(0.0, layout::current().small_h));
-                    if ui.add(b).clicked() && !on {
+                    let r = check_selectable(ui, on, label, vec2(0.0, layout::current().small_h), false);
+                    if r.clicked() && !on {
                         *value = v.clone();
                         changed = true;
                     }
@@ -222,7 +315,7 @@ pub fn segmented_fill<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options:
                 for (v, label) in options {
                     let on = value == v;
                     let text = RichText::new(*label).text_style(egui::TextStyle::Small);
-                    let text = if on { text.strong().color(T.text) } else { text.color(T.dim) };
+                    let text = if on { text.strong().color(T.text) } else if next_hovered(ui) { text.color(T.text) } else { text.color(T.dim) };
                     let b = egui::Button::selectable(on, text).min_size(vec2(w, layout::current().small_h));
                     let r = ui.add_sized(vec2(w, layout::current().small_h), b);
                     if r.clicked() && !on {
@@ -268,18 +361,9 @@ pub fn field_warning(ui: &mut Ui, text: &str) -> Response {
 /// One option of a set (filter chips, single picks in a list): selected
 /// options carry a check glyph, the accent fill and the accent edge, so the
 /// state never rests on colour alone.
+/// Framed at rest too, so a toggle in a card body never reads as plain text.
 pub fn choice(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    let h = layout::current().small_h;
-    if !selected {
-        return ui.add(egui::Button::selectable(false, text).min_size(vec2(0.0, h)));
-    }
-    let check = egui::IdSalt::new("choice_check");
-    let atoms = (egui::Atom::custom(check, vec2(CHECK_SIZE, CHECK_SIZE)), RichText::new(text).strong());
-    let r = egui::Button::selectable(true, atoms).min_size(vec2(0.0, h)).atom_ui(ui);
-    if let Some(rect) = r.rect(check) {
-        icons::paint(ui.painter(), rect, Icon::Check, T.accent);
-    }
-    r.response
+    check_selectable(ui, selected, text, vec2(0.0, layout::current().small_h), true)
 }
 
 /// Height of the underline under the current (or hovered) tab.
@@ -342,7 +426,9 @@ pub fn tabs<V: PartialEq + Clone>(ui: &mut Ui, current: &V, items: &[(V, &str, &
                 let shown = if fit.short { *short } else { *label };
                 let on = current == v;
                 let text = RichText::new(shown).text_style(fit.style.clone());
-                let text = if on { text.strong().color(T.text) } else { text.color(T.dim) };
+                // Unselected tabs are dim at rest and `text` on hover (dim on
+                // the hover fill is below 4.5:1).
+                let text = if on { text.strong().color(T.text) } else if next_hovered(ui) { text.color(T.text) } else { text.color(T.dim) };
                 let fill = if on { T.accent_soft } else { Color32::TRANSPARENT };
                 let b = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).frame_when_inactive(on).corner_radius(CornerRadius { nw: radius::SM, ne: radius::SM, sw: 0, se: 0 });
                 let r = ui.add(b.min_size(vec2(0.0, layout::current().control_h)));
@@ -410,25 +496,34 @@ pub fn state_pill(ui: &mut Ui, label: &str, tone: Tone) -> Response {
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(radius::PILL))
-        .inner_margin(Margin::symmetric(space::M as i8 - 2, space::XXS as i8))
+        .inner_margin(Margin::symmetric((space::M - space::XXS) as i8, space::XXS as i8))
         .show(ui, |ui| ui.label(RichText::new(label).text_style(ty::button_lg()).color(fg)))
         .inner;
     a11y::name(&r, Role::Status, label);
+    // Running → Paused → Alarm is read out as it happens.
+    a11y::live(&r, false);
     r
 }
 
-/// A small tinted label (counts, "changed", pin states). Laid out as one
+/// Tint of a badge or chip fill: the tone at this strength over the surface.
+pub const BADGE_TINT: f32 = 0.18;
+/// Strength of a badge or chip edge.
+pub const BADGE_EDGE: f32 = 0.7;
+
+/// A small tinted label (counts, "changed", pin states). The tone is in the
+/// tint and the edge; the text is always `text`, which keeps 4.5:1 on every
+/// tint (small tone-coloured text on its own tint does not). Laid out as one
 /// piece, so in a wrapping row it moves to the next line instead of breaking
 /// its text.
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let rich = RichText::new(text).color(color).strong().text_style(egui::TextStyle::Small);
+    let rich = RichText::new(text).color(T.text).strong().text_style(egui::TextStyle::Small);
     let galley = WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small);
     let pad = vec2(space::S, space::XXS);
     let (rect, r) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect(rect, radius::PILL, color.gamma_multiply(0.18), Stroke::new(1.0, color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
-        p.galley(rect.min + pad, galley, color);
+        p.rect(rect, radius::PILL, color.gamma_multiply(BADGE_TINT), Stroke::new(1.0, color.gamma_multiply(BADGE_EDGE)), egui::StrokeKind::Inside);
+        p.galley(rect.min + pad, galley, T.text);
     }
     r.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, text));
     r

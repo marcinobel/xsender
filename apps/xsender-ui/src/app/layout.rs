@@ -98,7 +98,7 @@ fn toolbar_in(left: f32, right: f32, top: f32, h: f32) -> Rect {
 }
 
 fn toolbar_h(i: &LayoutInput) -> f32 {
-    metrics::of(i.density).control_h + 8.0
+    metrics::of(i.density).control_h + crate::theme::space::S
 }
 
 fn wide(i: LayoutInput, top_bar: Rect, rail: Rect, status_bar: Rect, view: Rect, top: f32) -> LayoutRects {

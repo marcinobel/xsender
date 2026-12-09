@@ -32,6 +32,17 @@ const RECENT_TARGETS: usize = 3;
 const DAEMON_CMD: &str = "xsender daemon";
 /// State rail pulse in alarm: cycles per second.
 const PULSE_HZ: f32 = 0.8;
+/// The wordmark's square and the inset of the cross drawn in it.
+const BRAND: f32 = 16.0;
+const BRAND_INSET: f32 = 4.0;
+/// The connection pill's status dot: its slot and radius.
+const LINK_DOT: f32 = 10.0;
+const LINK_DOT_R: f32 = 4.5;
+/// The status bar's state dot and its icons.
+const STATUS_DOT: f32 = 8.0;
+const STATUS_ICON: f32 = 14.0;
+/// Height of the "Drop to open" line on the drop overlay.
+const DROP_TEXT_H: f32 = 40.0;
 
 /// Connect arguments for a target, as `connect` takes them.
 pub(super) fn connect_args(t: &xsender_core::Target) -> Value {
@@ -46,11 +57,13 @@ fn target_name(args: &Value) -> String {
     args["tcp"].as_str().or(args["port"].as_str()).unwrap_or("").to_string()
 }
 
-/// A clickable pill (rotary and agent chips): tinted fill, tone edge.
+/// A clickable pill (rotary and agent chips): tinted fill, tone edge, and
+/// the label in `text` – like `ui_kit::badge`, the tone-coloured label is
+/// below 4.5:1 on its own tint.
 fn chip_btn(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).text_style(egui::TextStyle::Small).strong().color(color))
-        .fill(color.gamma_multiply(0.18))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))
+    let b = egui::Button::new(RichText::new(text).text_style(egui::TextStyle::Small).strong().color(T.text))
+        .fill(color.gamma_multiply(ui_kit::BADGE_TINT))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(ui_kit::BADGE_EDGE)))
         .corner_radius(radius::PILL)
         .min_size(vec2(0.0, metrics::current().small_h));
     ui.add(b)
@@ -121,10 +134,11 @@ impl App {
 
     fn brand(&mut self, ui: &mut egui::Ui, compact: bool) {
         // Wordmark: our own, plain.
-        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(BRAND, BRAND), egui::Sense::hover());
         ui.painter().rect_filled(r, radius::SM, T.accent);
-        ui.painter().line_segment([r.left_top() + vec2(4.0, 4.0), r.right_bottom() - vec2(4.0, 4.0)], Stroke::new(2.0, T.bar));
-        ui.painter().line_segment([r.right_top() + vec2(-4.0, 4.0), r.left_bottom() + vec2(4.0, -4.0)], Stroke::new(2.0, T.bar));
+        let i = BRAND_INSET;
+        ui.painter().line_segment([r.left_top() + vec2(i, i), r.right_bottom() - vec2(i, i)], Stroke::new(2.0, T.bar));
+        ui.painter().line_segment([r.right_top() + vec2(-i, i), r.left_bottom() + vec2(i, -i)], Stroke::new(2.0, T.bar));
         if !compact {
             ui.label(RichText::new("xsender").text_style(ty::title()).strong());
         }
@@ -134,8 +148,8 @@ impl App {
     /// not connected it opens the machine panel, where the connect card is.
     fn connection_pill(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>) {
         let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
-        let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-        ui.painter().circle_filled(r.center(), 4.5, if connected.is_some() { T.ok } else { T.dim });
+        let (r, _) = ui.allocate_exact_size(vec2(LINK_DOT, LINK_DOT), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), LINK_DOT_R, if connected.is_some() { T.ok } else { T.dim });
         let Some(m) = connected else {
             let r = ui.add(egui::Button::new(RichText::new("No machine").color(T.dim)).frame(false));
             if ui_kit::tip(r, "Open the connect card in the machine panel").clicked() {
@@ -149,8 +163,10 @@ impl App {
         let job_on = gate::job_active(m);
         ui.scope(|ui| {
             ui.set_max_width(PILL_TEXT_W);
-            // A long target or firmware string ends in "…"; the tooltip has it all.
-            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate();
+            // Always this wide, so the bar never shifts when the text
+            // changes; a long target or firmware string ends in "…" and the
+            // tooltip has it all.
+            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate().min_size(vec2(PILL_TEXT_W, 0.0));
             let r = ui_kit::tip(ui.add(b), format!("{text}\nOpen for Disconnect"));
             egui::Popup::menu(&r).show(|ui| {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
@@ -373,8 +389,12 @@ impl App {
                         ui.label(RichText::new(t).monospace().small().color(T.text));
                     };
                     let st = if m.connection.state == ConnState::Connected { m.status.state.as_str() } else { "Disconnected" };
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, theme::state_color(st));
+                    // The dot takes the derived state's colour (the same as
+                    // the pill and the rail), so a paused job never shows a
+                    // green dot next to an amber pill.
+                    let (_, tone) = gate::display_state(m);
+                    let (r, _) = ui.allocate_exact_size(vec2(STATUS_DOT, STATUS_DOT), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), STATUS_DOT / 2.0, ui_kit::tone_color(tone));
                     caption(ui, "Controller");
                     ui.label(RichText::new(st).small().color(T.text));
                     ui.separator();
@@ -409,7 +429,7 @@ impl App {
                         let ask = status.as_ref().map(|s| s["policy"]["agent_confirm_motion"].as_bool().unwrap_or(true)).unwrap_or(true);
                         let (txt, c) = if ask { ("Agents ask before moving", T.text) } else { ("Agents move without asking", T.warn) };
                         ui.label(RichText::new(txt).small().color(c));
-                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
                         crate::ui_kit::icons::paint(ui.painter(), r, Icon::Shield, c);
                         // Protective rules that are off, in warn; a click opens Settings › Safety.
                         let off = super::rules_off(status.as_ref().map(|s| &s["policy"]).filter(|_| m.connection.state == ConnState::Connected), &self.cfg());
@@ -419,7 +439,7 @@ impl App {
                             let r = ui.add(egui::Label::new(RichText::new(&text).small().color(T.warn)).sense(egui::Sense::click()));
                             let name = format!("Safety rules off: {}. Open Safety settings", off.join(", "));
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                            let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                            let (ir, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
                             crate::ui_kit::icons::paint(ui.painter(), ir, Icon::Warning, T.warn);
                             if crate::ui_kit::tip(r, "Safety rules that are turned off. Click to open Settings › Safety").clicked() {
                                 self.switch_tab(Tab::Settings);
@@ -485,7 +505,7 @@ impl App {
             }
             let busy = self.be.busy("connect");
             let w = ui.available_width();
-            if tone_btn_sized(ui, if busy { "Connecting…" } else { "Connect" }, Tone::Primary, !busy, vec2(w, 36.0)).clicked() {
+            if tone_btn_sized(ui, if busy { "Connecting…" } else { "Connect" }, Tone::Primary, !busy, vec2(w, metrics::current().motion_h)).clicked() {
                 let args = if self.use_tcp { json!({ "tcp": self.tcp }) } else { json!({ "port": self.port, "baud": self.baud }) };
                 self.connect(args);
             }
@@ -574,7 +594,7 @@ impl App {
     pub(super) fn daemon_card(&mut self, ctx: &egui::Context) {
         let Some(err) = self.be.shared.lock().unwrap().daemon_error.clone() else { return };
         let frame = theme::card_frame().shadow(elevation::e3()).inner_margin(egui::Margin::same(space::L as i8));
-        egui::Area::new(Id::unique("daemon")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(Order::Foreground).accessible_name("Daemon status").show(ctx, |ui| {
+        egui::Area::new(Id::unique("daemon")).anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO).order(Order::Foreground).accessible_name("Daemon status").show(ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_max_width(DAEMON_CARD_W);
                 ui.horizontal(|ui| {
@@ -619,7 +639,7 @@ impl App {
         egui::Area::new(Id::unique("drop_overlay")).fixed_pos(view.min).order(Order::Foreground).interactable(false).show(ctx, |ui| {
             let r = view.shrink(space::M);
             ui.painter().rect(r, radius::LG, T.panel.gamma_multiply(0.85), Stroke::new(2.0, c), egui::StrokeKind::Inside);
-            ui.put(Rect::from_center_size(r.center(), vec2(r.width(), 40.0)), egui::Label::new(RichText::new(text).text_style(ty::heading()).color(c)));
+            ui.put(Rect::from_center_size(r.center(), vec2(r.width(), DROP_TEXT_H)), egui::Label::new(RichText::new(text).text_style(ty::heading()).color(c)));
         });
     }
 

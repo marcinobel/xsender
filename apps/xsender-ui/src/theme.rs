@@ -123,13 +123,15 @@ pub const LIGHT: Tokens = Tokens {
     grid_major: rgb(0xB4BDC9),
     ok: rgb(0x17704A),
     warn: rgb(0x8A5600),
-    err: rgb(0xC62F2B),
+    // Darker than the danger fill: the Stop now outline text sits on `bar`.
+    err: rgb(0xC02B27),
     accent_fill: rgb(0x0B6A83),
     on_accent: rgb(0xFFFFFF),
     ok_fill: rgb(0x17704A),
     on_ok: rgb(0xFFFFFF),
-    warn_fill: rgb(0x8A5600),
-    on_warn: rgb(0xFFFFFF),
+    // Amber like the dark theme, so Hold reads as a warning, not brown.
+    warn_fill: rgb(0xE8A93C),
+    on_warn: rgb(0x1C222B),
     danger_fill: rgb(0xC62F2B),
     on_danger: rgb(0xFFFFFF),
     axis: [rgb(0xC62F2B), rgb(0x176F45), rgb(0x1F5FD0)],
@@ -339,7 +341,11 @@ pub mod ty {
     pub const HEADING: f32 = 17.0;
     /// G-code list, console, gutter.
     pub const MONO: f32 = 12.0;
-    /// Work position in the compact control card (until the card redesign).
+    /// Line height of `MONO` text (console and G-code rows).
+    pub const MONO_LINE: f32 = 16.0;
+    /// Work position when the value is too long for its column at `DRO`
+    /// (four integer digits, or four decimals): the whole value steps down
+    /// one size instead of being cut.
     pub const DRO_SM: f32 = 21.0;
     /// Work position.
     pub const DRO: f32 = 28.0;
@@ -485,6 +491,10 @@ pub mod layout {
         pub focus_stroke: f32,
         /// Card padding.
         pub card_pad: i8,
+        /// The DRO's Set 0 button (its height is the motion floor).
+        pub set0: Vec2,
+        /// Narrowest jog step button (Shop floor: a gloved finger).
+        pub step_w: f32,
     }
 
     pub const COMFORTABLE: Metrics = Metrics {
@@ -505,6 +515,8 @@ pub mod layout {
         control_stroke: 1.0,
         focus_stroke: 2.0,
         card_pad: 12,
+        set0: Vec2::new(64.0, 32.0),
+        step_w: 32.0,
     };
 
     pub const SHOP_FLOOR: Metrics = Metrics {
@@ -525,6 +537,8 @@ pub mod layout {
         control_stroke: 1.5,
         focus_stroke: 3.0,
         card_pad: 12,
+        set0: Vec2::new(72.0, 44.0),
+        step_w: 44.0,
     };
 
     pub fn of(d: Density) -> &'static Metrics {
@@ -554,6 +568,8 @@ pub fn card_frame() -> egui::Frame {
 }
 
 pub const MONO: &str = "plex-mono";
+/// How far egui fades a disabled plain widget.
+pub const DISABLED_ALPHA: f32 = 0.6;
 const SEMIBOLD: &str = "semibold";
 
 pub fn apply(ctx: &egui::Context) {
@@ -626,11 +642,12 @@ fn style(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = T.hover;
     v.widgets.hovered.bg_stroke = control;
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, T.text);
-    // egui draws pressed and keyboard-focused widgets with the `active` style:
-    // pressed fill plus the focus ring colour and width.
+    // egui draws pressed widgets with the `active` style: the pressed fill
+    // only. Keyboard focus gets the one global ring (`ui_kit::a11y`), so a
+    // click never looks like focus or selection.
     v.widgets.active.bg_fill = T.pressed;
     v.widgets.active.weak_bg_fill = T.pressed;
-    v.widgets.active.bg_stroke = Stroke::new(m.focus_stroke, T.accent);
+    v.widgets.active.bg_stroke = control;
     v.widgets.active.fg_stroke = Stroke::new(1.0, T.text);
     v.widgets.open.bg_fill = T.pressed;
     v.widgets.open.weak_bg_fill = T.pressed;
@@ -639,8 +656,9 @@ fn style(ctx: &egui::Context) {
     v.selection.bg_fill = T.accent_soft;
     v.selection.stroke = Stroke::new(1.5, T.accent);
     // Disabled widgets fade with the panel instead of looking like a filled,
-    // available control.
-    v.disabled_alpha = 0.45;
+    // available control, but their text keeps at least 3:1 (checked in
+    // `tests/ui_theme.rs`). The `ui_kit` buttons draw their own disabled look.
+    v.disabled_alpha = DISABLED_ALPHA;
     v.window_corner_radius = CornerRadius::same(radius::LG);
     v.menu_corner_radius = CornerRadius::same(radius::MD);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.hovered] {

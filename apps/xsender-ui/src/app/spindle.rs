@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use xsender_core::protocol::Firmware;
 use xsender_core::state::{ConnState, MachineState};
 
+/// Laser off and the spindle's main buttons.
+const LASER_OFF_W: f32 = 96.0;
+const SPINDLE_BTN_W: f32 = 112.0;
+
 impl App {
     pub(super) fn spindle_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let cfg = self.cfg();
@@ -25,15 +29,19 @@ impl App {
         let a = &m.status.accessories;
         ui.horizontal(|ui| {
             section(ui, if laser { "Laser" } else { "Spindle" });
-            ui.add_space(8.0);
-            // Switch between spindle and laser ($32, ranges and offset follow).
-            for (on, l) in [(false, "Spindle"), (true, "Laser")] {
-                let r = ui.add_enabled(free.allowed(), egui::Button::new(RichText::new(l).small()).selected(laser == on));
-                if free.explain(r).clicked() && laser != on {
-                    self.be.call_toast("laser_mode", json!({ "enabled": on }), if on { "Laser mode on" } else { "Spindle mode on" });
-                }
+            ui.add_space(space::S);
+            // Switch between spindle and laser ($32, ranges and offset
+            // follow): one shared track, like every other set of options.
+            let mut on = laser;
+            let r = ui.add_enabled_ui(free.allowed(), |ui| ui_kit::segmented(ui, &mut on, &[(false, "Spindle"), (true, "Laser")]));
+            free.explain(r.response);
+            if r.inner && on != laser {
+                self.be.call_toast("laser_mode", json!({ "enabled": on }), if on { "Laser mode on" } else { "Spindle mode on" });
             }
         });
+        if connected && !free.allowed() {
+            ui_kit::off_line(ui, "Spindle and laser switch is off", free.reason());
+        }
 
         // Spindle choice on grblHAL boards with more than one.
         let job_on = matches!(m.job.state, xsender_core::state::JobState::Running | xsender_core::state::JobState::Paused);
@@ -69,7 +77,7 @@ impl App {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.laser_power }));
                 }
                 ui.add_space(space::M - ui.spacing().item_spacing.x);
-                let r = outline_btn(ui, Some(Icon::Stop), "Laser off", "Laser off", T.err, vec2(96.0, metrics::current().control_h), connected);
+                let r = outline_btn(ui, Some(Icon::Stop), "Laser off", "Laser off", T.err, vec2(LASER_OFF_W, metrics::current().control_h), connected);
                 if ui_kit::tip(r, "Laser off (M5)").clicked() {
                     self.be.call("spindle", json!({ "state": "off" }));
                 }
@@ -104,7 +112,7 @@ impl App {
                 }
                 // Off is a stop: red, and kept apart from the start buttons.
                 ui.add_space(space::M - ui.spacing().item_spacing.x);
-                let size = vec2(112.0, metrics::current().control_h);
+                let size = vec2(SPINDLE_BTN_W, metrics::current().control_h);
                 let r = outline_btn(ui, Some(Icon::Stop), "Stop spindle", "Stop spindle", T.err, size, connected);
                 if ui_kit::tip(r, "Spindle off (M5)").clicked() {
                     self.be.call("spindle", json!({ "state": "off" }));

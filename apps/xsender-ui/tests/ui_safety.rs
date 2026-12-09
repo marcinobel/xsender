@@ -123,8 +123,9 @@ fn tool_change_continues_only_when_ready() {
     let m = paused(PauseReason::ToolChange { tool: 2, line: 9 });
     let mut h = loaded(Tab::Control, &m, fits());
     tc(&mut h, json!(["change", "set_z"]), json!(["change"]));
-    // The run row and the top bar both offer Continue job, both waiting.
-    let row = get_within(&h, "Program panel", "Continue job");
+    // The tool-change card and the top bar both offer Continue job, both
+    // waiting.
+    let row = get_within(&h, "Tool change card", "Continue job");
     assert!(row.accesskit_node().is_disabled());
     assert_eq!(h.get_all_by_label("Continue job").count(), 2);
     assert!(h.query_by_label("Resume").is_none());
@@ -140,7 +141,7 @@ fn tool_change_continues_only_when_ready() {
     assert_eq!(h.get_all_by_label_contains("Finish the last tool-change step first").count(), 1);
 
     tc(&mut h, json!(["change", "set_z"]), json!(["change", "set_z"]));
-    get_within(&h, "Program panel", "Continue job").click();
+    get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "toolchange_continue"), vec![json!({})]);
     assert!(calls(&h, "job_resume").is_empty());
@@ -323,7 +324,10 @@ fn a_blocking_fit_check_disables_run_and_says_why() {
 #[test]
 fn console_asks_before_sending_motion_during_a_job() {
     let mut h = loaded(Tab::Control, &running(), fits());
-    h.get_by_label("A job is running: commands run between job lines.");
+    // The state word comes from the pill's derived state ("Running", not
+    // "running" while paused).
+    h.get_by_label_contains("A job is active (Running");
+    h.get_by_label_contains("): commands run between job lines.");
     let field = h.get_by_role_and_label(Role::TextInput, "Console command");
     field.focus();
     field.type_text("G0 X10");
@@ -453,8 +457,8 @@ fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
     stopped.status.state = "Idle".into();
     stopped.job.current_line = 13;
     set_status(&mut h, with_file(&stopped));
-    reveal(&mut h, "Line 3");
-    h.get_by_label("Line 3").click();
+    reveal(&mut h, "Start 10 lines before the stop (line 3)");
+    h.get_by_label("Start 10 lines before the stop (line 3)").click();
     h.run_steps(2);
     h.get_by_label("Run from line 3").click();
     h.run_steps(2);
@@ -534,4 +538,40 @@ fn console_asks_before_an_axis_word_during_a_paused_job() {
         h.get_by_label("Don't send").click();
         h.run_steps(2);
     }
+}
+
+#[test]
+fn run_says_why_it_is_off_without_hover() {
+    let dry = json!({ "ok": false, "blocking": [{ "id": "out_of_bounds_x", "message": "X goes 12 mm past the right end" }], "warnings": [] });
+    let h = loaded(Tab::Control, &machine("Idle"), dry);
+    assert!(disabled(&h, "Run"));
+    // Touch and gloves have no hover: the first reason is a visible line.
+    let line = h.get_by_label("Run is off: x goes 12 mm past the right end").rect();
+    assert!(rect_of(&h, "Program panel").contains_rect(line), "{line:?} in the program card");
+}
+
+#[test]
+fn after_a_limit_alarm_the_program_card_follows_the_banner() {
+    let mut m = machine("Alarm");
+    m.alarm = Some(xsender_core::state::AlarmInfo { code: 1, title: "Hard limit".into(), help: String::new() });
+    let dry = json!({ "ok": false, "blocking": [{ "id": "alarm", "message": "The machine is in alarm" }], "warnings": [] });
+    let h = loaded(Tab::Control, &m, dry);
+    // The banner's one next step (unlock and jog away); the card does not
+    // offer a different one.
+    h.get_by_label("Unlock and jog away");
+    assert!(h.query_by_label("Home now").is_none(), "no second, different next step");
+    let line = h.get_by_label("See the alarm banner").rect();
+    assert!(rect_of(&h, "Program panel").contains_rect(line), "{line:?} in the program card");
+}
+
+#[test]
+fn a_stopped_job_is_a_plain_end_not_a_pause() {
+    let mut m = running();
+    m.job.state = JobState::Stopped;
+    m.status.state = "Idle".into();
+    let h = loaded(Tab::Control, &m, fits());
+    h.get_by_label_contains("Stopped · line 3/6");
+    // No time left and no Big progress after the end.
+    assert!(h.query_all_by_label_contains(" · left ").next().is_none(), "no stale time left");
+    assert!(h.query_by_label("Big progress").is_none(), "no dead control");
 }

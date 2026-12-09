@@ -4,7 +4,13 @@
 use crate::ui_kit;
 use super::{btn, App};
 use crate::backend::Shared;
-use crate::theme::{section, T};
+use crate::theme::{radius, section, space, T};
+
+/// The finished-versus-stopped bar: widest, and its height.
+const SPLIT_BAR_W: f32 = 320.0;
+const SPLIT_BAR_H: f32 = 12.0;
+/// Key–value grids: column gap and row gap.
+const GRID_GAP: egui::Vec2 = vec2(space::M, space::XS);
 use egui::{vec2, RichText, Sense, Stroke};
 use serde_json::{json, Value};
 
@@ -66,7 +72,7 @@ impl App {
             return;
         };
         section(ui, "Jobs");
-        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("stats").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("stats").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
             row(ui, "Jobs run", s["jobs"].to_string());
             row(ui, "Cutting time", fmt_dur(s["cutting_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Average job", fmt_dur(s["average_seconds"].as_f64().unwrap_or(0.0)));
@@ -77,19 +83,19 @@ impl App {
         let done = s["completed"].as_f64().unwrap_or(0.0);
         let other = s["cancelled_or_failed"].as_f64().unwrap_or(0.0);
         if done + other > 0.0 {
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(320.0), 12.0), Sense::hover());
+            ui.add_space(space::S);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(SPLIT_BAR_W), SPLIT_BAR_H), Sense::hover());
             let split = r.min.x + r.width() * (done / (done + other)) as f32;
             let p = ui.painter();
-            p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(split, r.max.y)), 3.0, T.ok);
-            p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, r.min.y), r.max), 3.0, T.warn);
-            p.rect_stroke(r, 3.0, Stroke::new(1.0, T.border), egui::StrokeKind::Inside);
+            p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(split, r.max.y)), radius::SM, T.ok);
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, r.min.y), r.max), radius::SM, T.warn);
+            p.rect_stroke(r, radius::SM, Stroke::new(1.0, T.border), egui::StrokeKind::Inside);
             ui.label(RichText::new(format!("{done} finished · {other} stopped or failed")).small());
         }
         let per = s["per_machine"].as_array().cloned().unwrap_or_default();
         if !per.is_empty() {
             section(ui, "Per machine");
-            egui::Grid::new("per_machine").num_columns(3).striped(true).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
+            egui::Grid::new("per_machine").num_columns(3).striped(true).spacing(GRID_GAP).show(ui, |ui| {
                 for m in per {
                     ui.label(RichText::new(m["machine"].as_str().unwrap_or("")).small());
                     ui.label(format!("{} jobs", m["jobs"]));
@@ -102,7 +108,7 @@ impl App {
             section(ui, "Machine setup");
             let yes = |v: &Value| if v == &json!(true) { "on".to_string() } else { "off".to_string() };
             let mm = |v: &Value| v.as_array().map(|a| a.iter().map(|x| x.as_f64().map(|f| format!("{f:.0}")).unwrap_or("?".into())).collect::<Vec<_>>().join(" × ")).unwrap_or_default();
-            egui::Grid::new("msum").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+            egui::Grid::new("msum").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
                 row(ui, "Axes", m["axes"].as_str().unwrap_or("").to_string());
                 row(ui, "Travel", format!("{} mm", mm(&m["travel_mm"])));
                 row(ui, "Soft limits", yes(&m["soft_limits"]));
@@ -142,7 +148,7 @@ impl App {
                 continue;
             }
             egui::ScrollArea::vertical().id_salt(kind).max_height(180.0).show(ui, |ui| {
-                egui::Grid::new(format!("hist_{kind}")).num_columns(4).striped(true).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
+                egui::Grid::new(format!("hist_{kind}")).num_columns(4).striped(true).spacing(GRID_GAP).show(ui, |ui| {
                     for e in rows {
                         ui.label(RichText::new(xsender_core::config::utc_stamp(e["at"].as_u64().unwrap_or(0))).small().color(T.dim));
                         ui.label(RichText::new(e["name"].as_str().unwrap_or("")).small());
@@ -235,7 +241,7 @@ impl App {
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
         section(ui, "About xsender");
-        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("about").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("about").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
             row(ui, "Version", env!("CARGO_PKG_VERSION").to_string());
             row(ui, "License", env!("CARGO_PKG_LICENSE").to_string());
             row(ui, "Data folder", xsender_core::config::home_dir().display().to_string());

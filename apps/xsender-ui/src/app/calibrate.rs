@@ -9,6 +9,9 @@ use crate::theme::T;
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 
+/// The helper jog buttons (X−, X+ …).
+const HELPER_JOG: egui::Vec2 = vec2(34.0, 22.0);
+
 pub struct Tuning {
     pub axis: char,
     pub distance: f64,
@@ -56,7 +59,7 @@ impl App {
                 for (s, sign) in [("−", -1.0), ("+", 1.0)] {
                     let t = format!("{ax}{s}");
                     let label = format!("Helper jog {t}");
-                    let r = ui.add_enabled(jog.allowed(), egui::Button::new(&t).min_size(vec2(34.0, 22.0)));
+                    let r = ui.add_enabled(jog.allowed(), egui::Button::new(&t).min_size(HELPER_JOG));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, jog.allowed(), &label));
                     if jog.explain(r).clicked() {
                         let mut a = json!({ "feed": 1000.0 });

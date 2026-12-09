@@ -125,7 +125,7 @@ impl App {
                 });
             };
             pick(ui, "Pattern", "pattern", &[("zigzag", "Zigzag"), ("spiral", "Spiral")]);
-            pick(ui, "Start point", "start", &[("lower_left", "Lower-left corner"), ("center", "Centre")]);
+            pick(ui, "Start point", "start", &[("lower_left", "Lower left"), ("center", "Centre")]);
             pick(ui, "Passes along", "direction", &[("x", "X"), ("y", "Y")]);
             form_row(ui, "Coolant", |ui| {
                 for (k, text) in [("flood", "Flood"), ("mist", "Mist")] {

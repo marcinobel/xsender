@@ -10,9 +10,8 @@ use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::state::{JobState, MachineState, PauseReason};
 
-/// Tool-change card width (narrower when the view is), and its floor.
+/// Tool-change card width (narrower when the free view column is).
 const TC_CARD_W: f32 = 420.0;
-const TC_CARD_MIN_W: f32 = 300.0;
 /// Height of the step's main button.
 const TC_MAIN_H: f32 = 40.0;
 /// Step dot diameter.
@@ -197,11 +196,14 @@ impl App {
         self.be.call_then("toolchange_continue", json!({}), None, Some(refresh));
     }
 
-    /// The tool change as a focused floating card in the middle of the view,
-    /// never above the view toolbar or the alert banner: progress dots, the
-    /// current step with one main button, Redo, a small Z jog, Continue and
-    /// Stop job. "Hide steps" folds it into a line in the program card. Its
-    /// rect goes to `tc_rect`, so the pop-ups stack clear of it.
+    /// The tool change as a focused floating card in the free view column,
+    /// never over the view toolbar, the alert banner or any card: progress
+    /// dots, the current step with one main button, Redo, a small Z jog,
+    /// then Continue job and Stop job pinned at its foot. The card never
+    /// grows past the free region (in the stacked layout: down to the
+    /// machine card); the steps scroll instead. "Hide steps" folds it into a
+    /// line in the program card. Its rect goes to `tc_rect`, so the pop-ups
+    /// stack clear of it.
     pub(super) fn toolchange_card(&mut self, ctx: &egui::Context, m: &MachineState) {
         let Some(PauseReason::ToolChange { tool, line }) = m.job.pause_reason.clone().filter(|_| gate::tool_change_pause(m)) else {
             self.tc_force_ask = false;
@@ -210,22 +212,23 @@ impl App {
         if self.tc_small {
             return;
         }
-        let view = self.rects.view;
-        let (left, right) = if self.narrow { (view.min.x, view.max.x) } else { self.view_column() };
-        let w = TC_CARD_W.min(right - left - 2.0 * space::M).max(TC_CARD_MIN_W);
+        let region = self.tc_region();
+        if !region.is_positive() {
+            return;
+        }
+        let w = TC_CARD_W.min(region.width());
         // Anchored by its top edge: when a step adds a line the card grows
         // downwards, and the buttons above do not jump under the pointer.
-        // The toolbar rect is last frame's (it is drawn after this card);
-        // NOTHING rects have a max.y of −∞ and drop out of the max.
-        let g = crate::theme::layout::current().gutter;
-        let clear = [view.min.y + space::M, self.toolbar_rect.max.y + space::M, self.banner_rect.max.y + g].into_iter().fold(f32::MIN, f32::max);
-        let top = clear.max(view.center().y - TC_EST_H / 2.0);
-        let at = egui::pos2((left + right) / 2.0, top);
+        let top = region.min.y.max((self.rects.view.center().y - TC_EST_H / 2.0).min(region.max.y - TC_EST_H));
+        let max_h = region.max.y - top;
+        let at = egui::pos2(region.center().x, top);
         let area = egui::Area::new(egui::Id::unique("toolchange_card")).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).order(egui::Order::Middle).accessible_name("Tool change card");
         area.show(ctx, |ui| {
-            let frame = card_frame().shadow(elevation::e3()).stroke(egui::Stroke::new(1.5, T.warn)).inner_margin(egui::Margin::same(space::L as i8));
+            let pad = space::L;
+            let frame = card_frame().shadow(elevation::e3()).stroke(egui::Stroke::new(1.5, T.warn)).inner_margin(egui::Margin::same(pad as i8));
             let r = frame.show(ui, |ui| {
-                ui.set_width(w - 2.0 * space::L);
+                ui.set_width(w - 2.0 * pad);
+                ui.set_max_height(max_h - 2.0 * pad);
                 self.toolchange_body(ui, m, tool, line);
             });
             let rect = r.response.rect;
@@ -236,7 +239,35 @@ impl App {
         });
     }
 
+    /// Where the tool-change card may go: the free view column, below the
+    /// view toolbar and the banner, above the docked console (wide) or the
+    /// machine card (stacked). The toolbar and banner rects are last
+    /// frame's (they are drawn after the card); NOTHING rects have a max.y
+    /// of −∞ and drop out of the max.
+    pub(super) fn tc_region(&self) -> egui::Rect {
+        let r = &self.rects;
+        let g = crate::theme::layout::current().gutter;
+        let (left, right) = self.view_column();
+        let top = [r.view.min.y + space::M, self.toolbar_rect.max.y + space::M, self.banner_rect.max.y + g].into_iter().fold(f32::MIN, f32::max);
+        let below = if self.narrow { r.machine } else { r.console };
+        let bottom = if below.is_positive() { below.min.y - g } else { r.status_bar.min.y - g };
+        egui::Rect::from_min_max(egui::pos2(left + space::M, top), egui::pos2(right - space::M, bottom))
+    }
+
+    /// The card's content: the steps scroll when the card is short; the
+    /// job's actions stay pinned at the foot.
     fn toolchange_body(&mut self, ui: &mut egui::Ui, m: &MachineState, tool: u32, line: usize) {
+        let foot_h = self.tc_foot_h;
+        let steps_h = (ui.max_rect().height() - foot_h).max(0.0);
+        egui::ScrollArea::vertical().id_salt("tc_steps").max_height(steps_h).auto_shrink([false, true]).show(ui, |ui| {
+            self.toolchange_steps(ui, m, tool, line);
+        });
+        let start = ui.cursor().min.y;
+        self.toolchange_foot(ui, m);
+        self.tc_foot_h = ui.min_rect().max.y - start + ui.spacing().item_spacing.y;
+    }
+
+    fn toolchange_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, tool: u32, line: usize) {
         let t = self.tc_status(m).unwrap_or(json!({}));
         let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
         let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
@@ -245,10 +276,6 @@ impl App {
         // no step is still running.
         let step_gate = if busy { Gate::closed("Wait for the tool-change step to finish") } else { gate::controller_idle(m) };
         let can_step = step_gate.allowed();
-        let go = match self.go_on(m) {
-            GoOn::ToolChange(g) => g,
-            _ => Gate::closed("No tool change is waiting"),
-        };
         ui.horizontal(|ui| {
             let h = ui.label(RichText::new(format!("Tool change · T{tool} · line {line}")).text_style(ty::title()).color(T.warn));
             ui_kit::a11y::heading_named(&h, 2, &format!("Tool change · T{tool} · line {line}"));
@@ -309,6 +336,19 @@ impl App {
             }
         }
         self.tc_mini_jog(ui, m);
+    }
+
+    /// Continue job, the skip question and Stop job.
+    fn toolchange_foot(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let t = self.tc_status(m).unwrap_or(json!({}));
+        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
+        let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
+        let step_gate = if busy { Gate::closed("Wait for the tool-change step to finish") } else { gate::controller_idle(m) };
+        let can_step = step_gate.allowed();
+        let go = match self.go_on(m) {
+            GoOn::ToolChange(g) => g,
+            _ => Gate::closed("No tool change is waiting"),
+        };
         ui.separator();
         let ready = gate::tc_ready(&t).allowed();
         if !steps.is_empty() && !ready {
@@ -317,7 +357,7 @@ impl App {
             ui.label(RichText::new("The job goes back to where it stopped and goes on.").text_style(egui::TextStyle::Small).color(T.dim));
         }
         ui.horizontal_wrapped(|ui| {
-            let r = ui_kit::tone_btn(ui, "Continue the job", Tone::Ok, go.allowed());
+            let r = ui_kit::tone_btn(ui, "Continue job", Tone::Ok, go.allowed());
             if go.explain(r).clicked() {
                 self.continue_job();
             }

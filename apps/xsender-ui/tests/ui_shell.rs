@@ -394,9 +394,12 @@ fn tool_change_card_sits_below_the_toolbar_and_toasts_clear_it() {
         // The card's own buttons stay reachable.
         let hide = get_within(&h, "Tool change card", "Hide steps").rect();
         assert!(!hide.intersects(toasts) && !hide.intersects(bar), "{w}×{hh}: Hide steps {hide:?} is covered");
-        // Centred in the view when there is room, not pinned to its top.
-        let view = h.state().layout_rects().view;
-        if view.height() > 600.0 {
+        // Centred in the view when there is room, not pinned to its top;
+        // never past the docked console (it scrolls its steps instead).
+        let r = h.state().layout_rects();
+        let floor = if r.console.is_positive() { r.console.min.y } else { r.status_bar.min.y };
+        assert!(card.max.y <= floor, "{w}×{hh}: the card {card:?} runs past {floor}");
+        if floor - bar.max.y > card.height() + 80.0 {
             assert!(card.min.y > bar.max.y + 40.0, "{w}×{hh}: the card {card:?} hugs the toolbar {bar:?}");
         }
     }

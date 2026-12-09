@@ -4,7 +4,7 @@
 use super::control::{outline_btn, right_aligned};
 use super::gate::{self, Gate};
 use super::{card_frame, App};
-use crate::theme::{layout, ty, T};
+use crate::theme::{layout, space, ty, T};
 use crate::ui_kit::{self, icons::{self, Icon}};
 use egui::{vec2, Rect, RichText};
 
@@ -12,6 +12,8 @@ use egui::{vec2, Rect, RichText};
 const SEND_W: f32 = 64.0;
 /// Size of the fold caret.
 const CARET: f32 = 14.0;
+/// Default size of the popped-out console window.
+const POPOUT_SIZE: [f32; 2] = [620.0, 360.0];
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
 
@@ -21,6 +23,9 @@ pub(super) struct ConsoleGate {
     connected: bool,
     /// A job is being sent: motion and settings lines need "Send anyway".
     job: bool,
+    /// The derived state while a job is being sent ("Running 40 %",
+    /// "Paused · tool change T2"), for the warning row.
+    job_state: String,
     /// The quick macro bar's gate.
     macros: Gate,
 }
@@ -30,6 +35,7 @@ impl ConsoleGate {
         ConsoleGate {
             connected: m.is_some_and(|m| m.connection.state == ConnState::Connected),
             job: m.is_some_and(gate::job_active),
+            job_state: m.map(|m| gate::display_state(m).0).unwrap_or_default(),
             macros: m.map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first")),
         }
     }
@@ -66,7 +72,7 @@ impl App {
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         if self.console_popout {
             let mut open = true;
-            egui::Window::new("Console").open(&mut open).default_size([620.0, 360.0]).resizable(true).show(ctx, |ui| {
+            egui::Window::new("Console").open(&mut open).default_size(POPOUT_SIZE).resizable(true).show(ctx, |ui| {
                 self.console_body(ui, 300.0, &idle, bar, true);
             });
             if !open {
@@ -77,7 +83,7 @@ impl App {
         // The stacked layout leaves no console rect: the console is a tab in
         // the machine card there, and the view toolbar can pop it out.
         let rect = self.rects.console;
-        super::layout::card(ctx, "console_card", "Console panel", rect, card_frame().inner_margin(egui::Margin::symmetric(10, 6)), |ui| {
+        super::layout::card(ctx, "console_card", "Console panel", rect, card_frame().inner_margin(egui::Margin::symmetric(space::M as i8, space::S as i8)), |ui| {
             self.console_body(ui, rect.height(), &idle, bar, false);
         });
     }
@@ -107,7 +113,8 @@ impl App {
             self.console_confirm = None;
             return;
         }
-        ui.label(RichText::new("A job is running: commands run between job lines.").small().color(T.warn));
+        // The state as the pill says it: a paused job is not "running".
+        ui.label(RichText::new(format!("A job is active ({}): commands run between job lines.", g.job_state)).small().color(T.warn));
         let Some(line) = self.console_confirm.clone() else { return };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Send {line} now?")).small().color(T.warn));
@@ -180,9 +187,15 @@ impl App {
             let m = crate::theme::layout::current();
             let gap = ui.spacing().item_spacing.y;
             let below = m.control_h + gap + if saved.is_empty() { 0.0 } else { m.small_h + gap };
-            (ui.available_height() - below).max(15.0)
+            (ui.available_height() - below).max(ty::MONO_LINE)
         };
-        egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(list_h).show_rows(ui, 15.0, lines.len(), |ui, range| {
+        // Whole rows only: the list sticks to the bottom, so a height that
+        // is not a whole number of rows slices the top line.
+        let row_h = ty::MONO_LINE;
+        let pitch = row_h + ui.spacing().item_spacing.y;
+        let rows = ((list_h + ui.spacing().item_spacing.y) / pitch).floor().max(1.0);
+        let list_h = rows * pitch - ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(list_h).show_rows(ui, row_h, lines.len(), |ui, range| {
             for (dir, text) in &lines[range] {
                 let (pre, c) = match dir.as_str() {
                     "out" => ("›", T.accent),
@@ -190,7 +203,7 @@ impl App {
                     _ => ("‹", T.dim),
                 };
                 ui.horizontal(|ui| {
-                    ui.set_height(15.0);
+                    ui.set_height(row_h);
                     ui.label(RichText::new(pre).monospace().size(ty::MONO).color(c));
                     ui.label(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim }));
                 });
@@ -200,7 +213,18 @@ impl App {
             // The field takes what Send and Save leave.
             let side = SEND_W + layout::current().small_h + 2.0 * ui.spacing().item_spacing.x;
             let field_w = (ui.available_width() - side).max(80.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.console_input).desired_width(field_w).font(egui::TextStyle::Monospace).hint_text("G-code or $ command"));
+            // Field and Send share one height (the density's control height)
+            // with the text centred in the field.
+            let h = layout::current().control_h;
+            let pad_y = ((h - ty::MONO_LINE) / 2.0).max(0.0);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.console_input)
+                    .desired_width(field_w)
+                    .font(egui::TextStyle::Monospace)
+                    .margin(vec2(space::S, pad_y))
+                    .min_size(vec2(0.0, h))
+                    .hint_text("G-code or $ command"),
+            );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Console command"));
             // Up and down walk through the commands sent before.
             if r.has_focus() && !self.console_hist.is_empty() {
@@ -223,7 +247,6 @@ impl App {
                     }
                 }
             }
-            let h = layout::current().small_h;
             let send_btn = outline_btn(ui, None, "Send", "Send", T.accent, vec2(SEND_W, h), g.connected);
             let send_btn = if g.connected { ui_kit::tip(send_btn, "Send the line (Enter)") } else { ui_kit::tip(send_btn, "Connect first") };
             let send = send_btn.clicked() || (g.connected && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));

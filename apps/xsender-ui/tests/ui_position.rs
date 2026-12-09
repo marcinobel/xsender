@@ -216,6 +216,9 @@ fn goto_waits_for_valid_numbers_and_previews_the_target() {
     h.run_steps(2);
     assert!(!h.get_by_label("Go").accesskit_node().is_disabled());
     assert!(h.state().viewport().preview_drawn, "the target shows in the view");
+    // The tool is below the safe height: the ghost path lifts, moves in X
+    // and Y, then goes down – the way the daemon moves, not a straight line.
+    assert_eq!(h.state().viewport().preview_points, 4, "lift, X and Y, then Z");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto"), json!({ "relative": false, "x": 5.5, "y": 10.0 }));

@@ -185,7 +185,7 @@ impl App {
             RotaryFit::Fine => return,
         };
         let free = m.map(super::gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
-        egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui_kit::inset(ui, Tone::Warn, |ui| {
             ui.label(RichText::new(title).strong().color(T.warn));
             ui.label(RichText::new(text).small());
             if fit == RotaryFit::FourAxisOnYPort {

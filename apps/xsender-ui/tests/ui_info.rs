@@ -27,6 +27,23 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     h.get_by_label("Unlock and jog away").click();
     h.run_steps(2);
     last(&h, "unlock");
+    // Unlocked: the next steps stay up until the machine homes.
+    let mut idle = machine("Idle");
+    idle.status.homed = false;
+    set_status(&mut h, status(&idle));
+    h.get_by_role_and_label(egui::accesskit::Role::Alert, "After alarm 2");
+    h.get_by_label("Jog away from the limit, then Home before running.");
+    set_status(&mut h, status(&machine("Home")));
+    set_status(&mut h, status(&machine("Idle")));
+    assert!(h.query_all_by_label("After alarm 2").next().is_none(), "homing ends the follow-up");
+    // A hard limit says the position may be lost; Dismiss also ends it.
+    m.alarm = Some(AlarmInfo { code: 1, title: "Hard limit".into(), help: String::new() });
+    set_status(&mut h, status(&m));
+    set_status(&mut h, status(&idle));
+    h.get_by_label("Jog off the switch, then home again before running: the position may be lost.");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("After alarm 1").next().is_none());
     // Alarm 11: home first, so no Unlock.
     m.alarm = Some(AlarmInfo { code: 11, title: "Homing required".into(), help: String::new() });
     set_status(&mut h, status(&m));

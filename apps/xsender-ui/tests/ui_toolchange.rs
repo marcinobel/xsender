@@ -42,12 +42,17 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     h.get_by_label("Step 1 of 4: Measure the old tool");
     h.get_by_label("0 of 4 steps done");
     h.get_by_label("Finish the steps above before the job goes on.");
-    h.get_by_label("Continue the job").click();
+    get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert!(calls(&h, "toolchange_continue").is_empty(), "continue waits for the steps");
-    // The run row offers Continue job instead of Resume, waiting the same way.
-    assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled());
+    // The card has the job's actions; the program card keeps only its
+    // one-line summary (no second Continue job or Stop job there).
+    assert!(get_within(&h, "Tool change card", "Continue job").accesskit_node().is_disabled());
     assert!(h.query_by_label("Resume").is_none());
+    let panel = rect_of(&h, "Program panel");
+    for b in ["Continue job", "Stop job"] {
+        assert!(!h.query_all_by_label(b).any(|n| panel.contains_rect(n.rect())), "no {b} in the program card");
+    }
     h.get_by_label("Measure the old tool").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_initial" }));
@@ -67,8 +72,8 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_new" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change", "probe_new"]));
     h.get_by_label("The job goes back to where it stopped and goes on.");
-    assert!(!get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled());
-    h.get_by_label("Continue the job").click();
+    assert!(!get_within(&h, "Tool change card", "Continue job").accesskit_node().is_disabled());
+    get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_continue"), json!({}));
     assert!(calls(&h, "job_resume").is_empty(), "a tool change goes on through the helper only");
@@ -99,7 +104,7 @@ fn skipping_needs_a_second_click_and_steps_can_hide() {
     assert_eq!(calls(&h, "job_stop").len(), 1);
     h.get_by_label("Show steps").click();
     h.run_steps(2);
-    get_within(&h, "Tool change card", "Continue the job");
+    get_within(&h, "Tool change card", "Continue job");
 }
 
 #[test]
@@ -220,15 +225,15 @@ fn an_old_tool_change_answer_never_opens_continue() {
             s.slots.insert("tc".into(), stale.clone());
         }
         h.run_steps(3);
-        assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled(), "{stale}");
-        h.get_by_label("Continue the job").click();
+        assert!(get_within(&h, "Tool change card", "Continue job").accesskit_node().is_disabled(), "{stale}");
+        get_within(&h, "Tool change card", "Continue job").click();
         h.run_steps(2);
         assert!(calls(&h, "toolchange_continue").is_empty(), "{stale}");
     }
     // The answer for this change with its steps done does open it.
     let mut h = paused(json!(["change"]), json!([]));
     canned(&mut h, json!(["change"]), json!(["change"]));
-    h.get_by_label("Continue the job").click();
+    get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_continue"), json!({}));
 }
@@ -236,8 +241,8 @@ fn an_old_tool_change_answer_never_opens_continue() {
 #[test]
 fn a_first_tool_choice_keeps_continue_shut() {
     let mut h = paused(json!(["choose", "change"]), json!(["change"]));
-    assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled(), "choose is never done, so it gates (L1)");
-    h.get_by_label("Continue the job").click();
+    assert!(get_within(&h, "Tool change card", "Continue job").accesskit_node().is_disabled(), "choose is never done, so it gates (L1)");
+    get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert!(calls(&h, "toolchange_continue").is_empty());
 }

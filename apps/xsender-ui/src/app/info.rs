@@ -4,7 +4,7 @@
 use crate::ui_kit::{self, badge, Choice, Confirm};
 use super::{btn, gate, App};
 use crate::theme::Tone;
-use crate::theme::{section, T};
+use crate::theme::{section, space, T};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
@@ -76,7 +76,7 @@ impl App {
         let connected = m.connection.state == ConnState::Connected;
         section(ui, "Active modes");
         let modal = m.modal.clone().unwrap_or_default();
-        egui::Grid::new("modal_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        egui::Grid::new("modal_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             for (k, v) in modal_groups(&modal).into_iter().filter(|g| g.0 != "Tool") {
                 ui.label(RichText::new(k).small().color(T.dim));
                 ui.label(RichText::new(v).small().monospace());
@@ -90,7 +90,7 @@ impl App {
 
         section(ui, "Input pins");
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = space::XS;
             for (name, letter) in PINS {
                 let on = m.status.pins.contains(*letter);
                 let c = if on { T.warn } else { T.dim.gamma_multiply(0.6) };
@@ -103,7 +103,7 @@ impl App {
 
         section(ui, "Controller");
         let c = &m.connection;
-        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             let kv = |ui: &mut egui::Ui, k: &str, v: String| {
                 ui.label(RichText::new(k).small().color(T.dim));
                 ui.label(RichText::new(v).small().monospace());

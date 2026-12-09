@@ -138,6 +138,15 @@ const DRO_VALUE_MAX_W: f32 = 200.0;
 const DRO_EDGE_W: f32 = 3.0;
 /// Go to fields.
 const GOTO_FIELD_W: f32 = 70.0;
+/// Width of the Zero all button (its height is Set 0's).
+const ZERO_ALL_W: f32 = 96.0;
+/// Width of a machine-corner button in the 2×2 corner grid.
+const CORNER_W: f32 = 104.0;
+/// From this body width on (the stacked layout's full-width card) the DRO
+/// rows are centred in their block instead of packed left.
+const DRO_CENTRE_MIN_W: f32 = 600.0;
+/// Width of the work offset picker.
+const WCS_COMBO_W: f32 = 78.0;
 /// Icon size inside buttons.
 const BTN_ICON: f32 = 14.0;
 
@@ -155,12 +164,43 @@ fn dro_value_w(avail: f32, gap: f32) -> f32 {
     (avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap).clamp(60.0, DRO_VALUE_MAX_W)
 }
 
-/// "Set 0" button size for the density (Comfortable / Shop floor).
+/// "Set 0" button size for the density: a zero action, so never below the
+/// motion floor (32 / 44).
 fn set0_size() -> Vec2 {
-    match theme::density() {
-        Density::Comfortable => vec2(64.0, 30.0),
-        Density::ShopFloor => vec2(72.0, 40.0),
+    metrics::current().set0
+}
+
+/// What the Control tab shows under the DRO, in order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Block {
+    Overrides,
+    Jog,
+    /// Go to, Park, corners and Home.
+    Motion,
+}
+
+/// The Control tab's order. While a job is being sent the overrides come
+/// first (the control a running job needs); in Shop floor and the stacked
+/// layout the jog pad comes before Go to, so it is in view without
+/// scrolling. Shop floor keeps the jog pad first even during a job.
+pub(super) fn control_blocks(job_active: bool, shop_floor: bool, narrow: bool) -> Vec<Block> {
+    let mut v = vec![];
+    if job_active && !shop_floor {
+        v.push(Block::Overrides);
     }
+    if shop_floor || narrow {
+        v.push(Block::Jog);
+        if !v.contains(&Block::Overrides) {
+            v.push(Block::Overrides);
+        }
+    }
+    v.push(Block::Motion);
+    for b in [Block::Jog, Block::Overrides] {
+        if !v.contains(&b) {
+            v.push(b);
+        }
+    }
+    v
 }
 
 /// A position for a toast: display units, the DRO's decimals and a real
@@ -200,19 +240,20 @@ fn dro_job(v: f64, dec: usize, font: FontId, stale: bool) -> LayoutJob {
 /// A neutral button at the density's control height that is enabled by
 /// `g` and shows its reason when not.
 pub(super) fn gated_btn(ui: &mut egui::Ui, text: &str, g: &Gate) -> egui::Response {
-    let r = ui.add_enabled(g.allowed(), egui::Button::new(text).min_size(vec2(0.0, metrics::current().control_h)));
+    let r = ui_kit::btn_h(ui, text, g.allowed(), metrics::current().control_h);
     g.explain(r)
 }
 
 /// An outline button in `color` (accent for Set 0, red for Stop jog), with an
 /// optional icon before the text, a fixed size and an accessible `name`.
-/// Disabled, it is a plain border with dim text.
+/// Disabled, it is `ui_kit::disabled_look`.
 pub(super) fn outline_btn(ui: &mut Ui, icon: Option<Icon>, text: &str, name: &str, color: Color32, size: Vec2, enabled: bool) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(size, sense);
     if ui.is_rect_visible(rect) {
-        let fg = if enabled { color } else { T.dim.gamma_multiply(0.7) };
-        let edge = if enabled { color } else { T.border };
+        let (_, off_fg, off_edge) = ui_kit::disabled_look();
+        let fg = if enabled { color } else { off_fg };
+        let edge = if enabled { color } else { off_edge.color };
         let fill = match (enabled, r.is_pointer_button_down_on(), r.hovered()) {
             (false, ..) => Color32::TRANSPARENT,
             (true, true, _) => T.pressed,
@@ -238,15 +279,26 @@ pub(super) fn outline_btn(ui: &mut Ui, icon: Option<Icon>, text: &str, name: &st
 /// (the motion row: Go to X0, Park, Home X).
 pub(super) fn icon_text_btn(ui: &mut Ui, icon: Icon, text: &str, name: &str, enabled: bool) -> Response {
     let id = egui::IdSalt::new(("icon_text_btn", icon_key(icon)));
-    let atoms = (egui::Atom::custom(id, vec2(BTN_ICON, BTN_ICON)), text);
+    let label = if enabled { RichText::new(text) } else { RichText::new(text).color(T.dim) };
+    let atoms = (egui::Atom::custom(id, vec2(BTN_ICON, BTN_ICON)), label);
     let r = ui
-        .add_enabled_ui(enabled, |ui| {
-            let r = egui::Button::new(atoms).min_size(vec2(0.0, metrics::current().motion_h)).atom_ui(ui);
-            if let Some(rect) = r.rect(id) {
-                let c = if enabled { T.text } else { T.dim };
-                icons::paint(ui.painter(), rect, icon, c);
-            }
-            r.response
+        .scope(|ui| {
+            // The shared disabled look instead of egui's fade.
+            ui.visuals_mut().disabled_alpha = 1.0;
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut b = egui::Button::new(atoms).min_size(vec2(0.0, metrics::current().motion_h));
+                if !enabled {
+                    let (fill, _, stroke) = ui_kit::disabled_look();
+                    b = b.fill(fill).stroke(stroke);
+                }
+                let r = b.atom_ui(ui);
+                if let Some(rect) = r.rect(id) {
+                    let c = if enabled { T.text } else { T.dim };
+                    icons::paint(ui.painter(), rect, icon, c);
+                }
+                r.response
+            })
+            .inner
         })
         .inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
@@ -606,16 +658,24 @@ impl App {
             Ok(Some(v)) => v * unit,
             _ => w[i],
         });
-        Some(Preview { from: Some(w), target })
+        // Go to lifts to the safe height before X and Y, like the daemon.
+        let xy = f[0].as_ref().is_ok_and(|v| v.is_some()) || f[1].as_ref().is_ok_and(|v| v.is_some());
+        let xy_at = xy.then(|| super::alerts::xy_height(m, self.safe_height()));
+        Some(Preview { from: Some(w), target, xy_at })
     }
 
     pub(super) fn tab_control(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         self.position_header(ui, m);
         self.dro_block(ui, m);
         self.coordinate_row(ui, m);
-        self.motion_rows(ui, m);
-        self.jog_panel(ui, m);
-        self.overrides_panel(ui, m);
+        let shop_floor = theme::density() == Density::ShopFloor;
+        for b in control_blocks(gate::job_active(m), shop_floor, self.narrow) {
+            match b {
+                Block::Overrides => self.overrides_panel(ui, m),
+                Block::Jog => self.jog_panel(ui, m),
+                Block::Motion => self.motion_rows(ui, m),
+            }
+        }
         self.spindle_panel(ui, m);
         self.coolant_panel(ui, m);
     }
@@ -642,7 +702,7 @@ impl App {
         let unit = self.unit();
         ui.horizontal(|ui| {
             let combo = ui.add_enabled_ui(free.allowed(), |ui| {
-                egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(78.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(WCS_COMBO_W).show_ui(ui, |ui| {
                     for (i, n) in ["G54", "G55", "G56", "G57", "G58", "G59"].iter().enumerate() {
                         // Each option shows where its zero is, when the
                         // controller has reported it ($#).
@@ -676,32 +736,41 @@ impl App {
             .inner_margin(egui::Margin { left: (space::S + DRO_EDGE_W) as i8, right: space::S as i8, top: space::XS as i8, bottom: space::S as i8 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let lead = self.dro_lead(ui);
+                // State badges on their own line, so the captions stay on
+                // their columns.
+                if stale || y_port {
+                    ui.horizontal(|ui| {
+                        ui.add_space(lead + DRO_LETTER_W + ui.spacing().item_spacing.x);
+                        if stale {
+                            let r = ui_kit::badge(ui, LAST_KNOWN, T.warn);
+                            ui_kit::tip(r, "Not connected: these are the last positions the controller reported. They can be wrong after a reset, a power cycle or a move by hand.");
+                        }
+                        if y_port {
+                            let r = ui_kit::badge(ui, Y_PORT_A, T.accent);
+                            ui_kit::tip(r, "Rotary mode with the rotary on the Y port: the Y motor turns the rotary, so the second row is A in degrees");
+                        }
+                    });
+                }
                 // Column captions over the work and machine values, on the
-                // same columns as the rows below.
+                // same columns as the rows below: WORK ends where the
+                // right-aligned digits end, MACHINE sits on its column.
                 ui.horizontal(|ui| {
                     let caption = |t: &str| RichText::new(t).text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6);
                     let gap = ui.spacing().item_spacing.x;
-                    ui.add_space(DRO_LETTER_W + gap);
-                    let value_x = ui.cursor().min.x;
-                    let value_w = dro_value_w(ui.available_width(), gap);
-                    ui.label(caption("WORK"));
-                    if stale {
-                        let r = ui_kit::badge(ui, LAST_KNOWN, T.warn);
-                        ui_kit::tip(r, "Not connected: these are the last positions the controller reported. They can be wrong after a reset, a power cycle or a move by hand.");
-                    }
-                    if y_port {
-                        let r = ui_kit::badge(ui, Y_PORT_A, T.accent);
-                        ui_kit::tip(r, "Rotary mode with the rotary on the Y port: the Y motor turns the rotary, so the second row is A in degrees");
-                    }
+                    ui.add_space(lead + DRO_LETTER_W + gap);
+                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width() - lead, gap) };
+                    let h = ui.text_style_height(&ty::caption());
+                    ui.allocate_ui_with_layout(vec2(value_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.set_min_width(value_w);
+                        ui.label(caption("WORK"));
+                    });
                     if !self.big_dro {
-                        // The machine column starts after the value column.
-                        let machine_x = value_x + value_w + gap;
-                        ui.add_space((machine_x - ui.cursor().min.x).max(0.0));
-                        ui.add_sized(vec2(DRO_MACHINE_W, 14.0), egui::Label::new(caption("MACHINE")));
+                        ui.add_sized(vec2(DRO_MACHINE_W, h), egui::Label::new(caption("MACHINE")));
                     }
                 });
                 for i in 0..n {
-                    self.dro_row(ui, m, i, dec);
+                    self.dro_row(ui, m, i, dec, lead);
                 }
             });
         // The state colour as the block's left edge.
@@ -711,8 +780,20 @@ impl App {
         ui.painter().rect_filled(edge, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, ui_kit::tone_color(tone));
     }
 
+    /// Space before the DRO rows: they are centred in a wide block (the
+    /// stacked layout), packed left otherwise.
+    fn dro_lead(&self, ui: &Ui) -> f32 {
+        let avail = ui.available_width();
+        if self.big_dro || avail < DRO_CENTRE_MIN_W {
+            return 0.0;
+        }
+        let gap = ui.spacing().item_spacing.x;
+        let row = DRO_LETTER_W + gap + DRO_VALUE_MAX_W + gap + DRO_MACHINE_W + gap + set0_size().x;
+        ((avail - row) / 2.0).max(0.0).floor()
+    }
+
     /// One DRO row, or its editor while a value is being typed.
-    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize) {
+    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize, lead: f32) {
         let cfg = self.cfg();
         let zero = gate::can_set_zero(m);
         let unit = self.unit();
@@ -738,6 +819,7 @@ impl App {
         let stale = m.connection.state != ConnState::Connected;
         let row = ui.vertical(|ui| {
             ui.horizontal(|ui| {
+                ui.add_space(lead);
                 self.axis_letter(ui, m, i);
                 if editing {
                     self.dro_editor(ui, m, i, scale);
@@ -748,7 +830,7 @@ impl App {
                 let value_w = if self.big_dro {
                     ui.available_width()
                 } else {
-                    dro_value_w(ui.available_width(), ui.spacing().item_spacing.x)
+                    dro_value_w(ui.available_width() - lead, ui.spacing().item_spacing.x)
                 };
                 self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &zero, stale);
                 if !self.big_dro {
@@ -770,8 +852,8 @@ impl App {
             }
         });
         if level > 0.0 {
-            let rect = row.response.rect.expand2(vec2(4.0, 1.0));
-            ui.painter().set(flash_at, egui::Shape::rect_filled(rect, 4, T.accent_soft.gamma_multiply(level)));
+            let rect = row.response.rect.expand2(vec2(space::XS, space::XXS / 2.0));
+            ui.painter().set(flash_at, egui::Shape::rect_filled(rect, radius::SM, T.accent_soft.gamma_multiply(level)));
         }
     }
 
@@ -906,13 +988,17 @@ impl App {
     fn coordinate_row(&mut self, ui: &mut Ui, m: &MachineState) {
         let zero = gate::can_set_zero(m);
         ui.horizontal(|ui| {
-            let size = vec2(96.0, set0_size().y);
+            let size = vec2(ZERO_ALL_W, set0_size().y);
             let r = outline_btn(ui, Some(Icon::Crosshair), "Zero all", "Zero all", T.accent, size, zero.allowed());
             let r = if zero.allowed() { ui_kit::tip(r, "Make the current position work zero on every axis (asks first)") } else { zero.explain(r) };
             if r.clicked() {
                 self.zero_request(m, None);
             }
         });
+        // The reason, readable without hover (touch, gloves).
+        if !zero.allowed() {
+            ui_kit::off_line(ui, "Set 0 and Zero all are off", zero.reason());
+        }
     }
 
     /// Motion actions, apart from the zero actions: Go to 0 per axis, Go to…,
@@ -920,6 +1006,9 @@ impl App {
     fn motion_rows(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
         section(ui, "Go to");
+        if !free.allowed() {
+            ui_kit::off_line(ui, "Go to, Park and Home are off", free.reason());
+        }
         ui.horizontal_wrapped(|ui| {
             for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY zero")] {
                 let r = free.explain(icon_text_btn(ui, Icon::Target, text, name, free.allowed()));
@@ -928,7 +1017,7 @@ impl App {
                     self.be.call("goto_zero", json!({ "axes": ax }));
                 }
             }
-            let r = ui.add_enabled(free.allowed(), egui::Button::selectable(self.goto_open, "Go to…").min_size(vec2(0.0, metrics::current().motion_h)));
+            let r = ui_kit::toggle_btn(ui, self.goto_open, "Go to…", free.allowed(), metrics::current().motion_h);
             if free.explain(r).clicked() {
                 self.goto_open = !self.goto_open;
             }
@@ -936,20 +1025,34 @@ impl App {
         if self.goto_open {
             self.goto_panel(ui, &free);
         }
-        ui.horizontal_wrapped(|ui| {
+        // Park, then the corners as a 2×2 grid laid out like the table
+        // (back row first), so the block never wraps unevenly.
+        ui.horizontal_top(|ui| {
             if free.explain(icon_text_btn(ui, Icon::Target, "Park", "Park", free.allowed())).clicked() {
                 self.be.call("park", json!({}));
             }
-            ui.label(RichText::new("Corners").text_style(egui::TextStyle::Small).color(T.dim));
+            ui.add_space(space::S);
             // Corners are machine positions: they need homing.
             let corner = if free.allowed() && !m.status.homed { Gate::closed("Home the machine first") } else { free.clone() };
-            for (c, l) in [("back_left", "Back left"), ("back_right", "Back right"), ("front_left", "Front left"), ("front_right", "Front right")] {
-                let r = corner.explain(ui_kit::motion_btn(ui, l, corner.allowed()));
-                let r = if corner.allowed() { ui_kit::tip(r, "Rapid to this machine corner at safe height") } else { r };
-                if r.clicked() {
-                    self.be.call("goto_corner", json!({ "corner": c }));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Corners").text_style(egui::TextStyle::Small).color(T.dim));
+                egui::Grid::new("corners").spacing(vec2(space::S, space::XS)).show(ui, |ui| {
+                    for row in [[("back_left", "Back left"), ("back_right", "Back right")], [("front_left", "Front left"), ("front_right", "Front right")]] {
+                        for (c, l) in row {
+                            let r = ui_kit::btn_sized(ui, l, corner.allowed(), vec2(CORNER_W, metrics::current().motion_h));
+                            let r = corner.explain(r);
+                            let r = if corner.allowed() { ui_kit::tip(r, "Rapid to this machine corner at safe height") } else { r };
+                            if r.clicked() {
+                                self.be.call("goto_corner", json!({ "corner": c }));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+                if free.allowed() && !corner.allowed() {
+                    ui_kit::off_line(ui, "Corners are off", corner.reason());
                 }
-            }
+            });
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("HOME").text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6));
@@ -1054,5 +1157,27 @@ mod tests {
         assert_eq!(App::dir_text([1.0, 0.0, 0.0, 0.0]), "X+");
         assert_eq!(App::dir_text([-1.0, 1.0, 0.0, 0.0]), "X− Y+");
         assert_eq!(App::dir_text([0.0, 0.0, -1.0, 0.0]), "Z−");
+    }
+
+    #[test]
+    fn control_blocks_put_what_the_moment_needs_first() {
+        use Block::*;
+        // (job active, shop floor, narrow) → order.
+        assert_eq!(control_blocks(false, false, false), vec![Motion, Jog, Overrides], "idle: set up first");
+        assert_eq!(control_blocks(true, false, false), vec![Overrides, Motion, Jog], "running: overrides in view");
+        assert_eq!(control_blocks(false, true, false), vec![Jog, Overrides, Motion], "shop floor: the jog pad in view");
+        assert_eq!(control_blocks(true, true, false), vec![Jog, Overrides, Motion]);
+        assert_eq!(control_blocks(false, false, true), vec![Jog, Overrides, Motion]);
+        assert_eq!(control_blocks(true, false, true), vec![Overrides, Jog, Motion]);
+        // Every block, once, in every case.
+        for a in [false, true] {
+            for b in [false, true] {
+                for c in [false, true] {
+                    let mut v = control_blocks(a, b, c);
+                    v.sort_by_key(|x| *x as u8);
+                    assert_eq!(v, vec![Overrides, Jog, Motion]);
+                }
+            }
+        }
     }
 }

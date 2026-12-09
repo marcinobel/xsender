@@ -117,7 +117,7 @@ const TIP_ALARM: &str = "Read the alarm text at the top. Unlock clears it once t
 const TIP_DOOR: &str = "The safety door is open. Close it, then press Resume.";
 const TIP_HOLD: &str = "The machine is on hold. Resume goes on; Stop now stops.";
 const TIP_NO_PROGRAM: &str = "No program loaded. Open a file in the program card, or drop one on the window.";
-const TIP_VIEW_OFF: &str = "The 3D view is off for this file (lightweight mode). Switch it on in Settings → xsender → 3D view.";
+const TIP_VIEW_OFF: &str = "The 3D view is off for this file (lightweight mode). Switch it back on in View options › Lightweight mode.";
 const TIP_NOT_HOMED: &str = "The machine is not homed. Positions and limits are only right after homing.";
 const TIP_ALL_GOOD: &str = "All good. Shortcuts are listed in Settings → Keyboard.";
 /// Tips that another part of the window already covers.
@@ -206,7 +206,7 @@ impl App {
         }
         if self.display.close_ask {
             egui::Modal::new(egui::Id::unique("close_ask")).show(ctx, |ui| {
-                ui.label(RichText::new("Close xsender?").heading());
+                ui.label(RichText::new("Close xsender?").text_style(crate::theme::ty::heading()));
                 if job_active(m) {
                     ui.label("A job is running. The daemon keeps running it after the window closes; open xsender again to watch it.");
                 }

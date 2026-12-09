@@ -29,13 +29,13 @@ impl Dir {
     fn vec(self) -> egui::Vec2 {
         let d = std::f32::consts::FRAC_1_SQRT_2;
         match self {
-            Dir::N => vec2(0.0, -1.0),
+            Dir::N => -egui::Vec2::Y,
             Dir::NE => vec2(d, -d),
-            Dir::E => vec2(1.0, 0.0),
+            Dir::E => egui::Vec2::X,
             Dir::SE => vec2(d, d),
-            Dir::S => vec2(0.0, 1.0),
+            Dir::S => egui::Vec2::Y,
             Dir::SW => vec2(-d, d),
-            Dir::W => vec2(-1.0, 0.0),
+            Dir::W => -egui::Vec2::X,
             Dir::NW => vec2(-d, -d),
         }
     }

@@ -166,6 +166,8 @@ pub struct App {
     settings_page: &'static str,
     info_page: &'static str,
     tc_small: bool,
+    /// Height of the tool-change card's pinned foot, last frame.
+    tc_foot_h: f32,
     display: display::Display,
     rot: rotary::RotaryUi,
     profile_confirm: bool,
@@ -229,6 +231,8 @@ pub struct App {
     macro_code: String,
     macro_desc: String,
     macro_old: Option<String>,
+    /// Edit was clicked: scroll to the macro form and focus its name.
+    macro_focus: bool,
     confirm_macro_delete: Option<String>,
     console_hist: Vec<String>,
     console_hist_pos: Option<usize>,
@@ -276,6 +280,9 @@ pub struct App {
     link: Option<(bool, Option<Value>)>,
     /// The connection dropped during a job: connect arguments to reconnect.
     lost_job: Option<Value>,
+    /// A limit alarm (1 or 2) was cleared and the machine has not homed
+    /// since: the banner keeps the next steps up.
+    limit_follow: Option<u32>,
     /// Errors up to this id were dismissed from the banner.
     banner_error_seen: u64,
     /// Tips dismissed from the banner this session.
@@ -397,6 +404,7 @@ impl App {
             settings_page: "Safety",
             info_page: "Machine",
             tc_small: false,
+            tc_foot_h: 0.0,
             display: Default::default(),
             rot: Default::default(),
             profile_confirm: false,
@@ -454,6 +462,7 @@ impl App {
             macro_code: String::new(),
             macro_desc: String::new(),
             macro_old: None,
+            macro_focus: false,
             confirm_macro_delete: None,
             console_hist: vec![],
             console_hist_pos: None,
@@ -487,6 +496,7 @@ impl App {
             approval_key: None,
             link: None,
             lost_job: None,
+            limit_follow: None,
             banner_error_seen: 0,
             tips_dismissed: vec![],
             recent_targets: vec![],
@@ -659,6 +669,7 @@ impl eframe::App for App {
         let full = ui.max_rect();
         self.compute_layout(full);
         self.track_link(&machine);
+        self.track_limit(&machine);
 
         // ---- Viewport (background; named, but not a Tab stop) ----
         {
@@ -686,7 +697,7 @@ impl eframe::App for App {
                 travel,
                 laser: machine.as_ref().is_some_and(|m| m.settings.get(&32).is_some_and(|v| v.trim() == "1")),
                 loading: status.as_ref().and_then(|s| s["file"]["revision"].as_u64()).is_some() && prog.is_none(),
-                preview: Self::approval_target(&status, &machine).or_else(|| self.goto_preview(&machine)),
+                preview: self.approval_target(&status, &machine).or_else(|| self.goto_preview(&machine)),
                 preview_segments: match &ghost {
                     Some(g) => g.as_slice(),
                     None => &[],
@@ -734,14 +745,28 @@ impl eframe::App for App {
 /// One group of a wrapping toolbar row, kept whole: when last frame's width
 /// of the group does not fit between the cursor and `right` (the row's right
 /// edge), the group starts the next row instead of being split across two.
+/// A separator goes before a group only when another group is before it on
+/// the same row, so no row starts or ends with one.
 fn toolbar_group(ui: &mut egui::Ui, id: &str, right: f32, add: impl FnOnce(&mut egui::Ui)) {
     let key = Id::unique(("toolbar_group", id));
     let last: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
     let x = ui.cursor().min.x;
-    if x > ui.max_rect().min.x + 0.5 && x + last > right {
+    let row_start = ui.max_rect().min.x + 0.5;
+    let mut first = x <= row_start;
+    if !first && x + last > right {
         ui.end_row();
+        first = true;
     }
-    let w = ui.horizontal(add).response.rect.width();
+    let w = ui
+        .horizontal(|ui| {
+            if !first {
+                ui.separator();
+            }
+            add(ui)
+        })
+        .response
+        .rect
+        .width();
     ui.ctx().data_mut(|d| d.insert_temp(key, w));
 }
 
@@ -931,11 +956,13 @@ impl App {
         let name = status.as_ref().and_then(|s| s["file"]["name"].as_str()).map(String::from);
         let area = egui::Area::new(Id::unique("view_buttons")).fixed_pos(slot.center_top()).pivot(Align2::CENTER_TOP).order(Order::Middle).accessible_name("View toolbar");
         let r = area.show(ctx, |ui| {
+            // Opaque, like the cards: text over a busy toolpath keeps its
+            // contrast.
             let frame = egui::Frame::new()
-                .fill(T.panel.gamma_multiply(0.92))
+                .fill(T.panel)
                 .stroke(Stroke::new(1.0, T.border))
                 .corner_radius(theme::radius::LG)
-                .inner_margin(egui::Margin::symmetric(space::S as i8, 3));
+                .inner_margin(egui::Margin::symmetric(space::S as i8, space::XXS as i8));
             let resp = frame.show(ui, |ui| {
                 ui.set_max_width(max_w - 2.0 * space::S);
                 // Each group is one piece of the wrapping row, so a narrow
@@ -951,7 +978,6 @@ impl App {
                                 ui.set_max_width(FILE_NOTE_W);
                                 ui.add(egui::Label::new(RichText::new(n).text_style(egui::TextStyle::Small).color(T.dim)).truncate());
                             });
-                            ui.separator();
                         });
                     }
                     toolbar_group(ui, "views", right, |ui| {
@@ -959,16 +985,13 @@ impl App {
                             // No room for five buttons: one picker.
                             self.view_picker(ui);
                         } else {
-                            for (v, l) in VIEW_NAMES {
-                                let on = self.view.current == v;
-                                let t = RichText::new(l).text_style(egui::TextStyle::Small).color(if on { T.accent } else { T.text });
-                                let r = ui.add(egui::Button::selectable(on, t).frame_when_inactive(false));
-                                if r.clicked() {
-                                    self.view.set_view(v);
-                                }
+                            // The preset views on one shared track, like
+                            // every other set of options.
+                            let mut v = self.view.current;
+                            if ui_kit::segmented(ui, &mut v, &VIEW_NAMES) {
+                                self.view.set_view(v);
                             }
                         }
-                        ui.separator();
                     });
                     toolbar_group(ui, "zoom", right, |ui| {
                         for (icon, label, f) in [(Icon::ZoomOut, "Zoom out", 1.0 / 1.25), (Icon::ZoomIn, "Zoom in", 1.25)] {
@@ -976,22 +999,22 @@ impl App {
                                 self.view.zoom_by(f);
                             }
                         }
-                        if ui.add(egui::Button::new(RichText::new("Fit").text_style(egui::TextStyle::Small)).frame(false)).on_hover_text("Fit the program (double-click the view)").clicked() {
+                        if ui_kit::btn_sm(ui, "Fit", true).on_hover_text("Fit the program (double-click the view)").clicked() {
                             self.view.follow_fit = true;
                             self.view.set_view(self.view.current);
                         }
-                        ui.separator();
                     });
                     toolbar_group(ui, "options", right, |ui| {
                         ui.menu_button(RichText::new("View options").text_style(egui::TextStyle::Small), |ui| self.view_options(ui));
-                        if self.narrow {
-                            ui.separator();
-                            let r = ui.add(egui::Button::selectable(self.console_popout, RichText::new("Console").text_style(egui::TextStyle::Small)));
+                    });
+                    if self.narrow {
+                        toolbar_group(ui, "console", right, |ui| {
+                            let r = ui_kit::choice(ui, self.console_popout, "Console");
                             if ui_kit::tip(r, "Open the console in its own window").clicked() {
                                 self.console_popout = !self.console_popout;
                             }
-                        }
-                    });
+                        });
+                    }
                 });
             });
             let rect = resp.response.rect;

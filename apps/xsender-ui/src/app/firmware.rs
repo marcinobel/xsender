@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use xsender_core::state::{ConnState, MachineState};
 
+/// Firmware settings list: the `$key` column and the name column.
+const SETTING_KEY_W: f32 = 40.0;
+const SETTING_NAME_W: f32 = 170.0;
+
 /// Value after a change to one bit of a bitfield.
 pub fn set_bit(value: u64, bit: usize, on: bool) -> u64 {
     if on { value | (1 << bit) } else { value & !(1 << bit) }
@@ -99,7 +103,7 @@ impl App {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = space::XS;
             for g in std::iter::once("All".to_string()).chain(groups.iter().cloned()) {
                 if ui.selectable_label(self.settings_group == g, RichText::new(&g).small()).clicked() {
                     self.settings_group = g;
@@ -201,9 +205,10 @@ impl App {
         let pending = self.settings_pending.contains_key(&key);
         let mut new: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
-            ui.add_sized(vec2(40.0, 20.0), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(if pending { T.warn } else { T.accent })));
-            ui.allocate_ui_with_layout(vec2(170.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_width(170.0);
+            let row_h = ui.text_style_height(&egui::TextStyle::Body);
+            ui.add_sized(vec2(SETTING_KEY_W, row_h), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(if pending { T.warn } else { T.accent })));
+            ui.allocate_ui_with_layout(vec2(SETTING_NAME_W, row_h), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(SETTING_NAME_W);
                 ui.add(egui::Label::new(RichText::new(&name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(&name));
             });
             let as_num = shown.trim().parse::<f64>().unwrap_or(0.0) as u64;

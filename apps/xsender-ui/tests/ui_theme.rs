@@ -26,6 +26,16 @@ fn contrast(a: Color32, b: Color32) -> f64 {
 
 const TEXT: f64 = 4.5;
 const GRAPHIC: f64 = 3.0;
+/// Disabled text: WCAG exempts it, the plan asks for 3:1 so the reason a
+/// control is off can still be read.
+const DISABLED: f64 = 3.0;
+
+/// `fg` drawn at `alpha` over `bg` (what `gamma_multiply` and egui's
+/// disabled fade do to a colour on screen).
+fn over(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
+    let mix = |f: u8, b: u8| (f as f32 * alpha + b as f32 * (1.0 - alpha)).round() as u8;
+    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
 
 /// (name, foreground, background, minimum ratio) for one theme.
 fn pairs(t: &Tokens, light: bool) -> Vec<(String, Color32, Color32, f64)> {
@@ -45,6 +55,8 @@ fn pairs(t: &Tokens, light: bool) -> Vec<(String, Color32, Color32, f64)> {
     add("ok on panel", t.ok, t.panel, TEXT);
     add("warn on panel", t.warn, t.panel, TEXT);
     add("err on panel", t.err, t.panel, TEXT);
+    // Warn titles and reason lines inside insets (the rotary prompt).
+    add("warn on field", t.warn, t.field, TEXT);
     if light {
         add("ok on bar", t.ok, t.bar, TEXT);
         add("warn on bar", t.warn, t.bar, TEXT);
@@ -64,8 +76,25 @@ fn pairs(t: &Tokens, light: bool) -> Vec<(String, Color32, Color32, f64)> {
     add("on_warn on warn_fill", t.on_warn, t.warn_fill, TEXT);
     add("on_danger on danger_fill", t.on_danger, t.danger_fill, TEXT);
     add("danger outline on panel", t.err, t.panel, TEXT);
-    if !light {
-        add("danger outline on bar", t.err, t.bar, TEXT);
+    // "Stop now" sits on the top bar in both themes.
+    add("danger outline on bar", t.err, t.bar, TEXT);
+    add("err on bar", t.err, t.bar, TEXT);
+    // Key chords under the safety buttons' labels, at full colour.
+    add("chord on danger_fill", t.on_danger, t.danger_fill, TEXT);
+    add("chord on warn_fill", t.on_warn, t.warn_fill, TEXT);
+    add("chord on ok_fill", t.on_ok, t.ok_fill, TEXT);
+    // The current G-code line number on its highlighted row.
+    add("current line number on accent_soft", t.text, t.accent_soft, TEXT);
+    // Badges and chips: `text` on the tone tint, on every surface they sit on.
+    for (bg_name, bg) in [("panel", t.panel), ("bar", t.bar), ("field", t.field), ("header", t.header)] {
+        for (tone_name, c) in [("dim", t.dim), ("accent", t.accent), ("ok", t.ok), ("warn", t.warn), ("err", t.err)] {
+            let tint = over(c, xsender_ui::ui_kit::BADGE_TINT, bg);
+            add(&format!("badge text on {tone_name} tint over {bg_name}"), t.text, tint, TEXT);
+            add(&format!("badge edge {tone_name} over {bg_name}"), over(c, xsender_ui::ui_kit::BADGE_EDGE, bg), bg, 1.0);
+        }
+        // Disabled: the kit's dim label, and egui's faded widgets.
+        add(&format!("disabled label on {bg_name}"), t.dim, bg, DISABLED);
+        add(&format!("faded text on {bg_name}"), over(t.text, theme::DISABLED_ALPHA, bg), bg, DISABLED);
     }
     // Axis letters.
     for (i, a) in ["X", "Y", "Z"].iter().enumerate() {
@@ -146,7 +175,9 @@ fn style_follows_tokens_tones_and_density() {
         assert_eq!(w.hovered.bg_stroke, egui::Stroke::new(1.0, t.control_border), "no accent on hover");
         assert_eq!(w.hovered.bg_stroke, w.inactive.bg_stroke);
         assert_eq!(w.active.bg_fill, t.pressed, "pressed fill");
-        assert_eq!(w.active.bg_stroke, egui::Stroke::new(2.0, t.accent), "focus stroke");
+        // Pressed is the pressed fill only; the focus ring is the global
+        // one in `ui_kit::a11y` (its width is `focus_stroke`, checked above).
+        assert_eq!(w.active.bg_stroke, egui::Stroke::new(1.0, t.control_border), "no ring on press");
         assert_eq!(s.visuals.selection.stroke, egui::Stroke::new(1.5, t.accent));
         assert_eq!(w.inactive.corner_radius, egui::CornerRadius::same(theme::radius::SM));
         assert_eq!(s.visuals.window_corner_radius, egui::CornerRadius::same(theme::radius::LG));
@@ -175,7 +206,8 @@ fn style_follows_tokens_tones_and_density() {
         assert_eq!(theme::T.control_border, t.text, "Shop floor edges in the text colour");
         assert_eq!(s.spacing.interact_size.y, 40.0);
         assert_eq!(s.visuals.widgets.inactive.bg_stroke, egui::Stroke::new(1.5, t.text));
-        assert_eq!(s.visuals.widgets.active.bg_stroke.width, 3.0, "3 px focus ring");
+        assert_eq!(s.visuals.widgets.active.bg_stroke, egui::Stroke::new(1.5, t.text), "no ring on press");
+        assert_eq!(layout::current().focus_stroke, 3.0, "3 px focus ring");
         assert_eq!(solid(Tone::Neutral).2, egui::Stroke::new(1.5, t.text));
     }
 }
@@ -193,8 +225,88 @@ fn reduce_motion_zeroes_every_duration() {
     const { assert!(theme::motion::FAST < theme::motion::BASE && theme::motion::BASE < theme::motion::SLOW) };
 }
 
-/// Lines in `src/` (outside `theme.rs`) that name a raw colour or a literal
-/// text size; those belong in the theme tokens.
+/// The top-level arguments of the call whose `(` is at `open` in `line`
+/// (or what is on this line of them).
+fn call_args(line: &str, open: usize) -> Vec<String> {
+    let mut depth = 0;
+    let mut args = vec![String::new()];
+    for c in line[open..].chars() {
+        match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                if depth == 1 {
+                    continue;
+                }
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                args.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        args.last_mut().unwrap().push(c);
+    }
+    args.into_iter().map(|a| a.trim().to_string()).collect()
+}
+
+/// A bare number other than zero ("8.0", "-4.0", "3"): a size that should be
+/// a token or a named constant.
+fn literal_size(arg: &str) -> bool {
+    let a = arg.trim_start_matches('-');
+    a.starts_with(|c: char| c.is_ascii_digit()) && a.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '_').parse::<f64>().is_ok_and(|v| v != 0.0)
+}
+
+/// Spacing, margin, radius and size literals on one source line: the
+/// spacing scale (`space`), `radius`, `layout::Metrics` or a named constant
+/// say what a value is for; a bare number does not. Lines that declare a
+/// constant are its definition and pass.
+fn spacing_literals(line: &str) -> Vec<&'static str> {
+    let code = line.split("//").next().unwrap_or("");
+    let t = code.trim_start();
+    if t.starts_with("const ") || t.starts_with("pub const ") || t.starts_with("pub(super) const ") || t.starts_with("pub(crate) const ") {
+        return vec![];
+    }
+    let mut bad = vec![];
+    for (pat, what) in [("add_space(", "add_space"), ("corner_radius(", "corner_radius"), ("vec2(", "vec2"), ("Vec2::new(", "Vec2::new")] {
+        for (i, _) in code.match_indices(pat) {
+            // `vec2(` inside a longer name (`my_vec2(`) is not the call.
+            if pat == "vec2(" && code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            if call_args(code, i + pat.len() - 1).iter().any(|a| literal_size(a)) {
+                bad.push(what);
+            }
+        }
+    }
+    for (i, _) in code.match_indices("Margin::") {
+        if let Some(open) = code[i..].find('(').map(|o| i + o) {
+            if call_args(code, open).iter().any(|a| literal_size(a)) {
+                bad.push("Margin");
+            }
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_literal_scan_finds_what_it_should() {
+    for bad in ["ui.add_space(8.0);", "Margin::symmetric(10, 6)", "Margin::symmetric(space::S as i8, 3)", ".corner_radius(6)", "vec2(0.0, 26.0)", "egui::vec2(-2.0, 3.0)", "vec2(r.width(), 40.0)"] {
+        assert!(!spacing_literals(bad).is_empty(), "{bad}");
+    }
+    for ok in ["ui.add_space(space::S);", "vec2(0.0, h)", "Margin::same(space::L as i8)", "const ALLOW: Vec2 = vec2(110.0, 36.0);", "egui::Vec2::ZERO", "my_vec2(3.0)", "x // vec2(3.0, 1.0)"] {
+        assert!(spacing_literals(ok).is_empty(), "{ok}");
+    }
+}
+
+/// Lines in `src/` (outside `theme.rs`) that name a raw colour, a literal
+/// text size, or a literal spacing, margin, radius or size; those belong in
+/// the theme tokens (or a named constant). Test modules are skipped.
 #[test]
 fn colours_and_text_sizes_come_from_the_theme() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -214,11 +326,15 @@ fn colours_and_text_sizes_come_from_the_theme() {
     let mut bad = vec![];
     for f in files {
         for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+            if line.trim_start().starts_with("#[cfg(test)]") {
+                break;
+            }
             let literal_size = line.match_indices(".size(").any(|(i, m)| line[i + m.len()..].starts_with(|c: char| c.is_ascii_digit()));
-            if literal_size || line.contains("from_gray") || line.contains("from_rgb") {
-                bad.push(format!("{}:{}: {}", f.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
+            let spacing = spacing_literals(line);
+            if literal_size || !spacing.is_empty() || line.contains("from_gray") || line.contains("from_rgb") {
+                bad.push(format!("{}:{}: {spacing:?} {}", f.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
             }
         }
     }
-    assert!(bad.is_empty(), "use theme tokens instead:\n{}", bad.join("\n"));
+    assert!(bad.is_empty(), "use theme tokens or a named constant instead:\n{}", bad.join("\n"));
 }

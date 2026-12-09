@@ -8,6 +8,9 @@ use crate::theme::{space, Tone, T};
 use egui::{vec2, Align, Layout, RichText};
 use serde_json::{json, Value};
 
+/// A key on the keyboard map.
+const KEY_CAP: egui::Vec2 = vec2(22.0, 20.0);
+
 /// Width of the key button in the shortcut list.
 const CHORD_W: f32 = 110.0;
 
@@ -177,7 +180,7 @@ impl App {
             if !me.row_shown(ui, "Jog presets: rapid, normal, precise") {
                 return;
             }
-            egui::Grid::new("jog_presets").num_columns(5).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
+            egui::Grid::new("jog_presets").num_columns(5).spacing(vec2(space::S, space::XS)).show(ui, |ui| {
                 for h in ["", "XY mm", "Z mm", "A °", "Feed"] {
                     ui.label(RichText::new(h).small().color(T.dim));
                 }
@@ -430,7 +433,7 @@ impl App {
             let chord = map[a.id].as_str().unwrap_or("").to_string();
             let mut on = !disabled.iter().any(|d| d == a.id);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = space::S;
                 let name = format!("{} on or off", a.label);
                 let r = ui.checkbox(&mut on, "").on_hover_text(&name);
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &name));
@@ -479,10 +482,10 @@ impl App {
             &["Z", "X", "C", "V", "B", "N", "M", "Space"],
             &["Escape", "Left", "Up", "Down", "Right", "PageUp", "PageDown"],
         ];
-        egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
             for row in rows {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = space::XS;
                     for k in row {
                         let used = bound.get(*k);
                         let short = match *k {
@@ -496,7 +499,7 @@ impl App {
                         };
                         let b = egui::Button::new(RichText::new(short).small().color(if used.is_some() { T.text } else { T.dim }))
                             .fill(if used.is_some() { T.accent_soft } else { T.header })
-                            .min_size(vec2(22.0, 20.0));
+                            .min_size(KEY_CAP);
                         let r = ui.add(b);
                         if let Some(u) = used {
                             r.on_hover_text(u.join("\n"));
