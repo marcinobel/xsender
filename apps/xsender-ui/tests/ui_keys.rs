@@ -22,7 +22,11 @@ fn default_bindings_follow_gsender() {
         chord(&mut h, shift, k);
         assert_eq!(last(&h, "zero"), axes);
     }
+    // Zero all asks first, from the keyboard too.
     chord(&mut h, shift, Key::R);
+    assert_eq!(calls(&h, "zero").len(), 4);
+    h.get_by_label("Yes, set zero").click();
+    h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({}));
     for (k, axes) in [(Key::A, "X"), (Key::S, "Y"), (Key::D, "Z"), (Key::F, "XY")] {
         chord(&mut h, shift, k);
@@ -73,14 +77,15 @@ fn shortcut_table_filters_records_clears_and_toggles() {
     let mut h = idle();
     h.get_by_label("Settings").click();
     h.run_steps(2);
-    h.get_by_label("Keyboard").click();
-    h.run_steps(2);
+    settings_page(&mut h, "Keyboard");
     // Category filter.
     h.get_by_label("View").click();
     h.run_steps(2);
     h.get_by_label("Top view");
     assert!(h.query_by_label("Zero X").is_none());
-    h.get_by_label("All").click();
+    // The machine card still sizes to its content (fixed widths come with the
+    // layout package), so press "All" through AccessKit, not by position.
+    h.get_by_label("All").click_accesskit();
     h.run_steps(2);
     // Record a new key for "Zero X".
     h.get_by_label("Shift+Q").click();
@@ -121,3 +126,27 @@ fn window_actions_are_bindable() {
     chord(&mut h, Modifiers::CTRL, Key::J);
     assert_eq!(h.state().console_open(), !open);
 }
+
+#[test]
+fn safety_keys_on_f_keys_work_while_typing_and_keys_are_taken() {
+    let mut h = idle();
+    patch_config(&mut h, json!({ "shortcuts": { "feed_hold": "F5", "view_top": "F6" } }));
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Console command");
+    field.focus();
+    field.type_text("$");
+    h.run_steps(2);
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    assert_eq!(calls(&h, "feed_hold").len(), 1, "an F-key hold works while typing");
+    chord(&mut h, Modifiers::NONE, Key::F6);
+    assert_ne!(h.state().viewport().current, View::Top, "everyday keys wait while typing");
+    // A fired shortcut is taken: the focused override slider does not also
+    // move with Shift+Right (jog X+).
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Feed override").focus();
+    h.run_steps(2);
+    chord(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    h.run_steps(20);
+    assert!(calls(&h, "override").is_empty(), "the slider did not see the jog key");
+}
+

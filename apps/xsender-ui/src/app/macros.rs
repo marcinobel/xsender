@@ -2,12 +2,21 @@
 //! down, keyboard shortcuts, import and export, and a helper that inserts
 //! macro variables. Also the quick macro bar shown above the console.
 
+use crate::ui_kit::{self, icons::Icon};
+use super::gate::{self, Gate};
 use super::{btn, section, App};
 use crate::backend::Shared;
-use crate::theme::T;
-use egui::{Align, Layout, RichText};
+use crate::theme::{layout, space, ty, Tone, T};
+use egui::{vec2, Align, Layout, RichText};
+
+/// Width of a macro's Run button.
+const RUN_W: f32 = 64.0;
+/// Width of a macro's ⋯ menu.
+const MENU_W: f32 = 160.0;
+/// Rough width of one character in the shortcut chip, to keep room for it.
+const CHIP_CHAR_W: f32 = 7.0;
 use serde_json::{json, Value};
-use xsender_core::state::{ConnState, MachineState};
+use xsender_core::state::MachineState;
 
 /// Text the "Insert" menu adds to the macro, with a plain label.
 const SNIPPETS: &[(&str, &str)] = &[
@@ -39,18 +48,18 @@ impl App {
     }
 
     pub(super) fn tab_macros(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
+        let free = gate::machine_free(m);
         let list = self.macros_list();
         let cfg = self.cfg();
         ui.horizontal(|ui| {
             section(ui, "Macros");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Export…").clicked() {
+                if ui_kit::btn_sm(ui, "Export…", true).clicked() {
                     if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-macros.json").save_file() {
                         self.be.call_toast("macro_export", json!({ "path": p.to_string_lossy() }), "Macros saved");
                     }
                 }
-                if ui.small_button("Import…").clicked() {
+                if ui_kit::btn_sm(ui, "Import…", true).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Macros", &["json"]).pick_file() {
                         self.be.call_then("macro_import", json!({ "path": p.to_string_lossy() }), None, Some(refresh));
                     }
@@ -59,61 +68,7 @@ impl App {
         });
         let n = list.len();
         for (i, mac) in list.iter().enumerate() {
-            let name = mac["name"].as_str().unwrap_or("").to_string();
-            let desc = mac["description"].as_str().unwrap_or("").to_string();
-            ui.horizontal(|ui| {
-                let r = ui.add_enabled(idle, egui::Button::new("Run").small());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, format!("Run {name}")));
-                if r.on_hover_text("Run this macro").clicked() {
-                    self.be.call("macro_run", json!({ "name": name }));
-                }
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&name).strong()).on_hover_text(mac["gcode"].as_str().unwrap_or(""));
-                    if !desc.is_empty() {
-                        ui.label(RichText::new(&desc).small().color(T.dim));
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let small = |ui: &mut egui::Ui, text: &str, label: String, on: bool| {
-                        let r = ui.add_enabled(on, egui::Button::new(text).small());
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, &label));
-                        r.clicked()
-                    };
-                    if small(ui, "Delete", format!("Delete {name}"), true) {
-                        self.confirm_macro_delete = Some(name.clone());
-                    }
-                    if small(ui, "Edit", format!("Edit {name}"), true) {
-                        self.macro_name = name.clone();
-                        self.macro_old = Some(name.clone());
-                        self.macro_desc = desc.clone();
-                        self.macro_code = mac["gcode"].as_str().unwrap_or("").to_string();
-                    }
-                    if small(ui, "↓", format!("Move {name} down"), i + 1 < n) {
-                        self.be.call_then("macro_move", json!({ "name": name, "index": i + 1 }), None, Some(refresh));
-                    }
-                    if small(ui, "↑", format!("Move {name} up"), i > 0) {
-                        self.be.call_then("macro_move", json!({ "name": name, "index": i - 1 }), None, Some(refresh));
-                    }
-                    let action = format!("macro:{name}");
-                    let key = cfg["shortcuts"][&action].as_str().unwrap_or("").to_string();
-                    let text = if self.key_capture.as_deref() == Some(action.as_str()) { "Press a key…".to_string() } else if key.is_empty() { "Set key".into() } else { key.clone() };
-                    if small(ui, &text, if key.is_empty() { format!("Shortcut for {name}") } else { format!("Shortcut for {name}: {key}") }, true) {
-                        self.key_capture = Some(action);
-                    }
-                });
-            });
-            if self.confirm_macro_delete.as_deref() == Some(name.as_str()) {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Delete {name}?")).color(T.warn));
-                    if ui.button("Yes, delete").clicked() {
-                        self.confirm_macro_delete = None;
-                        self.be.call_then("macro_delete", json!({ "name": name }), None, Some(refresh));
-                    }
-                    if ui.button("Keep").clicked() {
-                        self.confirm_macro_delete = None;
-                    }
-                });
-            }
+            self.macro_row(ui, mac, i, n, &free, &cfg);
         }
         if list.is_empty() {
             ui.label(RichText::new("No macros yet.").small().color(T.dim));
@@ -166,14 +121,107 @@ impl App {
         }
     }
 
-    /// Up to eight macro buttons for quick use.
-    pub(super) fn macro_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
+    /// One macro: name and description on two lines, the shortcut as a chip,
+    /// Run on the right and the other actions in a ⋯ menu.
+    fn macro_row(&mut self, ui: &mut egui::Ui, mac: &Value, i: usize, n: usize, free: &Gate, cfg: &Value) {
+        let name = mac["name"].as_str().unwrap_or("").to_string();
+        let desc = mac["description"].as_str().unwrap_or("").to_string();
+        let gcode = mac["gcode"].as_str().unwrap_or("").to_string();
+        let action = format!("macro:{name}");
+        let key = cfg["shortcuts"][&action].as_str().unwrap_or("").to_string();
+        let capturing = self.key_capture.as_deref() == Some(action.as_str());
+        // One fixed row height, with or without a description, and every
+        // part centred on it: the text block, Run and ⋯ share a centre line.
+        // (A `horizontal` row is at least `interact_size.y` tall.)
+        let name_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body));
+        let desc_h = ui.spacing().item_spacing.y + ui.text_style_height(&egui::TextStyle::Small);
+        let row_h = (name_h + desc_h).max(layout::current().control_h);
+        let text_h = if desc.is_empty() { name_h } else { name_h + desc_h };
+        let row_w = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(row_w, row_h), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(vec2(row_w, row_h));
+            // Run and ⋯ take the right end; the text gets what is left.
+            let right = RUN_W + layout::current().small_h + 2.0 * ui.spacing().item_spacing.x;
+            let text_w = (ui.available_width() - right).max(80.0);
+            ui.allocate_ui_with_layout(vec2(text_w, text_h), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_w);
+                ui.horizontal(|ui| {
+                    let chip = if capturing { Some("Press a key…".to_string()) } else { (!key.is_empty()).then(|| key.clone()) };
+                    let chip_w = chip.as_ref().map(|c| c.len() as f32 * CHIP_CHAR_W + space::L).unwrap_or(0.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width((ui.available_width() - chip_w).max(40.0));
+                        let r = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
+                        let _ = r.on_hover_text(&name);
+                    });
+                    if let Some(c) = chip {
+                        let r = ui_kit::badge(ui, &c, if capturing { T.warn } else { T.dim });
+                        let label = if capturing { format!("Shortcut for {name}: press a key") } else { format!("Shortcut for {name}: {key}") };
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+                    }
+                });
+                if !desc.is_empty() {
+                    let r = ui.add(egui::Label::new(RichText::new(&desc).text_style(egui::TextStyle::Small).color(T.dim)).truncate());
+                    let _ = r.on_hover_text(&desc);
+                }
+            });
+            let r = ui_kit::tone_btn_sized(ui, "Run", Tone::Primary, free.allowed(), vec2(RUN_W, layout::current().control_h));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free.allowed(), format!("Run {name}")));
+            let r = if free.allowed() { ui_kit::tip(r, RichText::new(&gcode).monospace()) } else { free.explain(r) };
+            if r.clicked() {
+                self.be.call("macro_run", json!({ "name": name }));
+            }
+            let more = ui_kit::icon_btn(ui, Icon::More, &format!("More actions for {name}"), true);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(MENU_W);
+                if ui.button("Edit").clicked() {
+                    self.macro_name = name.clone();
+                    self.macro_old = Some(name.clone());
+                    self.macro_desc = desc.clone();
+                    self.macro_code = gcode.clone();
+                }
+                let set = if key.is_empty() { "Set key" } else { "Change key" };
+                if ui.button(set).clicked() {
+                    self.key_capture = Some(action.clone());
+                }
+                if ui.add_enabled(i > 0, egui::Button::new("Move up")).clicked() {
+                    self.be.call_then("macro_move", json!({ "name": name, "index": i - 1 }), None, Some(refresh));
+                }
+                if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).clicked() {
+                    self.be.call_then("macro_move", json!({ "name": name, "index": i + 1 }), None, Some(refresh));
+                }
+                ui.separator();
+                if ui.button(RichText::new("Delete…").color(T.err)).clicked() {
+                    self.confirm_macro_delete = Some(name.clone());
+                }
+            });
+        });
+        if self.confirm_macro_delete.as_deref() == Some(name.as_str()) {
+            ui_kit::inset(ui, Tone::Danger, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Delete {name}?")).color(T.warn));
+                    if btn(ui, "Keep", true) {
+                        self.confirm_macro_delete = None;
+                    }
+                    ui.add_space(space::M);
+                    if ui_kit::tone_btn(ui, "Yes, delete", Tone::Danger, true).clicked() {
+                        self.confirm_macro_delete = None;
+                        self.be.call_then("macro_delete", json!({ "name": name }), None, Some(refresh));
+                    }
+                });
+            });
+        }
+        ui.add_space(space::XS);
+    }
+
+    /// Up to eight macro buttons for quick use; they run only while the
+    /// machine is free, like the Run buttons on the Macros tab.
+    pub(super) fn macro_bar(&mut self, ui: &mut egui::Ui, free: &Gate) {
         let list = self.macros_list();
         for mac in list.iter().take(8) {
             let name = mac["name"].as_str().unwrap_or("").to_string();
-            let r = ui.add_enabled(idle, egui::Button::new(RichText::new(&name).size(12.0)).small());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, format!("Quick macro {name}")));
-            if r.clicked() {
+            let r = ui_kit::btn_sm(ui, RichText::new(&name).size(ty::SMALL), free.allowed());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free.allowed(), format!("Quick macro {name}")));
+            if free.explain(r).clicked() {
                 self.be.call("macro_run", json!({ "name": name }));
             }
         }

@@ -1,6 +1,6 @@
 //! Toolpath view: an orthographic 3D view drawn with egui shapes.
 
-use crate::theme::T;
+use crate::theme::{self, ty, Tokens};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use xsender_gcode::{SegKind, Segment};
 
@@ -44,17 +44,8 @@ pub enum VisMode {
     Off,
 }
 
-/// Colours for tools 1, 2, 3, … (tool 0 uses the normal cut colour).
-const TOOL_COLOURS: [Color32; 6] = [
-    Color32::from_rgb(0x4F, 0xA3, 0xFF),
-    Color32::from_rgb(0xF2, 0x9D, 0x38),
-    Color32::from_rgb(0x6C, 0xCB, 0x5F),
-    Color32::from_rgb(0xD0, 0x6C, 0xF0),
-    Color32::from_rgb(0xF0, 0x5D, 0x6C),
-    Color32::from_rgb(0x3F, 0xD0, 0xC9),
-];
-
-/// Colours that change with the view's own light or dark choice.
+/// Colours that follow the view's own background choice (dark or light
+/// token set), independent of the window theme.
 struct Pal {
     top: Color32,
     bottom: Color32,
@@ -64,22 +55,58 @@ struct Pal {
     rapid: Color32,
     done: Color32,
     text: Color32,
+    live: Color32,
+    axis: [Color32; 3],
+    tool: [Color32; 6],
+    laser: Color32,
+    warn: Color32,
 }
 
 fn pal(light: bool) -> Pal {
-    if light {
-        Pal {
-            top: Color32::from_rgb(0xF4, 0xF6, 0xF9),
-            bottom: Color32::from_rgb(0xDD, 0xE2, 0xE9),
-            grid: Color32::from_rgb(0xCF, 0xD5, 0xDD),
-            grid_major: Color32::from_rgb(0xB4, 0xBC, 0xC7),
-            cut: Color32::from_rgb(0x1F, 0x5F, 0xC9),
-            rapid: Color32::from_rgb(0x9A, 0xA3, 0xB0),
-            done: Color32::from_rgb(0x2E, 0x9E, 0x5A),
-            text: Color32::from_rgb(0x22, 0x28, 0x31),
+    let t: &Tokens = if light { &theme::LIGHT } else { &theme::DARK };
+    Pal {
+        top: t.view_top,
+        bottom: t.view_bottom,
+        grid: t.grid,
+        grid_major: t.grid_major,
+        cut: t.view_cut,
+        rapid: t.view_rapid,
+        done: t.view_done,
+        text: t.view_text,
+        live: t.accent,
+        axis: t.axis,
+        tool: t.tool,
+        laser: t.laser,
+        warn: t.warn,
+    }
+}
+
+/// Line widths and dash patterns (screen points).
+const CUT_W: f32 = 1.6;
+const DONE_W: f32 = 1.0;
+const DONE_DASH: (f32, f32) = (4.0, 3.0);
+const RAPID_W: f32 = 1.0;
+const RAPID_DASH: (f32, f32) = (2.0, 3.0);
+const LIVE_W: f32 = 2.5;
+
+/// How a run of joined segments is drawn.
+#[derive(Clone, Copy, PartialEq)]
+struct Pen {
+    stroke: Stroke,
+    dash: Option<(f32, f32)>,
+}
+
+impl Pen {
+    const NONE: Pen = Pen { stroke: Stroke::NONE, dash: None };
+
+    fn draw(self, points: Vec<Pos2>, out: &mut Vec<Shape>) {
+        if points.len() < 2 {
+            return;
         }
-    } else {
-        Pal { top: T.view_top, bottom: T.view_bottom, grid: T.grid, grid_major: T.grid_major, cut: T.cut, rapid: T.rapid, done: T.done, text: T.text }
+        match self.dash {
+            Some((dash, gap)) => Shape::dashed_line_many(&points, self.stroke, dash, gap, out),
+            None => out.push(Shape::line(points, self.stroke)),
+        }
     }
 }
 
@@ -96,7 +123,8 @@ pub struct Viewport {
     pub lightweight: bool,
     /// What "lightweight" means: `Light` (box only) or `Off`.
     pub light_level: VisMode,
-    /// The view's own light colours.
+    /// The view's background: light colours (resolved from the 3D
+    /// background setting and the window theme).
     pub light_theme: bool,
     /// Leave out lines already cut.
     pub hide_done: bool,
@@ -106,10 +134,16 @@ pub struct Viewport {
     pub drawn: usize,
     /// Of those, segments drawn as done.
     pub drawn_done: usize,
+    /// Of those, segments of the line running now (drawn on top in the accent).
+    pub drawn_live: usize,
     /// Different line colours drawn in the last frame.
     pub colours: usize,
     /// How the tool was drawn: "end_mill", "laser_dot" or "none".
     pub tool_style: &'static str,
+    /// A move preview (ghost target) was drawn in the last frame.
+    pub preview_drawn: bool,
+    /// Segments of a generated program preview drawn in the last frame.
+    pub preview_segments_drawn: usize,
 }
 
 impl Default for Viewport {
@@ -130,11 +164,38 @@ impl Default for Viewport {
             tool_colours: true,
             drawn: 0,
             drawn_done: 0,
+            drawn_live: 0,
             colours: 0,
             tool_style: "none",
+            preview_drawn: false,
+            preview_segments_drawn: 0,
         }
     }
 }
+
+/// Accessible name of the view (it is not a Tab stop: everything it does has
+/// a button or a shortcut).
+pub const VIEW_NAME: &str = "3D toolpath view. Drag to turn, right-drag to move, scroll to zoom, double-click to fit.";
+
+/// A move that is asked for but not made yet (agent approval, Go to): drawn
+/// as a dashed path to a hollow ghost target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preview {
+    /// Where the move starts, in work coordinates (the tool when `None`).
+    pub from: Option<[f64; 3]>,
+    /// Where it ends, in work coordinates.
+    pub target: [f64; 3],
+}
+
+/// Ghost target size and dash pattern (screen points).
+const GHOST_R: f32 = 8.0;
+const GHOST_W: f32 = 2.0;
+const GHOST_DASH: (f32, f32) = (5.0, 4.0);
+/// Ghost layer strokes (generated program preview).
+const GHOST_CUT_W: f32 = 1.4;
+const GHOST_RAPID_W: f32 = 1.0;
+/// Marks a fit made for a ghost preview alone (never a file revision).
+const GHOST_FIT_KEY: u64 = 1 << 62;
 
 /// What the view shows this frame.
 pub struct Scene<'a> {
@@ -148,10 +209,13 @@ pub struct Scene<'a> {
     pub travel: Option<([f64; 3], [f64; 3])>,
     /// Laser mode: the tool is a dot.
     pub laser: bool,
-    /// Program name for the corner label.
-    pub name: Option<&'a str>,
     /// The program is still being read.
     pub loading: bool,
+    /// A move waiting for approval, drawn as a ghost target.
+    pub preview: Option<Preview>,
+    /// A generated program not loaded yet (surfacing preview), drawn as a
+    /// ghost layer over the toolpath.
+    pub preview_segments: &'a [Segment],
 }
 
 impl Viewport {
@@ -229,7 +293,9 @@ impl Viewport {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, scene: &Scene) {
-        let resp = ui.interact(rect, ui.scope_id().with("viewport"), Sense::click_and_drag());
+        // Clicks and drags only: not focusable, so Tab skips the canvas.
+        let resp = ui.interact(rect, ui.scope_id().with("viewport"), Sense::CLICK | Sense::DRAG);
+        crate::ui_kit::a11y::name(&resp, egui::accesskit::Role::Canvas, VIEW_NAME);
         let painter = ui.painter_at(rect);
         let pal = pal(self.light_theme);
         background(&painter, rect, &pal);
@@ -237,9 +303,12 @@ impl Viewport {
         if mode == VisMode::Off {
             self.drawn = 0;
             self.drawn_done = 0;
+            self.drawn_live = 0;
             self.colours = 0;
             self.tool_style = "none";
-            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "View is off (lightweight mode)", pal.text.gamma_multiply(0.6), 14.0);
+            self.preview_drawn = false;
+            self.preview_segments_drawn = 0;
+            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "View is off (lightweight mode)", pal.text.gamma_multiply(0.6), ty::TITLE);
             return;
         }
 
@@ -274,14 +343,22 @@ impl Viewport {
         }
 
         let pts = || scene.segments.iter().flat_map(|s| [s.from, s.to]);
-        if self.follow_fit && self.fitted_for != scene.revision {
-            if scene.segments.is_empty() {
+        // With no program, a ghost preview is what there is to fit.
+        let ghost_only = scene.segments.is_empty() && !scene.preview_segments.is_empty();
+        let fit_key = if ghost_only { GHOST_FIT_KEY ^ scene.preview_segments.len() as u64 } else { scene.revision };
+        if self.follow_fit && self.fitted_for != fit_key {
+            if ghost_only {
+                self.fit(rect, scene.preview_segments.iter().flat_map(|s| [s.from, s.to]));
+                self.fitted_for = fit_key;
+            } else if scene.segments.is_empty() {
                 let r = 100.0;
                 self.fit(rect, [[0.0, 0.0, 0.0], [r, r, 0.0], [0.0, r, 0.0], [r, 0.0, 0.0]].into_iter());
             } else {
                 self.fit(rect, pts());
             }
-            self.fitted_for = scene.revision;
+            if !ghost_only {
+                self.fitted_for = scene.revision;
+            }
         }
 
         self.grid(&painter, rect, scene, &pal);
@@ -300,7 +377,7 @@ impl Viewport {
             }
             let c = [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]], [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]], [hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]]];
             for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
-                painter.line_segment([self.to_screen(rect, self.project(c[a])), self.to_screen(rect, self.project(c[b]))], Stroke::new(1.4, pal.cut));
+                painter.line_segment([self.to_screen(rect, self.project(c[a])), self.to_screen(rect, self.project(c[b]))], Stroke::new(CUT_W, pal.cut));
             }
         }
         let segs: &[Segment] = if mode == VisMode::Light { &[] } else { scene.segments };
@@ -308,10 +385,13 @@ impl Viewport {
         self.drawn_done = 0;
         let mut used: Vec<Color32> = vec![];
         let mut run: Vec<Pos2> = Vec::new();
-        let mut run_stroke = Stroke::NONE;
+        let mut run_pen = Pen::NONE;
         let mut last_to: Option<[f64; 3]> = None;
+        // The segment the machine is on now, drawn last so it sits on top.
+        let mut live: Vec<[Pos2; 2]> = Vec::new();
         for s in segs {
-            let done = (s.line as usize) < scene.done_line;
+            let line = s.line as usize;
+            let done = line < scene.done_line;
             if done && self.hide_done {
                 continue;
             }
@@ -319,30 +399,33 @@ impl Viewport {
             if done {
                 self.drawn_done += 1;
             }
-            let cut = if self.tool_colours && s.tool > 0 { TOOL_COLOURS[(s.tool as usize - 1) % TOOL_COLOURS.len()] } else { pal.cut };
-            let stroke = match (s.kind, done) {
-                (_, true) => Stroke::new(1.2, pal.done),
-                (SegKind::Rapid, false) => Stroke::new(1.0, pal.rapid),
-                (_, false) => Stroke::new(1.4, cut),
+            let cut = if self.tool_colours && s.tool > 0 { pal.tool[(s.tool as usize - 1) % pal.tool.len()] } else { pal.cut };
+            let pen = match (s.kind, done) {
+                (_, true) => Pen { stroke: Stroke::new(DONE_W, pal.done), dash: Some(DONE_DASH) },
+                (SegKind::Rapid, false) => Pen { stroke: Stroke::new(RAPID_W, pal.rapid), dash: Some(RAPID_DASH) },
+                (_, false) => Pen { stroke: Stroke::new(CUT_W, cut), dash: None },
             };
-            if !used.contains(&stroke.color) {
-                used.push(stroke.color);
+            if !used.contains(&pen.stroke.color) {
+                used.push(pen.stroke.color);
             }
             let a = self.to_screen(rect, self.project(s.from));
             let b = self.to_screen(rect, self.project(s.to));
-            if stroke != run_stroke || last_to != Some(s.from) {
-                if run.len() > 1 {
-                    shapes.push(Shape::line(std::mem::take(&mut run), run_stroke));
-                }
-                run.clear();
+            // `done_line` is 1-based (the line running now); `s.line` is 0-based.
+            if scene.done_line > 0 && line + 1 == scene.done_line {
+                live.push([a, b]);
+            }
+            if pen != run_pen || last_to != Some(s.from) {
+                run_pen.draw(std::mem::take(&mut run), &mut shapes);
                 run.push(a);
-                run_stroke = stroke;
+                run_pen = pen;
             }
             run.push(b);
             last_to = Some(s.to);
         }
-        if run.len() > 1 {
-            shapes.push(Shape::line(run, run_stroke));
+        run_pen.draw(run, &mut shapes);
+        self.drawn_live = live.len();
+        for seg in live {
+            shapes.push(Shape::line_segment(seg, Stroke::new(LIVE_W, pal.live)));
         }
         painter.extend(shapes);
         self.colours = used.len();
@@ -352,8 +435,8 @@ impl Viewport {
         let len = (40.0 / self.zoom as f64).max(1.0);
         for (i, e) in [[len, 0.0, 0.0], [0.0, len, 0.0], [0.0, 0.0, len]].iter().enumerate() {
             let p = self.to_screen(rect, self.project(*e));
-            painter.line_segment([o, p], Stroke::new(2.0, T.axis[i]));
-            painter.text(p + (p - o).normalized() * 8.0, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][i], egui::FontId::proportional(11.0), T.axis[i]);
+            painter.line_segment([o, p], Stroke::new(2.0, pal.axis[i]));
+            painter.text(p + (p - o).normalized() * 8.0, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][i], egui::FontId::proportional(ty::SMALL), pal.axis[i]);
         }
         painter.circle_filled(o, 3.0, pal.text);
 
@@ -362,26 +445,51 @@ impl Viewport {
         if let Some(t) = scene.tool {
             let p = self.to_screen(rect, self.project(t));
             if scene.laser {
-                let red = Color32::from_rgb(0xFF, 0x30, 0x30);
-                painter.circle_filled(p, 9.0, red.gamma_multiply(0.25));
-                painter.circle_filled(p, 3.5, red);
+                painter.circle_filled(p, 9.0, pal.laser.gamma_multiply(0.25));
+                painter.circle_filled(p, 3.5, pal.laser);
                 self.tool_style = "laser_dot";
             } else {
                 let up = self.to_screen(rect, self.project([t[0], t[1], t[2] + 30.0 / self.zoom as f64]));
-                painter.line_segment([p, up], Stroke::new(3.0, T.warn.gamma_multiply(0.8)));
-                painter.circle_filled(p, 5.0, T.warn);
-                painter.circle_stroke(p, 9.0, Stroke::new(1.5, T.warn.gamma_multiply(0.6)));
+                painter.line_segment([p, up], Stroke::new(3.0, pal.warn.gamma_multiply(0.8)));
+                painter.circle_filled(p, 5.0, pal.warn);
+                painter.circle_stroke(p, 9.0, Stroke::new(1.5, pal.warn.gamma_multiply(0.6)));
                 self.tool_style = "end_mill";
             }
         }
 
-        // Corner labels: file name, and a note while the program is read.
-        let corner = rect.left_bottom() + vec2(340.0, -44.0);
-        if let Some(n) = scene.name {
-            note(ui, corner + vec2(120.0, -8.0), n, pal.text.gamma_multiply(0.7), 12.0);
+        // Ghost layer: a generated program that is not loaded yet.
+        self.preview_segments_drawn = 0;
+        let mut ghost: Vec<Shape> = Vec::new();
+        for s in scene.preview_segments {
+            let a = self.to_screen(rect, self.project(s.from));
+            let b = self.to_screen(rect, self.project(s.to));
+            if s.kind == SegKind::Rapid {
+                ghost.extend(Shape::dashed_line(&[a, b], Stroke::new(GHOST_RAPID_W, pal.live.gamma_multiply(0.5)), GHOST_DASH.0, GHOST_DASH.1));
+            } else {
+                ghost.push(Shape::line_segment([a, b], Stroke::new(GHOST_CUT_W, pal.live.gamma_multiply(0.75))));
+            }
+            self.preview_segments_drawn += 1;
         }
+        painter.extend(ghost);
+
+        // Ghost target: where an asked-for move would end.
+        self.preview_drawn = false;
+        if let Some(pv) = scene.preview {
+            let to = self.to_screen(rect, self.project(pv.target));
+            if let Some(from) = pv.from.or(scene.tool) {
+                let a = self.to_screen(rect, self.project(from));
+                painter.extend(Shape::dashed_line(&[a, to], Stroke::new(GHOST_W, pal.live), GHOST_DASH.0, GHOST_DASH.1));
+            }
+            painter.circle_stroke(to, GHOST_R, Stroke::new(GHOST_W, pal.live));
+            painter.line_segment([to - vec2(GHOST_R + 4.0, 0.0), to + vec2(GHOST_R + 4.0, 0.0)], Stroke::new(1.0, pal.live));
+            painter.line_segment([to - vec2(0.0, GHOST_R + 4.0), to + vec2(0.0, GHOST_R + 4.0)], Stroke::new(1.0, pal.live));
+            self.preview_drawn = true;
+        }
+
+        // A note while the program is read (the file name is in the view
+        // toolbar).
         if scene.loading {
-            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "Reading the program…", pal.text.gamma_multiply(0.7), 14.0);
+            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "Reading the program…", pal.text.gamma_multiply(0.7), ty::TITLE);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
@@ -415,14 +523,14 @@ impl Viewport {
         let mut x = x0;
         while x <= x1 + 1e-9 {
             let major = (x / 50.0).round() * 50.0 == x;
-            let c = if x.abs() < 1e-9 { T.axis[1].gamma_multiply(0.45) } else if major { pal.grid_major } else { pal.grid };
+            let c = if x.abs() < 1e-9 { pal.axis[1].gamma_multiply(0.45) } else if major { pal.grid_major } else { pal.grid };
             painter.line_segment([self.to_screen(rect, self.project([x, y0, 0.0])), self.to_screen(rect, self.project([x, y1, 0.0]))], Stroke::new(1.0, c));
             x += step;
         }
         let mut y = y0;
         while y <= y1 + 1e-9 {
             let major = (y / 50.0).round() * 50.0 == y;
-            let c = if y.abs() < 1e-9 { T.axis[0].gamma_multiply(0.45) } else if major { pal.grid_major } else { pal.grid };
+            let c = if y.abs() < 1e-9 { pal.axis[0].gamma_multiply(0.45) } else if major { pal.grid_major } else { pal.grid };
             painter.line_segment([self.to_screen(rect, self.project([x0, y, 0.0])), self.to_screen(rect, self.project([x1, y, 0.0]))], Stroke::new(1.0, c));
             y += step;
         }
@@ -434,7 +542,7 @@ impl Viewport {
             ];
             let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
             for (a, b) in edges {
-                painter.line_segment([self.to_screen(rect, self.project(c[a])), self.to_screen(rect, self.project(c[b]))], Stroke::new(1.0, T.accent.gamma_multiply(0.35)));
+                painter.line_segment([self.to_screen(rect, self.project(c[a])), self.to_screen(rect, self.project(c[b]))], Stroke::new(1.0, pal.live.gamma_multiply(0.35)));
             }
         }
     }

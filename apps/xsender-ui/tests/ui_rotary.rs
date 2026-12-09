@@ -36,6 +36,8 @@ fn rotary_page_shows_on_request_and_sends_its_actions() {
     h.get_by_label("Save rotary settings").click();
     h.run_steps(2);
     assert!((last(&h, "rotary_settings")["resolution"].as_f64().unwrap() - 35.556).abs() < 1e-6);
+    h.get_by_label("Zero").click();
+    h.run_steps(2);
     h.get_by_label("Jog A +10°").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "a": 10.0, "feed": 1000 }));
@@ -44,6 +46,8 @@ fn rotary_page_shows_on_request_and_sends_its_actions() {
     h.get_by_label("Probe rotary Z").click();
     h.run_steps(2);
     assert_eq!(last(&h, "rotary_probe_z"), json!({ "offset": 25.0 }));
+    h.get_by_label("Setup").click();
+    h.run_steps(2);
     h.get_by_label("Y port").click();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set")["patch"]["rotary"]["port"], json!("y_port"));
@@ -75,11 +79,23 @@ fn y_port_rotary_shows_an_a_row_and_four_axis_warning() {
     let mut m = machine("Idle");
     m.status.wpos = [0.0, -45.0, 0.0];
     let mut h = harness(Tab::Control, status(&m));
-    assert!(h.query_by_label("Jog A+").is_none() && h.query_by_label("A+").is_none(), "3-axis board, rotary mode off: no A");
+    assert!(h.query_by_label("Jog A plus").is_none(), "3-axis board, rotary mode off: no A");
     patch_config(&mut h, json!({ "rotary": { "enabled": true } }));
     h.run_steps(2);
-    h.get_by_label("A+");
-    h.get_by_label("-45.000");
+    // The Y row and the Y jog keys are the rotary now, in degrees.
+    h.get_by_label("A (Y port)");
+    h.get_by_label("Jog A (Y port) plus");
+    assert!(h.query_by_label("Jog Y plus").is_none());
+    assert!(h.query_by_label("Jog A plus").is_none(), "no second A column");
+    h.get_by_label_contains("A (Y port) work position -45.000 °");
+    assert!(h.query_by_label_contains("Y work position").is_none());
+    h.get_by_label("Set A (Y port) zero");
+    // A Y-port key turns A (the daemon sends it to the Y motor) by the A step.
+    clear(&h);
+    h.get_by_label("Jog A (Y port) plus").click();
+    h.run_steps(3);
+    let j = last(&h, "jog");
+    assert!(j["a"].as_f64().is_some() && j.get("y").is_none(), "{j}");
     let mut st = status(&m);
     st["file"] = json!({ "name": "4ax.nc", "revision": 4, "info": { "total_lines": 3, "a_used": true, "y_used": true } });
     set_status(&mut h, st);
@@ -108,9 +124,13 @@ fn rotary_tools_surfacing_centre_and_track_holes() {
     patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
     h.get_by_label("Rotary").click();
     h.run_steps(3);
+    h.get_by_label("Zero").click();
+    h.run_steps(2);
     h.get_by_label("Find the rotary centre (Y and Z)").click();
     h.run_steps(2);
     assert_eq!(last(&h, "rotary_find_center"), json!({ "offset": 39.0 }));
+    h.get_by_label("Make a job").click();
+    h.run_steps(2);
     h.get_by_label("Final diameter").set_value_accesskit(30.0);
     h.run_steps(2);
     h.get_by_label("Make and load the surfacing job").click_accesskit();
@@ -132,8 +152,51 @@ fn centre_finder_waits_while_a_y_port_rotary_is_on() {
     patch_config(&mut h, json!({ "rotary": { "show_tab": true, "enabled": true } }));
     h.get_by_label("Rotary").click();
     h.run_steps(3);
+    h.get_by_label("Zero").click();
+    h.run_steps(2);
     h.get_by_label("Turn rotary mode off first: Y must move the gantry.");
     h.get_by_label("Find the rotary centre (Y and Z)").click();
     h.run_steps(2);
     assert!(calls(&h, "rotary_find_center").is_empty());
+}
+
+#[test]
+fn rotary_edits_show_unsaved_until_saved_or_reverted() {
+    let mut h = harness(Tab::Tools, status(&a_axis_machine()));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true, "resolution": 35.556, "max_rate": 8000.0 } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Unsaved").is_none());
+    h.get_by_label("Steps per degree").set_value_accesskit(40.0);
+    h.run_steps(2);
+    h.get_by_label("Unsaved");
+    // Revert goes back to the saved value.
+    h.get_by_label("Revert").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Unsaved").is_none());
+    h.get_by_label("Max speed").set_value_accesskit(9000.0);
+    h.run_steps(2);
+    h.get_by_label("Unsaved");
+    h.get_by_label("Save rotary settings").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "rotary_settings")["max_rate"], json!(9000.0));
+    // The daemon's answer makes it the saved value.
+    h.state().be.shared.lock().unwrap().slots.insert("canned:rotary_settings".into(), json!({}));
+    h.get_by_label("Save rotary settings").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Unsaved").is_none());
+}
+
+#[test]
+fn rotary_page_shows_for_a_rotary_profile_or_a_rotary_file() {
+    let mut h = harness(Tab::Tools, status(&a_axis_machine()));
+    assert!(h.query_by_label("Rotary").is_none());
+    patch_config(&mut h, json!({ "machine_profile": "twotrees_ttc450_ultra" }));
+    h.get_by_label("Rotary");
+    patch_config(&mut h, json!({ "machine_profile": "generic" }));
+    assert!(h.query_by_label("Rotary").is_none());
+    let mut st = status(&a_axis_machine());
+    st["file"] = json!({ "name": "cyl.nc", "revision": 3, "info": { "total_lines": 4, "a_used": true, "y_used": false } });
+    set_status(&mut h, st);
+    h.get_by_label("Rotary");
 }

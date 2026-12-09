@@ -1,21 +1,48 @@
 //! Notification list (All / Errors / Info / Success, clear all) and sound
 //! cues.
 
+use crate::ui_kit::{self, icons::Icon};
 use super::App;
-use crate::theme::T;
-use egui::RichText;
+use crate::theme::{space, T};
+use egui::{Align2, RichText};
+
+/// Width of the Notifications window.
+const NOTICES_W: f32 = 420.0;
+/// Height of the Notifications list before it scrolls.
+const NOTICES_LIST_H: f32 = 320.0;
+/// Unread badge on the bell.
+const BADGE_R: f32 = 7.0;
 
 impl App {
+    /// The bell in the top bar: opens the Notifications window. A badge
+    /// counts notices that arrived since the window was last open – red when
+    /// one of them is an error.
     pub(super) fn notice_button(&mut self, ui: &mut egui::Ui) {
-        let (n, errors) = {
+        let (n, unread, unread_err) = {
             let s = self.be.shared.lock().unwrap();
-            (s.notices.len(), s.notices.iter().any(|t| t.error))
+            let new: Vec<_> = s.notices.iter().filter(|t| t.id > self.notices_seen).collect();
+            (s.notices.len(), new.len(), new.iter().any(|t| t.error))
         };
-        let text = RichText::new(format!("Notices {n}")).size(12.0).color(if errors { T.err } else { T.dim });
-        let r = ui.add(egui::Button::new(text).frame(false));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Notifications ({n})")));
+        // Name kept short and stable: the count is all notices in the list.
+        let r = ui_kit::icon_btn(ui, Icon::Bell, &format!("Notifications ({n})"), true);
+        if unread > 0 {
+            let c = r.rect.right_top() + egui::vec2(-2.0, 3.0);
+            let fill = if unread_err { T.danger_fill } else { T.accent_fill };
+            let fg = if unread_err { T.on_danger } else { T.on_accent };
+            ui.painter().circle_filled(c, BADGE_R, fill);
+            let text = if unread > 9 { "9+".to_string() } else { unread.to_string() };
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, text, egui::TextStyle::Small.resolve(ui.style()), fg);
+        }
+        self.bell_rect = r.rect;
         if r.clicked() {
             self.notices_open = !self.notices_open;
+        }
+    }
+
+    /// Marks every notice so far as read.
+    fn mark_notices_seen(&mut self) {
+        if let Some(last) = self.be.shared.lock().unwrap().notices.back() {
+            self.notices_seen = self.notices_seen.max(last.id);
         }
     }
 
@@ -23,8 +50,19 @@ impl App {
         if !self.notices_open {
             return;
         }
+        self.mark_notices_seen();
         let mut open = true;
-        egui::Window::new("Notifications").open(&mut open).default_width(420.0).anchor(egui::Align2::RIGHT_TOP, [-720.0, 56.0]).show(ctx, |ui| {
+        // Hangs under the bell and stays on screen.
+        let bell = self.bell_rect;
+        let at = if bell.is_positive() { bell.right_bottom() + egui::vec2(0.0, space::S) } else { ctx.content_rect().right_top() + egui::vec2(-space::M, 64.0) };
+        egui::Window::new("Notifications")
+            .open(&mut open)
+            .default_width(NOTICES_W)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(at)
+            .constrain(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for t in ["All", "Errors", "Info", "Success"] {
                     if ui.selectable_label(self.notices_tab == t, t).clicked() {
@@ -32,7 +70,7 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Clear all").clicked() {
+                    if ui_kit::btn_sm(ui, "Clear all", true).clicked() {
                         let mut s = self.be.shared.lock().unwrap();
                         s.notices.clear();
                         s.toasts.clear();
@@ -50,7 +88,7 @@ impl App {
             if list.is_empty() {
                 ui.label(RichText::new("Nothing here.").small().color(T.dim));
             }
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(NOTICES_LIST_H).show(ui, |ui| {
                 for t in list {
                     let c = match t.kind { "error" => T.err, "success" => T.ok, _ => T.accent };
                     ui.horizontal(|ui| {
@@ -58,6 +96,12 @@ impl App {
                         ui.label(RichText::new(if ago < 60 { format!("{ago} s ago") } else { format!("{} min ago", ago / 60) }).small().color(T.dim));
                         ui.label(RichText::new(&t.text).small().color(c));
                     });
+                    // The raw error stays available, out of the way.
+                    if let Some(d) = &t.detail {
+                        egui::CollapsingHeader::new(RichText::new("Details").small()).id_salt(("notice_detail", t.id)).show(ui, |ui| {
+                            ui.label(RichText::new(d).monospace().text_style(egui::TextStyle::Small).color(T.dim));
+                        });
+                    }
                 }
             });
         });

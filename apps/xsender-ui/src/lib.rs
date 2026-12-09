@@ -5,4 +5,5 @@ pub mod keymap;
 pub mod backend;
 pub mod sound;
 pub mod theme;
+pub mod ui_kit;
 pub mod viewport;

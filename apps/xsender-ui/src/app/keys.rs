@@ -1,43 +1,87 @@
 //! Keyboard shortcuts: maps key chords from xsender's settings to actions.
+//!
+//! Safety rules, so a key never does something the person did not mean:
+//! - Hold, Stop job and Stop now bound to a chord with a modifier or an F-key
+//!   work while typing, before the settings load, and with shortcuts off –
+//!   except the text-editing chords (cut, copy, paste, select all, undo),
+//!   which stay with the text box while typing.
+//! - Other shortcuts wait while a text box has the keyboard or a dialog is
+//!   open.
+//! - Escape belongs to an open menu, dialog or focused control first.
+//! - A bare Space or Enter belongs to the focused control.
+//! - A key that ran a shortcut is taken, so no control also reacts to it.
 
 use super::control::HoldSource;
+use super::gate;
+use super::toolchange::GoOn;
 use super::{App, Tab};
 use crate::keymap::{self, jog_dirs};
 use crate::viewport::View;
-use serde_json::json;
-use xsender_core::state::MachineState;
+use egui::{Key, Modifiers};
+use serde_json::{json, Value};
+use xsender_core::state::{JobState, MachineState};
+
+/// Actions that stop or pause motion.
+const SAFETY_ACTIONS: [&str; 4] = ["feed_hold", "hold_toggle", "soft_reset", "job_stop"];
+
+/// Where the keyboard is this frame, for deciding which shortcuts may run.
+struct KeyContext {
+    /// A text box has (or just had) the keyboard.
+    typing: bool,
+    /// Any control has (or just had) the keyboard focus.
+    focus: bool,
+    /// A modal dialog is open.
+    modal: bool,
+    /// A menu, combo box, window or dialog that Escape should close is open.
+    overlay: bool,
+}
+
+/// The chord uses a modifier or an F-key, so it cannot be typed by accident.
+fn deliberate(want: Modifiers, key: Key) -> bool {
+    let f_key = key.name().strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    want.any() || f_key
+}
+
+/// The platform's cut, copy, paste, select-all, undo or redo chord (Ctrl on
+/// Windows and Linux, Cmd on macOS), which belongs to a text box.
+fn text_editing(mods: Modifiers, key: Key) -> bool {
+    mods.command && matches!(key, Key::X | Key::C | Key::V | Key::A | Key::Z | Key::Y)
+}
+
+/// Takes a pressed key out of this frame's input, so the focused control
+/// does not also react to it.
+fn consume(ctx: &egui::Context, key: Key, mods: Modifiers) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && *modifiers == mods));
+    });
+}
 
 impl App {
-    /// Reads key presses for this frame and runs bound actions. Skipped while a
-    /// text field has the keyboard or a new binding is being recorded.
+    /// Reads key presses for this frame and runs bound actions (see the
+    /// module notes for when a shortcut is skipped).
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        if self.key_capture.is_some() {
+            self.capture_key(ctx);
+            return;
+        }
         let cfg = self.cfg();
-        if let Some(action) = self.key_capture.clone() {
-            let got = ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            if let Some((k, mods)) = got {
-                if k == egui::Key::Escape && !mods.any() {
-                    self.key_capture = None;
-                } else {
-                    let chord = keymap::format_chord(mods, k);
-                    self.cfg_set(json!({ "shortcuts": { action: chord } }));
-                    self.key_capture = None;
-                }
-            }
-            return;
-        }
-        // Keys typed into a text box, or the Escape that leaves one, are not shortcuts.
-        if ctx.egui_wants_keyboard_input() || self.typing || !cfg.is_object() {
-            return;
-        }
+        let loaded = cfg.is_object();
+        // Before the settings load, the safety keys still work with their
+        // default chords.
+        let map: Vec<(String, String)> = if loaded {
+            cfg["shortcuts"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default()
+        } else {
+            xsender_core::config::default_shortcuts().into_iter().collect()
+        };
         let enabled = cfg["shortcuts_enabled"].as_bool().unwrap_or(true);
         let disabled: Vec<String> = serde_json::from_value(cfg["shortcuts_disabled"].clone()).unwrap_or_default();
-        let Some(map) = cfg["shortcuts"].as_object() else { return };
-        let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
+        let kc = KeyContext {
+            typing: ctx.text_edit_focused() || self.typing,
+            focus: ctx.memory(|mem| mem.focused().is_some()) || self.focus_last,
+            modal: ctx.memory(|mem| mem.top_modal_layer().is_some()) || self.confirm_zero.is_some() || self.run_from_confirm,
+            overlay: egui::Popup::is_any_open(ctx) || self.notices_open || self.editor.is_some() || self.key_map_open,
+        };
+        let pressed: Vec<(Key, Modifiers)> = ctx.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
@@ -47,32 +91,123 @@ impl App {
                 .collect()
         });
         for (key, mods) in pressed {
-            for (action, chord) in map {
-                let Some((want, k)) = keymap::parse_chord(chord.as_str().unwrap_or("")) else { continue };
-                if k != key || !keymap::matches(want, mods) {
+            for (action, chord) in &map {
+                let Some((want, k)) = keymap::parse_chord(chord) else { continue };
+                if k != key || !keymap::matches(want, mods) || disabled.contains(action) {
                     continue;
                 }
-                // The on/off toggle itself always works.
-                if action != "shortcuts_toggle" && (!enabled || disabled.contains(action)) {
+                if !Self::key_allowed(action, want, key, loaded, enabled, &kc) || (kc.typing && text_editing(mods, key)) {
                     continue;
                 }
+                consume(ctx, key, mods);
                 self.run_action(action, m, Some(key));
             }
         }
     }
 
+    /// The chord of the first of `actions` that a key press would run when
+    /// nothing has the keyboard, as text for a key hint ("Ctrl+X"). Unbound
+    /// and switched-off actions are skipped; with shortcuts off, only the
+    /// safety actions on a deliberate chord still count.
+    pub(super) fn key_hint(&self, actions: &[&str]) -> Option<String> {
+        let cfg = self.cfg();
+        let enabled = cfg["shortcuts_enabled"].as_bool().unwrap_or(true);
+        let disabled: Vec<String> = serde_json::from_value(cfg["shortcuts_disabled"].clone()).unwrap_or_default();
+        let defaults = xsender_core::config::default_shortcuts();
+        actions.iter().find_map(|action| {
+            if disabled.iter().any(|d| d == action) {
+                return None;
+            }
+            let chord = match cfg["shortcuts"].as_object() {
+                Some(map) => map.get(*action).and_then(Value::as_str).unwrap_or("").to_string(),
+                None => defaults.get(*action).cloned().unwrap_or_default(),
+            };
+            let (want, key) = keymap::parse_chord(&chord)?;
+            let runs = enabled || (SAFETY_ACTIONS.contains(action) && deliberate(want, key));
+            runs.then(|| keymap::format_chord(want, key))
+        })
+    }
+
+    /// Whether a matched shortcut may run in this keyboard context.
+    fn key_allowed(action: &str, want: Modifiers, key: Key, loaded: bool, enabled: bool, kc: &KeyContext) -> bool {
+        let strong_safety = SAFETY_ACTIONS.contains(&action) && deliberate(want, key);
+        if !strong_safety {
+            if kc.typing || !loaded {
+                return false;
+            }
+            // The on/off toggle itself always works.
+            if !enabled && action != "shortcuts_toggle" {
+                return false;
+            }
+            if kc.modal {
+                return false;
+            }
+        }
+        // Escape closes the open menu or dialog, or leaves the control.
+        if key == Key::Escape && (kc.overlay || kc.modal || kc.focus) {
+            return false;
+        }
+        // A bare Space or Enter presses the focused control.
+        if matches!(key, Key::Space | Key::Enter) && !want.any() && kc.focus {
+            return false;
+        }
+        true
+    }
+
+    /// Records the next chord as the binding being set; Escape cancels.
+    fn capture_key(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.key_capture.clone() else { return };
+        let got = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                _ => None,
+            })
+        });
+        if let Some((k, mods)) = got {
+            if k != Key::Escape || mods.any() {
+                let chord = keymap::format_chord(mods, k);
+                self.cfg_set(json!({ "shortcuts": { action: chord } }));
+            }
+            self.key_capture = None;
+        }
+    }
+
+    /// Refuses a file action while a job is being sent.
+    fn file_action_allowed(&self, m: &Option<MachineState>) -> bool {
+        let busy = m.as_ref().is_some_and(gate::job_active);
+        if busy {
+            self.be.shared.lock().unwrap().toast(super::job::LOAD_BUSY, true);
+        }
+        !busy
+    }
+
+    /// Says why a shortcut did nothing.
+    fn refuse(&self, why: &str) {
+        self.be.shared.lock().unwrap().toast(why, true);
+    }
+
+    /// Runs the action when the gate is open; otherwise says why in a toast.
+    fn gated(&self, g: gate::Gate) -> bool {
+        if !g.allowed() {
+            self.refuse(g.reason());
+        }
+        g.allowed()
+    }
+
     /// Runs one bindable action (also used by tests and the shortcut table).
+    /// Actions that move the machine, change zero or load a file ask the
+    /// same gates as their buttons.
     pub fn run_action(&mut self, action: &str, m: &Option<MachineState>, key: Option<egui::Key>) {
-        let connected = m.as_ref().is_some_and(|m| m.connection.state == xsender_core::state::ConnState::Connected);
+        let free = || m.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
         if let Some(name) = action.strip_prefix("macro:") {
-            let idle = connected && m.as_ref().is_some_and(|m| m.status.state == "Idle");
-            if idle {
+            if self.gated(free()) {
                 self.be.call("macro_run", json!({ "name": name }));
             }
             return;
         }
         if let Some(d) = jog_dirs(action) {
-            if connected {
+            let g = m.as_ref().map(gate::can_jog).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+            if self.gated(g) {
                 match key {
                     Some(k) => self.start_hold(d, HoldSource::Key(k)),
                     None => self.jog_step(d),
@@ -87,8 +222,7 @@ impl App {
                 self.probe_confirm = true;
             }
             "probe_confirm" => {
-                let idle = m.as_ref().is_some_and(|m| m.status.state == "Idle");
-                if self.probe_confirm && self.tab == Tab::Probe && idle {
+                if self.probe_confirm && self.tab == Tab::Probe && self.gated(free()) {
                     self.probe_confirm = false;
                     let mut a = json!({ "kind": self.probe_kind });
                     if self.probe_kind != "z" {
@@ -113,41 +247,67 @@ impl App {
                 };
                 self.select_preset(next);
             }
-            "zero_x" => self.zero_request(Some("X")),
-            "zero_y" => self.zero_request(Some("Y")),
-            "zero_z" => self.zero_request(Some("Z")),
-            "zero_a" => self.zero_request(Some("A")),
-            "zero_all" => self.zero_request(None),
-            "goto_zero_x" => call(self, "goto_zero", json!({ "axes": "X" })),
-            "goto_zero_y" => call(self, "goto_zero", json!({ "axes": "Y" })),
-            "goto_zero_z" => call(self, "goto_zero", json!({ "axes": "Z" })),
-            "goto_zero_a" => call(self, "console_send", json!({ "line": "G90 G0 A0" })),
-            "goto_zero_xy" => call(self, "goto_zero", json!({ "axes": "XY" })),
-            "home" => call(self, "home", json!({})),
+            "zero_x" | "zero_y" | "zero_z" | "zero_a" | "zero_all" => {
+                let axes = match action {
+                    "zero_x" => Some("X"),
+                    "zero_y" => Some("Y"),
+                    "zero_z" => Some("Z"),
+                    "zero_a" => Some("A"),
+                    _ => None,
+                };
+                match m.as_ref() {
+                    Some(m) => self.zero_request(m, axes),
+                    None => self.refuse("Connect a machine first"),
+                }
+            }
+            "goto_zero_x" | "goto_zero_y" | "goto_zero_z" | "goto_zero_xy" if self.gated(free()) => {
+                let axes = action.trim_start_matches("goto_zero_").to_uppercase();
+                call(self, "goto_zero", json!({ "axes": axes }));
+            }
+            "goto_zero_a" if self.gated(free()) => call(self, "console_send", json!({ "line": "G90 G0 A0" })),
+            "home" => {
+                // Homing is how an alarm is cleared, so it stays allowed there.
+                let alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm" && !gate::job_active(m));
+                if alarm || self.gated(free()) {
+                    call(self, "home", json!({}));
+                }
+            }
             "unlock" => call(self, "unlock", json!({})),
             "soft_reset" => call(self, "soft_reset", json!({})),
             "status_report" => self.be.fetch("status_full", "status_full", json!({})),
             "feed_hold" => call(self, "feed_hold", json!({})),
             "cycle_start" => call(self, "cycle_start", json!({})),
-            "job_run" => call(self, "job_run", json!({ "start_line": self.start_line })),
+            "job_run" => {
+                if let Some(m) = m.as_ref()
+                    && self.gated(self.run_gate(m))
+                {
+                    self.start_run();
+                }
+            }
             "job_pause" => {
-                let paused = m.as_ref().is_some_and(|m| m.job.state == xsender_core::state::JobState::Paused);
-                call(self, if paused { "job_resume" } else { "job_pause" }, json!({}));
+                // Space: pause a running job, or go on from a pause – the
+                // same single call as the Resume button.
+                if let Some(m) = m.as_ref() {
+                    if m.job.state == JobState::Running {
+                        call(self, "job_pause", json!({}));
+                    } else {
+                        self.resume_key(m);
+                    }
+                }
             }
             "job_stop" => call(self, "job_stop", json!({})),
-            "spindle_cw" => call(self, "spindle", json!({ "state": "cw", "rpm": self.rpm })),
-            "spindle_ccw" => call(self, "spindle", json!({ "state": "ccw", "rpm": self.rpm })),
+            "spindle_cw" if self.gated(free()) => call(self, "spindle", json!({ "state": "cw", "rpm": self.rpm })),
+            "spindle_ccw" if self.gated(free()) => call(self, "spindle", json!({ "state": "ccw", "rpm": self.rpm })),
             "spindle_off" => call(self, "spindle", json!({ "state": "off" })),
             "coolant_mist" => call(self, "coolant", json!({ "mist": true })),
             "coolant_flood" => call(self, "coolant", json!({ "flood": true })),
             "coolant_off" => call(self, "coolant", json!({ "flood": false, "mist": false })),
             "hold_toggle" => {
-                // One key for hold and go on, for jobs, jogs and manual moves.
-                let st = m.as_ref().map(|m| (m.status.state.clone(), m.job.state));
-                let paused = st.as_ref().is_some_and(|(s, j)| s.starts_with("Hold") || *j == xsender_core::state::JobState::Paused);
-                call(self, if paused { "cycle_start" } else { "feed_hold" }, json!({}));
-                if paused && m.as_ref().is_some_and(|m| m.job.state == xsender_core::state::JobState::Paused) {
-                    call(self, "job_resume", json!({}));
+                // One key for hold and go on, for jobs, jogs and manual
+                // moves: exactly one call – resume what is paused, else hold.
+                match m.as_ref() {
+                    Some(m) if !matches!(self.go_on(m), GoOn::Nothing) => self.resume_key(m),
+                    _ => call(self, "feed_hold", json!({})),
                 }
             }
             "clear_error" => {
@@ -157,8 +317,8 @@ impl App {
                 }
                 self.be.shared.lock().unwrap().toasts.retain(|t| !t.error);
             }
-            "file_open" => self.open_file_dialog(),
-            "file_unload" => call(self, "file_unload", json!({})),
+            "file_open" if self.file_action_allowed(m) => self.open_file_dialog(),
+            "file_unload" if self.file_action_allowed(m) => call(self, "file_unload", json!({})),
             "feed_plus_10" => call(self, "override", json!({ "target": "feed", "action": "plus10" })),
             "feed_minus_10" => call(self, "override", json!({ "target": "feed", "action": "minus10" })),
             "feed_plus_1" => call(self, "override", json!({ "target": "feed", "action": "plus1" })),
@@ -205,5 +365,16 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Resumes from the keyboard; at a tool change whose steps are not done
+    /// it says why instead.
+    fn resume_key(&self, m: &MachineState) {
+        if let GoOn::ToolChange(g) = self.go_on(m)
+            && !self.gated(g)
+        {
+            return;
+        }
+        self.resume(m);
     }
 }

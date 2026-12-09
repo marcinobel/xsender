@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_ui::app::Tab;
 
@@ -28,7 +28,9 @@ fn dro_shows_work_and_machine_position_with_chosen_decimals() {
 #[test]
 fn units_badge_switches_and_converts_display() {
     let mut h = harness(Tab::Control, status(&at([25.4, 50.8, 0.0], [-100.0, -100.0, -10.0])));
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "mm").click();
+    // A segmented mm | in control: mm is on, in switches.
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::Button, "mm").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "in").click();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "units": "inch" } }));
     patch_config(&mut h, json!({ "units": "inch" }));
@@ -40,51 +42,122 @@ fn units_badge_switches_and_converts_display() {
 #[test]
 fn a_axis_row_and_jog_buttons_appear_with_a_fourth_axis() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [0.0; 3])));
-    assert!(h.query_by_label("Zero A").is_none());
-    assert!(h.query_by_label("A+").is_none());
+    assert!(h.query_by_label("Set A zero").is_none());
+    assert!(h.query_by_label("Jog A plus").is_none());
     let mut m = at([0.0; 3], [0.0; 3]);
     m.status.a = Some(90.0);
     set_status(&mut h, status(&m));
-    h.get_by_label("Zero A").click();
+    h.get_by_label("Set A zero").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "A" }));
-    h.get_by_label("A+").click();
+    h.get_by_label("Jog A plus").click();
     h.run_steps(2);
     let j = last(&h, "jog");
     // Normal preset: 10° per A step.
     assert_eq!(j["a"], json!(10.0), "{j}");
 }
 
-#[test]
-fn typed_value_sets_the_current_position() {
-    let mut h = harness(Tab::Control, status(&at([12.3456, 0.0, 0.0], [-150.0, -100.0, -10.0])));
-    h.get_by_label_contains("12.346").click();
+/// Double-clicks the control whose name contains `label`. The harness spreads
+/// one click over several 0.25 s frames, so two clicks never fit egui's
+/// 0.3 s double-click window; the window is widened for the test only.
+fn double_click(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, label: &str) {
+    h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    // Let any earlier click age out, or this would count as a triple-click.
+    h.run_steps(10);
+    h.get_by_label_contains(label).click();
+    h.get_by_label_contains(label).click();
     h.run_steps(2);
+    h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.3);
+}
+
+/// Opens the DRO editor on the value that reads `shown` (a double-click) and
+/// replaces the text with `typed`, then presses Enter.
+fn type_into_dro(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, shown: &str, typed: &str) {
+    double_click(h, &format!("work position {shown}"));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
-    h.get_all_by_value("12.346").next().unwrap().type_text("5");
+    h.get_all_by_value(shown).next().unwrap().type_text(typed);
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
+}
+
+#[test]
+fn typed_value_sets_the_current_position() {
+    let mut h = harness(Tab::Control, status(&at([12.3456, 0.0, 0.0], [-150.0, -100.0, -10.0])));
+    // One click does not open the editor; a double-click does.
+    h.get_by_label_contains("12.346").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("X work position").is_none());
+    h.get_by_label("X work position 12.346 mm. Activate to type a new value");
+    type_into_dro(&mut h, "12.346", "5");
     assert_eq!(last(&h, "set_position"), json!({ "x": 5.0 }));
+}
+
+#[test]
+fn dro_editor_keeps_bad_input_and_takes_comma_decimals() {
+    let mut h = harness(Tab::Control, status(&at([12.3456, 0.0, 0.0], [-150.0, -100.0, -10.0])));
+    type_into_dro(&mut h, "12.346", "1O");
+    assert!(calls(&h, "set_position").is_empty(), "not a number: nothing is set");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "X work position");
+    h.get_by_label("! Type a number for X, then press Enter");
+    // Fix the text: a comma decimal is fine.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "X work position").type_text("1,5");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "x": 1.5 }));
+    assert!(h.query_by_label("X work position").is_none(), "the editor closes once set");
+}
+
+#[test]
+fn dro_editor_set_button_commits_and_escape_cancels() {
+    let mut h = harness(Tab::Control, status(&at([0.0, 7.0, 0.0], [-150.0, -100.0, -10.0])));
+    double_click(&mut h, "Y work position 7.000");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Y work position");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("Y work position").is_none(), "Escape cancels");
+    assert!(calls(&h, "set_position").is_empty());
+    // Keyboard activation opens it at once; Set Y commits.
+    h.get_by_label_contains("Y work position 7.000").click_accesskit();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Y work position").type_text("2");
+    h.run_steps(1);
+    h.get_by_label("Set Y").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "y": 2.0 }));
 }
 
 #[test]
 fn zero_asks_first_when_that_option_is_on() {
     let mut h = harness(Tab::Control, status(&at([1.0, 2.0, 3.0], [-1.0, -2.0, -3.0])));
     patch_config(&mut h, json!({ "confirm_zero": true }));
-    h.get_by_label("Zero X").click();
+    h.get_by_label("Set X zero").click();
     h.run_steps(2);
     assert!(calls(&h, "zero").is_empty(), "no zero before the person agrees");
-    h.get_by_label("Set work zero for X here?");
+    // A centred dialog, so it also works from the keyboard on any tab.
+    h.get_by_label_contains("The current position becomes 0 for X.");
     h.get_by_label("Yes, set zero").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "X" }));
-    // Default (option off): zero at once.
+    // Default (option off): one axis zeroes at once …
     patch_config(&mut h, json!({ "confirm_zero": false }));
+    h.get_by_label("Set Y zero").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "zero"), json!({ "axes": "Y" }));
+    // … but Zero all always asks, and Cancel sends nothing.
     h.get_by_label("Zero all").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "zero").len(), 2);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "zero").len(), 2);
+    assert!(h.query_by_label("Yes, set zero").is_none());
 }
 
 #[test]
@@ -101,21 +174,69 @@ fn goto_dialog_sends_absolute_and_relative_moves() {
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto"), json!({ "relative": false, "x": 10.0, "y": -2.5 }));
+    h.get_by_label("→ X 10.000  Y -2.500  Z –");
+    h.get_by_label("Work coordinates, mm, absolute");
     h.get_by_label("Relative to here").click();
-    h.run_steps(1);
+    h.run_steps(2);
+    h.get_by_label("Δ X 10.000  Y -2.500  Z –");
+    h.get_by_label("Work coordinates, mm, relative to here");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto")["relative"], json!(true));
 }
 
 #[test]
-fn home_mode_homes_single_axes_and_corners_rapid() {
-    let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
-    h.get_by_label("Home axes").click();
+fn goto_waits_for_valid_numbers_and_previews_the_target() {
+    let mut h = harness(Tab::Control, status(&at([1.0, 2.0, 3.0], [-100.0; 3])));
+    h.get_by_label("Go to…").click();
     h.run_steps(2);
+    assert!(h.get_by_label("Go").accesskit_node().is_disabled(), "nothing typed yet");
+    for (ax, v) in [("Go to X", "5O"), ("Go to Y", "10")] {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, ax).focus();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, ax).type_text(v);
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+    assert!(h.get_by_label("Go").accesskit_node().is_disabled(), "X is not a number");
+    h.get_by_label("! X is not a number");
+    h.get_by_label("Go").click();
+    h.run_steps(2);
+    assert!(calls(&h, "goto").is_empty());
+    assert!(!h.state().viewport().preview_drawn, "no ghost target for a bad value");
+    // Fixed (a comma decimal is fine): Go is on and the view shows the target.
+    let x = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Go to X");
+    x.focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Go to X").type_text("5,5");
+    h.run_steps(2);
+    assert!(!h.get_by_label("Go").accesskit_node().is_disabled());
+    assert!(h.state().viewport().preview_drawn, "the target shows in the view");
+    h.get_by_label("Go").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "goto"), json!({ "relative": false, "x": 5.5, "y": 10.0 }));
+}
+
+#[test]
+fn home_row_homes_single_axes_and_corners_rapid() {
+    let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
     h.get_by_label("Home Y").click();
     h.run_steps(2);
     assert_eq!(last(&h, "home"), json!({ "axes": "Y" }));
+    h.get_by_label("Home all").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "home"), json!({}));
+    // The axis letter's context menu homes that axis too.
+    let letter = h.get_by_label("X").rect();
+    h.get_by_label("X").click_secondary();
+    h.run_steps(2);
+    // Two "Home X" now: the Home row and the menu next to the letter.
+    let item = h.get_all_by_label("Home X").min_by(|a, b| (a.rect().top() - letter.bottom()).abs().total_cmp(&(b.rect().top() - letter.bottom()).abs())).unwrap();
+    item.click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "home"), json!({ "axes": "X" }));
     h.get_by_label("Back left").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto_corner"), json!({ "corner": "back_left" }));
@@ -129,10 +250,47 @@ fn home_mode_homes_single_axes_and_corners_rapid() {
 
 #[test]
 fn work_offset_menu_selects_g55() {
-    let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
+    let mut m = at([0.0; 3], [-100.0; 3]);
+    m.offsets.insert("G55".into(), [12.0, 40.0, -5.0]);
+    let mut h = harness(Tab::Control, status(&m));
     h.get_by_label("Work offset").click();
     h.run_steps(2);
-    h.get_by_label("G55").click();
+    // Each option shows where its zero is, when it is known.
+    h.get_by_label("G56");
+    h.get_by_label("G55  X12.0 Y40.0 Z-5.0").click();
     h.run_steps(2);
     assert_eq!(last(&h, "wcs_select"), json!({ "wcs": 2 }));
+}
+
+#[test]
+fn zero_and_typed_values_can_be_undone() {
+    let mut h = harness(Tab::Control, status(&at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0])));
+    h.get_by_label("Set X zero").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "zero"), json!({ "axes": "X" }));
+    h.get_by_label("X zeroed (was −12.400)");
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "x": -12.4 }));
+    assert!(h.query_by_label("X zeroed (was −12.400)").is_none(), "the offer goes once used");
+
+    // A typed Z value can be taken back the same way.
+    type_into_dro(&mut h, "1.500", "4");
+    assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
+    h.get_by_label("Z changed (was 1.500)");
+}
+
+#[test]
+fn zero_controls_wait_while_a_job_runs() {
+    let mut m = at([5.0, 5.0, 5.0], [-100.0; 3]);
+    m.status.state = "Run".into();
+    m.job.state = xsender_core::state::JobState::Running;
+    let mut h = harness(Tab::Control, status(&m));
+    for b in ["Set X zero", "Set Y zero", "Set Z zero", "Zero all", "Go to X0", "Go to XY zero", "Go to…", "Park", "Back left", "Home X", "Home all"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is disabled while a job runs");
+    }
+    // The read-out cannot be clicked into edit mode.
+    double_click(&mut h, "X work position 5.000 mm");
+    assert_eq!(h.query_all_by_value("5.000").count(), 0, "no edit field opens");
+    h.get_by_label("Jogging is off: wait until the machine stops moving");
 }

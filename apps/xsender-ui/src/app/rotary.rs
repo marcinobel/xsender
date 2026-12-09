@@ -1,8 +1,10 @@
 //! Rotary (A axis): the Rotary page, the rotary 3D view, the rotary file
 //! prompt and the mode shortcut.
 
+use super::gate::Gate;
 use super::{btn, App, Program};
-use crate::theme::{section, T};
+use crate::theme::{section, space, ty, Tone, T};
+use crate::ui_kit;
 use egui::RichText;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -58,6 +60,48 @@ pub struct RotaryUi {
     pub resolution: Option<f64>,
     pub max_rate: Option<f64>,
     pub probe_offset: Option<f64>,
+    /// File revision the person chose to run with rotary mode off.
+    pub run_without: Option<u64>,
+    /// "Run without rotary…" waits for its confirm.
+    pub ask_without: bool,
+    /// The open part of the Rotary page.
+    pub tab: RotaryTab,
+}
+
+/// Parts of the Rotary page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RotaryTab {
+    #[default]
+    Setup,
+    Zero,
+    Make,
+}
+
+/// Steps per degree and max speed before anything was saved.
+const DEFAULT_RESOLUTION: f64 = 19.75308642;
+const DEFAULT_MAX_RATE: f64 = 8000.0;
+/// Values closer than this count as saved.
+const SAME: f64 = 1e-9;
+
+/// The rotary sits (or would sit, in rotary mode) on the Y port.
+fn rotary_on_y_port(cfg: &Value, m: &MachineState) -> bool {
+    let has_a = m.connection.axes.as_deref().is_some_and(|a| a.contains('A')) || m.status.a.is_some();
+    match cfg["rotary"]["port"].as_str().unwrap_or("auto") {
+        "y_port" => true,
+        "a_axis" => false,
+        _ => !has_a,
+    }
+}
+
+/// How a loaded file fits the rotary setup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RotaryFit {
+    /// Not a rotary file, or rotary mode is on and fits it.
+    Fine,
+    /// The file turns A but rotary mode is off.
+    RotaryOff,
+    /// The file moves A and Y together but the rotary is on the Y port.
+    FourAxisOnYPort,
 }
 
 impl App {
@@ -91,164 +135,302 @@ impl App {
         Some((segs, tool))
     }
 
-    /// A rotary file is loaded while rotary mode is off: offer to turn it on.
-    pub(super) fn rotary_prompt(&mut self, ui: &mut egui::Ui, file: &Value, m: Option<&MachineState>) {
-        let rev = file["revision"].as_u64();
+    /// How the loaded file fits the rotary setup.
+    pub(super) fn rotary_fit(&self, file: &Value, m: Option<&MachineState>) -> RotaryFit {
         let info = &file["info"];
-        let a = info["a_used"].as_bool().unwrap_or(false);
-        if !a || rev.is_none() || self.rot.prompt_seen == rev {
-            return;
+        if !info["a_used"].as_bool().unwrap_or(false) {
+            return RotaryFit::Fine;
         }
         let cfg = self.cfg();
         let on = cfg["rotary"]["enabled"].as_bool().unwrap_or(false);
         let four = info["y_used"].as_bool().unwrap_or(false);
+        // Where the rotary would sit with rotary mode on.
         let y_port = m.is_some_and(|m| {
             let mut c = cfg.clone();
             c["rotary"]["enabled"] = json!(true);
             y_port_active(&c, m)
         });
-        let (title, text) = if four && y_port {
-            ("4-axis file loaded", "The program moves A and Y together. With the rotary on the Y port it cannot run.")
+        if four && y_port {
+            RotaryFit::FourAxisOnYPort
         } else if !on {
-            ("Rotary file loaded", "The program turns the A axis. Turn rotary mode on if the rotary is fitted.")
+            RotaryFit::RotaryOff
         } else {
+            RotaryFit::Fine
+        }
+    }
+
+    /// Whether the rotary setup lets the loaded file run. A rotary file with
+    /// rotary mode off runs only after "Run without rotary…" was confirmed
+    /// for this file.
+    pub(super) fn rotary_run_gate(&self, file: &Value, m: Option<&MachineState>) -> Gate {
+        match self.rotary_fit(file, m) {
+            RotaryFit::Fine => Gate::open(),
+            RotaryFit::RotaryOff if self.rot.run_without.is_some() && self.rot.run_without == file["revision"].as_u64() => Gate::open(),
+            RotaryFit::RotaryOff => Gate::closed("Rotary file: turn rotary mode on, or choose Run without rotary"),
+            RotaryFit::FourAxisOnYPort => Gate::closed("The program moves A and Y together; with the rotary on the Y port it cannot run"),
+        }
+    }
+
+    /// A rotary file does not fit the rotary setup: say so, and offer to
+    /// turn rotary mode on or, once confirmed, to run without it.
+    pub(super) fn rotary_prompt(&mut self, ui: &mut egui::Ui, file: &Value, m: Option<&MachineState>) {
+        let rev = file["revision"].as_u64();
+        if rev.is_none() || self.rot.prompt_seen == rev {
             return;
+        }
+        let fit = self.rotary_fit(file, m);
+        let (title, text) = match fit {
+            RotaryFit::FourAxisOnYPort => ("4-axis file loaded", "The program moves A and Y together. With the rotary on the Y port it cannot run."),
+            RotaryFit::RotaryOff => ("Rotary file loaded", "The program turns the A axis. Turn rotary mode on if the rotary is fitted."),
+            RotaryFit::Fine => return,
         };
+        let free = m.map(super::gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
         egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
             ui.label(RichText::new(title).strong().color(T.warn));
             ui.label(RichText::new(text).small());
+            if fit == RotaryFit::FourAxisOnYPort {
+                if btn(ui, "Close", true) {
+                    self.rot.prompt_seen = rev;
+                }
+                return;
+            }
+            if self.rot.ask_without {
+                ui.label(RichText::new("Run it with rotary mode off? The A moves go to the controller as written.").small().color(T.warn));
+                ui.horizontal(|ui| {
+                    if btn(ui, "Keep it blocked", true) {
+                        self.rot.ask_without = false;
+                    }
+                    if btn(ui, "Yes, run without rotary", true) {
+                        self.rot.ask_without = false;
+                        self.rot.run_without = rev;
+                        self.rot.prompt_seen = rev;
+                    }
+                });
+                return;
+            }
             ui.horizontal(|ui| {
-                if !(four && y_port) && btn(ui, "Turn rotary mode on", m.is_some_and(|m| m.status.state == "Idle")) {
+                if super::control::gated_btn(ui, "Turn rotary mode on", &free).clicked() {
                     self.be.call_toast("rotary_mode", json!({ "on": true }), "Rotary mode on");
                     self.rot.prompt_seen = rev;
                 }
-                if btn(ui, "Close", true) {
-                    self.rot.prompt_seen = rev;
+                if btn(ui, "Run without rotary…", true) {
+                    self.rot.ask_without = true;
                 }
             });
         });
     }
 
     pub(super) fn toggle_rotary(&mut self, m: &Option<MachineState>) {
-        if m.as_ref().is_some_and(|m| m.status.state == "Idle") {
+        // Rotary mode rewrites axis settings: not while a job is being sent.
+        if m.as_ref().is_some_and(|m| super::gate::machine_free(m).allowed()) {
             let on = !self.cfg()["rotary"]["enabled"].as_bool().unwrap_or(false);
             self.be.call_toast("rotary_mode", json!({ "on": on }), if on { "Rotary mode on" } else { "Rotary mode off" });
         }
     }
 
-    /// The Rotary page in Tools.
+    /// The Rotary page in Tools: the mode and angle on top, then Setup, Zero
+    /// and Make a job.
     pub(super) fn rotary_page(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let cfg = self.cfg();
+        let on = cfg["rotary"]["enabled"].as_bool().unwrap_or(false);
+        let free = super::gate::machine_free(m);
+        section(ui, "Rotary");
+        ui_kit::inset(ui, if on { Tone::Ok } else { Tone::Neutral }, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(if on { "Rotary mode is on" } else { "Rotary mode is off" }).strong().color(if on { T.ok } else { T.text }));
+                super::control::right_aligned(ui, "rotary_mode_btn", |ui| {
+                    if super::control::gated_btn(ui, if on { "Turn rotary mode off" } else { "Turn rotary mode on" }, &free).clicked() {
+                        self.be.call_toast("rotary_mode", json!({ "on": !on }), if on { "Rotary mode off" } else { "Rotary mode on" });
+                    }
+                });
+            });
+            let a = current_a(&cfg, m);
+            let r = ui.label(RichText::new(format!("A {a:.2}°")).monospace().size(ty::HEADING));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Rotary angle {a:.2} degrees")));
+        });
+        ui.add_space(space::XS);
+        let mut tab = self.rot.tab;
+        if ui_kit::segmented_fill(ui, &mut tab, &[(RotaryTab::Setup, "Setup"), (RotaryTab::Zero, "Zero"), (RotaryTab::Make, "Make a job")]) {
+            self.rot.tab = tab;
+        }
+        match self.rot.tab {
+            RotaryTab::Setup => self.rotary_setup(ui, m, &cfg),
+            RotaryTab::Zero => self.rotary_zero(ui, m, &cfg),
+            RotaryTab::Make => self.rotary_make(ui, m),
+        }
+    }
+
+    /// Setup: wiring, steps per degree and speed (held until saved, with an
+    /// Unsaved chip and Revert), limits, the 3D view option.
+    fn rotary_setup(&mut self, ui: &mut egui::Ui, m: &MachineState, cfg: &Value) {
         let r = &cfg["rotary"];
         let on = r["enabled"].as_bool().unwrap_or(false);
         let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
-        let has_a = m.connection.axes.as_deref().is_some_and(|a| a.contains('A')) || m.status.a.is_some();
         let port = r["port"].as_str().unwrap_or("auto").to_string();
-        let y_port = port == "y_port" || (port == "auto" && !has_a);
+        let y_port = rotary_on_y_port(cfg, m);
 
-        section(ui, "Rotary");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(if on { "Rotary mode is on" } else { "Rotary mode is off" }).strong().color(if on { T.ok } else { T.dim }));
-            if btn(ui, if on { "Turn rotary mode off" } else { "Turn rotary mode on" }, idle) {
-                self.be.call_toast("rotary_mode", json!({ "on": !on }), if on { "Rotary mode off" } else { "Rotary mode on" });
+        section(ui, "Wiring");
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            ui_kit::form_row(ui, "Wiring", |ui| {
+                let mut p = port.clone();
+                let opts = [("auto".to_string(), "Auto"), ("a_axis".to_string(), "A axis"), ("y_port".to_string(), "Y port")];
+                let changed = ui.add_enabled_ui(!on, |ui| ui_kit::segmented(ui, &mut p, &opts)).inner;
+                if changed {
+                    self.cfg_set(json!({ "rotary": { "port": p } }));
+                }
+            });
+            if on {
+                ui_kit::help(ui, "Turn rotary mode off to change the wiring.");
             }
-        });
-        let a = current_a(&cfg, m);
-        ui.label(RichText::new(format!("A {a:.2}°")).monospace().size(18.0));
-        ui.label(
-            RichText::new(if y_port {
-                "Wiring: rotary on the Y port. In rotary mode xsender puts the rotary values into $101/$111 and sends A moves as Y; it puts your values back when you turn it off."
-            } else {
-                "Wiring: the board has its own A axis (for example TwoTrees TTC450 Ultra or TTC6050). A moves go to A; Y is never used for the rotary."
-            })
-            .small()
-            .color(T.dim),
-        );
-        ui.horizontal(|ui| {
-            ui.label("Wiring");
-            for (v, t) in [("auto", "Auto"), ("a_axis", "A axis"), ("y_port", "Y port")] {
-                if ui.add_enabled(!on, egui::Button::selectable(port == v, t)).on_hover_text("Change with rotary mode off. Auto uses A when the board reports it.").clicked() {
-                    self.cfg_set(json!({ "rotary": { "port": v } }));
+            if y_port {
+                for (k, t) in [("force_soft_limits", "Keep soft limits on in rotary mode ($20)"), ("force_hard_limits", "Keep hard limits on in rotary mode ($21)")] {
+                    let mut v = r[k].as_bool().unwrap_or(false);
+                    if ui.add_enabled(!on, egui::Checkbox::new(&mut v, t)).changed() {
+                        self.cfg_set(json!({ "rotary": { k: v } }));
+                    }
                 }
             }
         });
+        ui_kit::about(
+            ui,
+            "the wiring",
+            if y_port {
+                "Rotary on the Y port. In rotary mode xsender puts the rotary values into $101/$111 and sends A moves as Y; it puts your values back when you turn it off. Auto uses A when the board reports it."
+            } else {
+                "The board has its own A axis (for example TwoTrees TTC450 Ultra or TTC6050). A moves go to A; Y is never used for the rotary. Auto uses A when the board reports it."
+            },
+        );
 
         section(ui, "Rotary settings");
-        let res = *self.rot.resolution.get_or_insert(r["resolution"].as_f64().unwrap_or(19.75308642));
-        let max = *self.rot.max_rate.get_or_insert(r["max_rate"].as_f64().unwrap_or(8000.0));
-        let (mut res2, mut max2) = (res, max);
-        ui.horizontal(|ui| {
-            let l = ui.label("Steps per degree");
-            ui.add(egui::DragValue::new(&mut res2).range(0.001..=100000.0).speed(0.01).max_decimals(5)).labelled_by(l.id);
-        });
-        ui.horizontal(|ui| {
-            let l = ui.label("Max speed");
-            ui.add(egui::DragValue::new(&mut max2).range(1.0..=1_000_000.0).speed(10.0).suffix(" °/min")).labelled_by(l.id);
-        });
-        self.rot.resolution = Some(res2);
-        self.rot.max_rate = Some(max2);
-        let fw = m.setting_f64(if y_port { 101 } else { 103 });
-        ui.label(RichText::new(match fw {
-            Some(v) if !y_port || on => format!("Board now: {v} steps/°"),
-            _ => "Written to the board when rotary mode is on.".into(),
-        }).small().color(T.dim));
-        if btn(ui, "Save rotary settings", idle || !(on || !y_port)) {
-            self.be.call_toast("rotary_settings", json!({ "resolution": res2, "max_rate": max2 }), "Rotary settings saved");
-        }
-        if y_port {
-            for (k, t) in [("force_soft_limits", "Keep soft limits on in rotary mode ($20)"), ("force_hard_limits", "Keep hard limits on in rotary mode ($21)")] {
-                let mut v = r[k].as_bool().unwrap_or(false);
-                if ui.add_enabled(!on, egui::Checkbox::new(&mut v, t)).changed() {
-                    self.cfg_set(json!({ "rotary": { k: v } }));
+        let saved_res = r["resolution"].as_f64().unwrap_or(DEFAULT_RESOLUTION);
+        let saved_max = r["max_rate"].as_f64().unwrap_or(DEFAULT_MAX_RATE);
+        let mut res = self.rot.resolution.unwrap_or(saved_res);
+        let mut max = self.rot.max_rate.unwrap_or(saved_max);
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            super::prefs::field_id(ui, "Steps per degree", |ui, l| ui.add(egui::DragValue::new(&mut res).range(0.001..=100000.0).speed(0.01).max_decimals(5)).labelled_by(l));
+            super::prefs::field_id(ui, "Max speed", |ui, l| ui.add(egui::DragValue::new(&mut max).range(1.0..=1_000_000.0).speed(10.0).suffix(" °/min")).labelled_by(l));
+            let fw = m.setting_f64(if y_port { 101 } else { 103 });
+            ui_kit::help(ui, &match fw {
+                Some(v) if !y_port || on => format!("Board now: {v} steps/°"),
+                _ => "Written to the board when rotary mode is on.".into(),
+            });
+            let unsaved = (res - saved_res).abs() > SAME || (max - saved_max).abs() > SAME;
+            ui.horizontal(|ui| {
+                if btn(ui, "Save rotary settings", idle || !(on || !y_port)) {
+                    let (r2, m2) = (res, max);
+                    self.be.call_then("rotary_settings", json!({ "resolution": r2, "max_rate": m2 }), None, Some(move |s: &mut crate::backend::Shared, _: &Value| {
+                        // The saved values are the new baseline for the Unsaved chip.
+                        if let Some(c) = s.slots.get_mut("config") {
+                            c["rotary"]["resolution"] = json!(r2);
+                            c["rotary"]["max_rate"] = json!(m2);
+                        }
+                        s.toast_ok("Rotary settings saved".to_string());
+                    }));
                 }
-            }
-        }
-        let mut d = r["diameter_offset"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut d, "3D view: files zeroed on the stock surface").on_hover_text("Uses the \"Cylinder Dia:\" comment in the file to draw it around the axis. Default: off").changed() {
-            self.cfg_set(json!({ "rotary": { "diameter_offset": d } }));
-        }
+                if unsaved {
+                    ui_kit::badge(ui, "Unsaved", T.warn);
+                    let r = ui_kit::btn_sm(ui, "Revert", true);
+                    if ui_kit::tip(r, "Back to the saved values").clicked() {
+                        res = saved_res;
+                        max = saved_max;
+                    }
+                }
+            });
+        });
+        // Only edits are kept, so a late config load or a save moves the baseline.
+        self.rot.resolution = ((res - saved_res).abs() > SAME).then_some(res);
+        self.rot.max_rate = ((max - saved_max).abs() > SAME).then_some(max);
 
-        section(ui, "Test and probe");
-        ui.horizontal(|ui| {
-            ui.label("Turn A");
-            for (t, v) in [("−10°", -10.0), ("+10°", 10.0)] {
-                let resp = ui.add_enabled(idle, egui::Button::new(t));
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, format!("Jog A {v:+}°")));
-                if resp.clicked() {
-                    self.be.call("jog", json!({ "a": v, "feed": 1000 }));
-                }
+        section(ui, "Options");
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            let mut d = r["diameter_offset"].as_bool().unwrap_or(false);
+            if ui.checkbox(&mut d, "3D view: files zeroed on the stock surface").on_hover_text("Uses the \"Cylinder Dia:\" comment in the file to draw it around the axis. Default: off").changed() {
+                self.cfg_set(json!({ "rotary": { "diameter_offset": d } }));
+            }
+            let mut show = r["show_tab"].as_bool().unwrap_or(false);
+            let resp = ui.checkbox(&mut show, "Always show the Rotary page");
+            if ui_kit::tip(resp, "Off: the page shows only when the machine profile has a rotary or the loaded program turns A. Turning it off also leaves rotary mode").changed() {
+                self.set_rotary_shown(show);
             }
         });
+    }
+
+    /// Zero: three numbered steps – test turn, Z on the axis, the centre.
+    fn rotary_zero(&mut self, ui: &mut egui::Ui, m: &MachineState, cfg: &Value) {
+        let r = &cfg["rotary"];
+        let on = r["enabled"].as_bool().unwrap_or(false);
+        let y_port = rotary_on_y_port(cfg, m);
+        let free = super::gate::machine_free(m);
+        let probe = if !free.allowed() {
+            free.clone()
+        } else if y_port && !on {
+            Gate::closed("Turn rotary mode on first: the rotary is on the Y port")
+        } else {
+            Gate::open()
+        };
+        let centre = if !free.allowed() {
+            free.clone()
+        } else if on && y_port {
+            Gate::closed("Turn rotary mode off first: Y must move the gantry")
+        } else {
+            Gate::open()
+        };
+
+        section(ui, "1 · Test turn");
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Turn the rotary a little to check the direction and that nothing is in the way.");
+            ui.horizontal(|ui| {
+                for (t, v) in [("A −10°", -10.0), ("A +10°", 10.0)] {
+                    let resp = free.explain(ui_kit::motion_btn(ui, t, free.allowed()));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free.allowed(), format!("Jog A {v:+}°")));
+                    if resp.clicked() {
+                        self.be.call("jog", json!({ "a": v, "feed": 1000 }));
+                    }
+                }
+            });
+        });
+
+        section(ui, "2 · Zero Z on the axis");
         let off = *self.rot.probe_offset.get_or_insert(r["probe_z_offset"].as_f64().unwrap_or(39.0));
         let mut off2 = off;
-        ui.horizontal(|ui| {
-            let l = ui.label("Surface above the axis");
-            ui.add(egui::DragValue::new(&mut off2).range(0.0..=500.0).speed(0.1).suffix(" mm")).labelled_by(l.id)
-                .on_hover_text("For round stock: half its diameter. The touch sets Z so 0 is the rotation axis.");
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            super::prefs::field_id(ui, "Surface above the axis", |ui, l| {
+                ui.add(egui::DragValue::new(&mut off2).range(0.0..=500.0).speed(0.1).suffix(" mm"))
+                    .labelled_by(l)
+                    .on_hover_text("For round stock: half its diameter. The touch sets Z so 0 is the rotation axis.");
+            });
+            if super::control::gated_btn(ui, "Probe rotary Z", &probe).clicked() {
+                self.be.call_toast("rotary_probe_z", json!({ "offset": off2 }), "Rotary Z set");
+            }
+            if let Some(h) = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).and_then(|p| p.rotary).and_then(|r| r.axis_height) {
+                ui_kit::help(ui, "Or, with nothing in the chuck:");
+                let t = format!("Zero Z on the axis: touch the bed ({h} mm below the axis)");
+                if super::control::gated_btn(ui, &t, &probe).clicked() {
+                    self.be.call_toast("rotary_probe_z", json!({ "offset": -h }), "Rotary Z set");
+                }
+            }
         });
         self.rot.probe_offset = Some(off2);
-        if btn(ui, "Probe rotary Z", idle && (on || !y_port)) {
-            self.be.call_toast("rotary_probe_z", json!({ "offset": off2 }), "Rotary Z set");
-        }
-        ui.label(RichText::new("Find the centre: start above the middle of the stock. The probe touches the back and the front, sets Y 0 halfway and Z 0 on the axis.").small().color(T.dim));
-        if let Some(h) = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).and_then(|p| p.rotary).and_then(|r| r.axis_height) {
-            let t = format!("Zero Z on the axis: touch the bed ({h} mm below the axis)");
-            if btn(ui, &t, idle && (on || !y_port)) {
-                self.be.call_toast("rotary_probe_z", json!({ "offset": -h }), "Rotary Z set");
-            }
-        }
-        let can_center = idle && !(on && y_port);
-        if btn(ui, "Find the rotary centre (Y and Z)", can_center) {
-            self.be.call_toast("rotary_find_center", json!({ "offset": off2 }), "Rotary centre set");
-        }
-        if on && y_port {
-            ui.label(RichText::new("Turn rotary mode off first: Y must move the gantry.").small().color(T.warn));
-        }
 
+        section(ui, "3 · Find the centre");
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Start above the middle of the stock. The probe touches the back and the front, sets Y 0 halfway and Z 0 on the axis.");
+            if super::control::gated_btn(ui, "Find the rotary centre (Y and Z)", &centre).clicked() {
+                self.be.call_toast("rotary_find_center", json!({ "offset": off2 }), "Rotary centre set");
+            }
+            if on && y_port {
+                ui.label(RichText::new("Turn rotary mode off first: Y must move the gantry.").small().color(T.warn));
+            }
+        });
+    }
+
+    /// Make a job: rotary surfacing and the track mounting holes.
+    fn rotary_make(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let load = super::job::load_gate(Some(m));
         section(ui, "Rotary surfacing");
-        ui.label(RichText::new("Turns square stock round along X. Zero X at the stock end and Z on the axis first.").small().color(T.dim));
-        let s = &mut self.rot.surf;
-        egui::Grid::new("rot_surf").num_columns(2).show(ui, |ui| {
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Turns square stock round along X. Zero X at the stock end and Z on the axis first.");
+            let s = &mut self.rot.surf;
             for (label, v, range, suffix) in [
                 ("Length (X)", &mut s.length, 1.0..=5000.0, " mm"),
                 ("Start diameter", &mut s.start, 1.0..=500.0, " mm"),
@@ -259,42 +441,44 @@ impl App {
                 ("Feed", &mut s.feed, 1.0..=20000.0, " mm/min"),
                 ("Spindle speed", &mut s.rpm, 0.0..=60000.0, " rpm"),
             ] {
-                let l = ui.label(label);
-                ui.add(egui::DragValue::new(v).range(range).speed(0.1).suffix(suffix)).labelled_by(l.id);
-                ui.end_row();
+                super::prefs::field_id(ui, label, |ui, l| ui.add(egui::DragValue::new(v).range(range).speed(0.1).suffix(suffix)).labelled_by(l));
+            }
+            if self.rot.surf.finish > self.rot.surf.start {
+                ui_kit::field_warning(ui, "The final diameter is larger than the start: nothing is cut");
+            }
+            if super::control::gated_btn(ui, "Make and load the surfacing job", &load).clicked() {
+                let s = &self.rot.surf;
+                self.be.call_toast(
+                    "rotary_surfacing_generate",
+                    json!({ "length": s.length, "start_diameter": s.start, "final_diameter": s.finish, "stepdown": s.stepdown, "bit_diameter": s.bit, "stepover": s.stepover, "feed": s.feed, "spindle_rpm": s.rpm }),
+                    "Rotary surfacing job loaded",
+                );
             }
         });
-        if btn(ui, "Make and load the surfacing job", true) {
-            let s = &self.rot.surf;
-            self.be.call_toast(
-                "rotary_surfacing_generate",
-                json!({ "length": s.length, "start_diameter": s.start, "final_diameter": s.finish, "stepdown": s.stepdown, "bit_diameter": s.bit, "stepover": s.stepover, "feed": s.feed, "spindle_rpm": s.rpm }),
-                "Rotary surfacing job loaded",
-            );
-        }
 
         section(ui, "Track mounting holes");
-        ui.label(RichText::new("Bores 12 mm holes for a rotary track (Sienci layout). Zero X/Y on the first hole and Z on the bed.").small().color(T.dim));
-        let layout = *self.rot.track_layout.get_or_insert("six_holes");
-        ui.horizontal_wrapped(|ui| {
-            for (v, t) in [("single_pair", "One pair"), ("six_holes", "6 holes"), ("ten_holes400", "10 holes (400 mm extension)"), ("ten_holes460", "10 holes (460 mm extension)")] {
-                if ui.selectable_label(layout == v, t).clicked() {
-                    self.rot.track_layout = Some(v);
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Bores 12 mm holes for a rotary track (Sienci layout). Zero X/Y on the first hole and Z on the bed.");
+            let layout = *self.rot.track_layout.get_or_insert("six_holes");
+            ui.horizontal_wrapped(|ui| {
+                for (v, t) in [("single_pair", "One pair"), ("six_holes", "6 holes"), ("ten_holes400", "10 holes (400 mm extension)"), ("ten_holes460", "10 holes (460 mm extension)")] {
+                    if ui_kit::choice(ui, layout == v, t).clicked() {
+                        self.rot.track_layout = Some(v);
+                    }
                 }
+            });
+            let bit = *self.rot.track_bit.get_or_insert(6.35);
+            ui_kit::form_row(ui, "Bit", |ui| {
+                for (v, t) in [(6.35, "1/4\""), (3.175, "1/8\"")] {
+                    if ui_kit::choice(ui, bit == v, t).clicked() {
+                        self.rot.track_bit = Some(v);
+                    }
+                }
+            });
+            if super::control::gated_btn(ui, "Make and load the hole job", &load).clicked() {
+                let l = self.rot.track_layout.unwrap_or("six_holes");
+                self.be.call_toast("rotary_track_holes_generate", json!({ "layout": l, "bit_diameter": self.rot.track_bit.unwrap_or(6.35) }), "Track hole job loaded");
             }
         });
-        let bit = *self.rot.track_bit.get_or_insert(6.35);
-        ui.horizontal(|ui| {
-            ui.label("Bit");
-            for (v, t) in [(6.35, "1/4\""), (3.175, "1/8\"")] {
-                if ui.selectable_label(bit == v, t).clicked() {
-                    self.rot.track_bit = Some(v);
-                }
-            }
-        });
-        if btn(ui, "Make and load the hole job", true) {
-            let l = self.rot.track_layout.unwrap_or("six_holes");
-            self.be.call_toast("rotary_track_holes_generate", json!({ "layout": l, "bit_diameter": self.rot.track_bit.unwrap_or(6.35) }), "Track hole job loaded");
-        }
     }
 }

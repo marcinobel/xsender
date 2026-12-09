@@ -1,65 +1,139 @@
 //! Console: controller output, a command line with up/down history, saved
 //! commands, copy and clear, and a pop-out window.
 
+use super::control::{outline_btn, right_aligned};
+use super::gate::{self, Gate};
 use super::{card_frame, App};
-use crate::theme::T;
-use egui::{Align, Id, Layout, Order, Pos2, Rect, RichText};
+use crate::theme::{layout, ty, T};
+use crate::ui_kit::{self, icons::{self, Icon}};
+use egui::{vec2, Rect, RichText};
+
+/// Width of the Send button.
+const SEND_W: f32 = 64.0;
+/// Size of the fold caret.
+const CARET: f32 = 14.0;
 use serde_json::{json, Value};
-use xsender_core::state::MachineState;
+use xsender_core::state::{ConnState, MachineState};
+
+/// What the console may send right now.
+pub(super) struct ConsoleGate {
+    /// Connected (Send works at all).
+    connected: bool,
+    /// A job is being sent: motion and settings lines need "Send anyway".
+    job: bool,
+    /// The quick macro bar's gate.
+    macros: Gate,
+}
+
+impl ConsoleGate {
+    fn of(m: Option<&MachineState>) -> ConsoleGate {
+        ConsoleGate {
+            connected: m.is_some_and(|m| m.connection.state == ConnState::Connected),
+            job: m.is_some_and(gate::job_active),
+            macros: m.map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first")),
+        }
+    }
+}
+
+/// A line that can move the machine or change settings (G, M or $), apart
+/// from the read-only status queries.
+fn changes_machine(line: &str) -> bool {
+    let l = line.trim().to_ascii_uppercase();
+    if matches!(l.as_str(), "?" | "$G" | "$#" | "$I" | "$$") {
+        return false;
+    }
+    l.starts_with('G') || l.starts_with('M') || l.starts_with('$')
+}
 
 impl App {
-    pub(super) fn console_card(&mut self, ctx: &egui::Context, full: Rect, m: &Option<MachineState>) {
-        let left = full.min.x + 10.0 + 312.0 + 10.0;
-        let right = full.max.x - 360.0 - 10.0;
-        let w = (right - left).max(200.0);
-        let idle = m.as_ref().is_some_and(|m| m.connection.state == xsender_core::state::ConnState::Connected && m.status.state == "Idle");
+    pub(super) fn console_card(&mut self, ctx: &egui::Context, _full: Rect, m: &Option<MachineState>) {
+        let idle = ConsoleGate::of(m.as_ref());
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         if self.console_popout {
             let mut open = true;
             egui::Window::new("Console").open(&mut open).default_size([620.0, 360.0]).resizable(true).show(ctx, |ui| {
-                self.console_body(ui, ui.available_width(), 300.0, idle, bar, true);
+                self.console_body(ui, 300.0, &idle, bar, true);
             });
             if !open {
                 self.console_popout = false;
             }
             return;
         }
-        // Stacked layout: no room for the console card (Pop out still works
-        // through its shortcut).
-        if super::display::narrow(&self.cfg(), full) {
-            return;
-        }
-        let h = if self.console_open { 190.0 } else { 34.0 } + if bar { 30.0 } else { 0.0 };
-        let pos = Pos2::new(left, full.max.y - 26.0 - 10.0 - h);
-        egui::Area::new(Id::unique("console_card")).fixed_pos(pos).order(Order::Middle).show(ctx, |ui| {
-            card_frame().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.set_width(w - 20.0);
-                ui.set_height(h - 12.0);
-                self.console_body(ui, w, h, idle, bar, false);
-            });
+        // The stacked layout leaves no console rect: the console is a tab in
+        // the machine card there, and the view toolbar can pop it out.
+        let rect = self.rects.console;
+        super::layout::card(ctx, "console_card", "Console panel", rect, card_frame().inner_margin(egui::Margin::symmetric(10, 6)), |ui| {
+            self.console_body(ui, rect.height(), &idle, bar, false);
         });
     }
 
-    fn console_body(&mut self, ui: &mut egui::Ui, w: f32, h: f32, idle: bool, bar: bool, popped: bool) {
+    /// The Console tab of the machine card (stacked layout): the same body
+    /// as the pop-out window, filling the card.
+    pub(super) fn console_tab(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let idle = ConsoleGate::of(Some(m));
+        let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
+        let h = ui.available_height();
+        self.console_body(ui, h, &idle, bar, true);
+    }
+
+    /// Sends a console line, unless it changes the machine while a job runs:
+    /// then it waits for "Send anyway".
+    fn console_send(&mut self, line: &str, g: &ConsoleGate) {
+        if g.job && changes_machine(line) {
+            self.console_confirm = Some(line.to_string());
+        } else {
+            self.be.call("console_send", json!({ "line": line }));
+        }
+    }
+
+    /// The warning row while a job runs, and the "Send anyway" confirm.
+    fn console_job_warning(&mut self, ui: &mut egui::Ui, g: &ConsoleGate) {
+        if !g.job {
+            self.console_confirm = None;
+            return;
+        }
+        ui.label(RichText::new("A job is running: commands run between job lines.").small().color(T.warn));
+        let Some(line) = self.console_confirm.clone() else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Send {line} now?")).small().color(T.warn));
+            if ui_kit::btn_sm(ui, "Send anyway", true).clicked() {
+                self.be.call("console_send", json!({ "line": line }));
+                self.console_confirm = None;
+            }
+            if ui_kit::btn_sm(ui, "Don't send", true).clicked() {
+                self.console_confirm = None;
+            }
+        });
+    }
+
+    fn console_body(&mut self, ui: &mut egui::Ui, h: f32, g: &ConsoleGate, bar: bool, popped: bool) {
         if bar {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Macros").small().color(T.dim));
-                self.macro_bar(ui, idle);
+                self.macro_bar(ui, &g.macros);
             });
         }
         ui.horizontal(|ui| {
             if !popped {
-                let arrow = if self.console_open { "−" } else { "+" };
-                if ui.add(egui::Button::new(RichText::new(format!("{arrow} Console")).strong()).frame(false)).clicked() {
+                // Caret and title in one control that reports whether it is open.
+                let icon = if self.console_open { Icon::CaretDown } else { Icon::CaretRight };
+                let id = egui::IdSalt::new("console_caret");
+                let atoms = (egui::Atom::custom(id, vec2(CARET, CARET)), RichText::new("Console").strong());
+                let r = egui::Button::new(atoms).frame(false).atom_ui(ui);
+                if let Some(rect) = r.rect(id) {
+                    icons::paint(ui.painter(), rect, icon, T.text);
+                }
+                let open = self.console_open;
+                r.response.ctx.accesskit_node_builder(r.response.id, |n| n.set_expanded(open));
+                if ui_kit::tip(r.response, if open { "Fold the console" } else { "Unfold the console" }).clicked() {
                     self.console_open = !self.console_open;
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Clear").clicked() {
-                    self.be.shared.lock().unwrap().console.clear();
-                    self.be.call("console_clear", json!({}));
+            right_aligned(ui, if popped { "console_tools_popped" } else { "console_tools" }, |ui| {
+                if !popped && ui_kit::btn_sm(ui, "Pop out", true).on_hover_text("Open the console in its own window").clicked() {
+                    self.console_popout = true;
                 }
-                if ui.small_button("Copy").on_hover_text("Copy the last 50 lines").clicked() {
+                if ui_kit::btn_sm(ui, "Copy", true).on_hover_text("Copy the last 50 lines").clicked() {
                     let text: Vec<String> = {
                         let s = self.be.shared.lock().unwrap();
                         let n = s.console.len();
@@ -67,16 +141,32 @@ impl App {
                     };
                     ui.ctx().copy_text(text.join("\n"));
                 }
-                if !popped && ui.small_button("Pop out").on_hover_text("Open the console in its own window").clicked() {
-                    self.console_popout = true;
+                if ui_kit::btn_sm(ui, "Clear", true).on_hover_text("Clear the console").clicked() {
+                    self.be.shared.lock().unwrap().console.clear();
+                    self.be.call("console_clear", json!({}));
                 }
             });
         });
         if !popped && !self.console_open {
             return;
         }
+        self.console_job_warning(ui, g);
+        // Saved commands.
+        if !self.be.shared.lock().unwrap().slots.contains_key("mdi") && !self.be.busy("mdi_list") && self.be.connected() {
+            self.be.fetch("mdi", "mdi_list", json!({}));
+        }
+        let saved = self.be.shared.lock().unwrap().slots.get("mdi").and_then(|v| v.as_array().cloned()).unwrap_or_default();
         let lines: Vec<(String, String)> = self.be.shared.lock().unwrap().console.iter().cloned().collect();
-        let list_h = (h - 74.0 - if bar { 30.0 } else { 0.0 }).max(60.0);
+        let list_h = if popped {
+            (h - 74.0 - if bar { 30.0 } else { 0.0 }).max(60.0)
+        } else {
+            // The docked card has a fixed height: the list takes what the
+            // input row and the saved commands leave.
+            let m = crate::theme::layout::current();
+            let gap = ui.spacing().item_spacing.y;
+            let below = m.control_h + gap + if saved.is_empty() { 0.0 } else { m.small_h + gap };
+            (ui.available_height() - below).max(15.0)
+        };
         egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(list_h).show_rows(ui, 15.0, lines.len(), |ui, range| {
             for (dir, text) in &lines[range] {
                 let (pre, c) = match dir.as_str() {
@@ -86,18 +176,16 @@ impl App {
                 };
                 ui.horizontal(|ui| {
                     ui.set_height(15.0);
-                    ui.label(RichText::new(pre).monospace().size(11.0).color(c));
-                    ui.label(RichText::new(text).monospace().size(11.0).color(if dir == "out" { T.text } else { T.dim }));
+                    ui.label(RichText::new(pre).monospace().size(ty::MONO).color(c));
+                    ui.label(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim }));
                 });
             }
         });
-        // Saved commands.
-        if !self.be.shared.lock().unwrap().slots.contains_key("mdi") && !self.be.busy("mdi_list") && self.be.connected() {
-            self.be.fetch("mdi", "mdi_list", json!({}));
-        }
-        let saved = self.be.shared.lock().unwrap().slots.get("mdi").and_then(|v| v.as_array().cloned()).unwrap_or_default();
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.console_input).desired_width((w - 190.0).max(80.0)).font(egui::TextStyle::Monospace).hint_text("G-code or $ command"));
+            // The field takes what Send and Save leave.
+            let side = SEND_W + layout::current().small_h + 2.0 * ui.spacing().item_spacing.x;
+            let field_w = (ui.available_width() - side).max(80.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.console_input).desired_width(field_w).font(egui::TextStyle::Monospace).hint_text("G-code or $ command"));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Console command"));
             // Up and down walk through the commands sent before.
             if r.has_focus() && !self.console_hist.is_empty() {
@@ -120,10 +208,13 @@ impl App {
                     }
                 }
             }
-            let send = ui.button("Send").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let h = layout::current().small_h;
+            let send_btn = outline_btn(ui, None, "Send", "Send", T.accent, vec2(SEND_W, h), g.connected);
+            let send_btn = if g.connected { ui_kit::tip(send_btn, "Send the line (Enter)") } else { ui_kit::tip(send_btn, "Connect first") };
+            let send = send_btn.clicked() || (g.connected && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             let line = self.console_input.trim().to_string();
             if send && !line.is_empty() {
-                self.be.call("console_send", json!({ "line": line }));
+                self.console_send(&line, g);
                 if self.console_hist.last() != Some(&line) {
                     self.console_hist.push(line.clone());
                 }
@@ -131,7 +222,8 @@ impl App {
                 self.console_input.clear();
                 r.request_focus();
             }
-            if ui.add_enabled(!line.is_empty(), egui::Button::new("Save command")).on_hover_text("Keep this command in the saved list").clicked() {
+            let save = ui_kit::icon_btn(ui, Icon::Bookmark, "Save command", !line.is_empty());
+            if save.clicked() {
                 self.be.call_then("mdi_save", json!({ "name": line, "command": line }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
             }
         });
@@ -141,14 +233,13 @@ impl App {
                 for s in &saved {
                     let name = s["name"].as_str().unwrap_or("").to_string();
                     let cmd = s["command"].as_str().unwrap_or("").to_string();
-                    let r = ui.add(egui::Button::new(RichText::new(&name).monospace().size(11.0)).small());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Send saved {name}")));
+                    let r = ui_kit::btn_sm(ui, RichText::new(&name).monospace().size(ty::MONO), g.connected);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, g.connected, format!("Send saved {name}")));
+                    let r = if g.connected { r } else { ui_kit::tip(r, "Connect first") };
                     if r.on_hover_text(&cmd).clicked() {
-                        self.be.call("console_send", json!({ "line": cmd }));
+                        self.console_send(&cmd, g);
                     }
-                    let r = ui.add(egui::Button::new(RichText::new("×").size(11.0)).small().frame(false));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Forget saved {name}")));
-                    if r.clicked() {
+                    if ui_kit::icon_btn(ui, crate::ui_kit::icons::Icon::Close, &format!("Forget saved {name}"), true).clicked() {
                         self.be.call_then("mdi_delete", json!({ "name": name }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
                     }
                 }

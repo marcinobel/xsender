@@ -23,7 +23,8 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     let mut h = harness(Tab::Info, status(&m));
     h.get_by_label("Alarm 2 · Soft limit");
     h.get_by_label("Target is outside travel.");
-    h.get_by_label("Unlock").click();
+    // A limit alarm: the banner's one next step unlocks and slows jogging.
+    h.get_by_label("Unlock and jog away").click();
     h.run_steps(2);
     last(&h, "unlock");
     // Alarm 11: home first, so no Unlock.
@@ -72,13 +73,26 @@ fn info_tab_shows_modes_pins_tool_and_controller_actions() {
         h.run_steps(2);
         last(&h, op);
     }
-    h.get_by_label("Keep motors powered when idle").click_accesskit();
-    h.run_steps(2);
-    assert_eq!(last(&h, "steppers_lock"), json!({ "enabled": true }));
     // The tab stays as chosen while the machine changes.
     set_status(&mut h, status(&machine("Run")));
     assert_eq!(h.state().tab(), Tab::Info);
     h.get_by_label("Full report");
+}
+
+#[test]
+fn info_tab_is_machine_info_and_links_the_motor_setting() {
+    let mut m = machine("Idle");
+    m.settings.insert(1, "25".into());
+    let mut h = harness(Tab::Info, status(&m));
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Machine info");
+    // The motor hold moved to Settings › Machine; Machine info links to it.
+    h.get_by_label("Motors power down when idle");
+    h.get_by_label("Motor settings…").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab(), Tab::Settings);
+    h.get_by_label("Keep motors powered when idle").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "steppers_lock"), json!({ "enabled": true }));
 }
 
 #[test]

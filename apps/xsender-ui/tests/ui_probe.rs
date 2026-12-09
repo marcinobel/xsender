@@ -4,9 +4,8 @@
 mod common;
 use common::*;
 use egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
-use std::time::Duration;
 use xsender_ui::app::Tab;
 
 fn probe_tab() -> egui_kittest::Harness<'static, xsender_ui::app::App> {
@@ -26,10 +25,12 @@ fn routines_corners_and_bits_go_into_the_probe_call() {
     let mut h = probe_tab();
     h.get_by_label("XYZ").click();
     h.run_steps(2);
-    h.get_by_label("Plate corner").click();
+    // The plate diagram: four corners around the stock.
+    assert!(h.get_by_label("Plate corner: front left").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    h.get_by_label("Plate corner: back right").click();
     h.run_steps(2);
-    h.get_by_label("back right").click();
-    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "probe": { "corner": "back_right" } } }));
+    assert!(h.get_by_label("Plate corner: back right").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
     h.get_by_label("1/2 in").click();
     h.run_steps(2);
     // The routine runs only after the checklist.
@@ -95,15 +96,64 @@ fn probe_settings_are_saved() {
 }
 
 #[test]
-fn preview_animates_through_the_moves() {
+fn preview_plays_once_then_rests_on_numbered_steps() {
     let mut h = probe_tab();
-    h.run_steps(3);
+    h.get_by_label("Probe preview: 7 moves, side view (X, Z)");
+    // Pick a routine so the preview starts again from its first move.
+    h.get_by_label("XYZ").click();
+    h.run_steps(1);
     let a = h.state().probe_preview_step();
-    assert!(a >= 1);
-    std::thread::sleep(Duration::from_millis(800));
+    assert!(a >= 1, "playing");
     h.run_steps(2);
     let b = h.state().probe_preview_step();
-    assert_ne!(a, b, "the dot moves on");
+    assert!(b > a, "the dot moves on: {a} then {b}");
+    // One loop (7 moves × 0.35 s) later it stands still, with Play preview.
+    h.run_steps(12);
+    assert_eq!(h.state().probe_preview_step(), 0);
+    h.get_by_label("Play preview").click();
+    h.run_steps(2);
+    assert!(h.state().probe_preview_step() >= 1, "plays again");
+}
+
+#[test]
+fn reduce_motion_keeps_the_preview_still() {
+    let mut h = probe_tab();
+    xsender_ui::theme::set_reduce_motion(&h.ctx, true);
+    h.get_by_label("XYZ").click();
+    h.run_steps(3);
+    assert_eq!(h.state().probe_preview_step(), 0);
+    assert!(h.get_by_label("Play preview").accesskit_node().is_disabled());
+}
+
+#[test]
+fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
+    let mut m = machine("Idle");
+    m.status.wpos = [0.0, 0.0, 12.5];
+    let mut h = harness(Tab::Probe, status(&m));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
+    h.get_by_label("Test circuit").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("✓ Circuit closed – the plate works");
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(2);
+    // A fresh test for each probe: the old result is gone, and Start warns.
+    assert!(h.query_by_label("✓ Circuit closed – the plate works").is_none());
+    h.get_by_label("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.");
+    h.get_by_label("Test circuit").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("✓ Circuit tested");
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
+    h.get_by_label("Start probing").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
+    let mut after = m.clone();
+    after.status.wpos = [0.0, 0.0, 0.0];
+    set_status(&mut h, status(&after));
+    h.get_by_label("Zero set: Z 0.000");
+    h.get_by_label("Undo the probe zero").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "z": 12.5 }));
+    assert!(h.query_by_label("Zero set: Z 0.000").is_none());
 }
 
 #[test]
@@ -113,7 +163,7 @@ fn circuit_test_reports_and_pin_state_shows() {
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("Circuit closed – the plate works");
+    h.get_by_label("✓ Circuit closed – the plate works");
     let mut m = machine("Idle");
     m.status.pins = "P".into();
     set_status(&mut h, status(&m));
@@ -139,11 +189,62 @@ fn probe_pin_invert_is_a_firmware_checkbox() {
         json!([{ "key": 6, "value": "0", "name": "Invert probe pin", "unit": "", "kind": "bool", "group": "Probing" },
                { "key": 130, "value": "300", "name": "X max travel", "unit": "mm", "kind": "decimal", "group": "Limits" }]),
     );
-    h.get_by_label("Firmware").click();
-    h.run_steps(2);
+    settings_page(&mut h, "Firmware");
     h.get_by_label("Invert probe pin on or off").click_accesskit();
     h.run_steps(2);
     h.get_by_label("Apply all").click();
     h.run_steps(2);
     assert_eq!(last(&h, "settings_set_many"), json!({ "values": { "6": "1" } }));
+}
+
+#[test]
+fn still_preview_numbers_never_overprint_each_other() {
+    let mut h = probe_tab();
+    xsender_ui::theme::set_reduce_motion(&h.ctx, true);
+    h.get_by_label("XYZ").click();
+    h.run_steps(3);
+    let preview = rect_of(&h, "Probe preview: 7 moves, side view (X, Z)");
+    let numbers = step_numbers(&h, preview);
+    assert!(numbers.len() >= 3, "a few steps are numbered: {numbers:?}");
+    for (i, (a, ra)) in numbers.iter().enumerate() {
+        for (b, rb) in &numbers[i + 1..] {
+            assert!(!ra.intersects(*rb), "step {a} {ra:?} overprints step {b} {rb:?}");
+        }
+    }
+    // The steps left without a number are listed under the drawing.
+    if numbers.len() < 7 {
+        h.get_by_label_contains("Not numbered (same spot):");
+    }
+}
+
+/// Step numbers painted inside `preview`, with their rects.
+fn step_numbers(h: &egui_kittest::Harness<'static, xsender_ui::app::App>, preview: egui::Rect) -> Vec<(String, egui::Rect)> {
+    fn walk(s: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::epaint::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = vec![];
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut texts);
+    }
+    texts.into_iter().filter(|(t, r)| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) && preview.contains_rect(*r)).collect()
+}
+
+#[test]
+fn z_only_preview_spreads_its_moves_in_order() {
+    let mut h = probe_tab();
+    let plan = json!({ "plate": "standard", "lines": ["G91 G21"], "path": [[0,0,0],[0,0,-15],[0,0,-13],[0,0,-16],[0,0,-14],[0,0,-4]] });
+    h.state().be.shared.lock().unwrap().slots.insert("probe_plan".into(), plan);
+    xsender_ui::theme::set_reduce_motion(&h.ctx, true);
+    h.run_steps(3);
+    let preview = rect_of(&h, "Probe preview: 5 moves, Z moves, in order");
+    let numbers = step_numbers(&h, preview);
+    assert_eq!(numbers.len(), 5, "every move numbered: {numbers:?}");
+    let mut xs: Vec<f32> = numbers.iter().map(|(_, r)| r.center().x).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= 18.0), "numbers spread left to right: {xs:?}");
+    assert!(h.query_by_label_contains("Not numbered").is_none());
 }

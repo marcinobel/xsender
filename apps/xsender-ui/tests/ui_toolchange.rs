@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{json, Value};
 use xsender_core::state::{JobState, PauseReason};
 use xsender_ui::app::Tab;
@@ -35,16 +35,29 @@ fn canned(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, steps: V
 #[test]
 fn helper_walks_through_the_steps_and_guards_continue() {
     let mut h = paused(json!(["probe_initial", "manual_location", "change", "probe_new"]), json!([]));
-    h.get_by_label("Tool change: T2");
+    // A focused card over the view, and a one-line summary in the program card.
+    get_within(&h, "Tool change card", "Tool change · T2 · line 9");
+    let panel = rect_of(&h, "Program panel");
+    assert!(h.query_all_by_label("Tool change · T2 · line 9").any(|n| panel.contains_rect(n.rect())));
+    h.get_by_label("Step 1 of 4: Measure the old tool");
+    h.get_by_label("0 of 4 steps done");
     h.get_by_label("Finish the steps above before the job goes on.");
     h.get_by_label("Continue the job").click();
     h.run_steps(2);
     assert!(calls(&h, "toolchange_continue").is_empty(), "continue waits for the steps");
+    // The run row offers Continue job instead of Resume, waiting the same way.
+    assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Resume").is_none());
     h.get_by_label("Measure the old tool").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_initial" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location"]));
     h.get_by_label("Put in tool T2. Keep hands clear while the machine moves.");
+    h.get_by_label("2 of 4 steps done");
+    // The step before can be done again.
+    h.get_by_label("Redo previous step").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "manual_location" }));
     h.get_by_label("I changed the tool").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "change" }));
@@ -54,9 +67,11 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_new" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change", "probe_new"]));
     h.get_by_label("The job goes back to where it stopped and goes on.");
+    assert!(!get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled());
     h.get_by_label("Continue the job").click();
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_continue"), json!({}));
+    assert!(calls(&h, "job_resume").is_empty(), "a tool change goes on through the helper only");
 }
 
 #[test]
@@ -77,10 +92,34 @@ fn skipping_needs_a_second_click_and_steps_can_hide() {
     h.get_by_label("Hide steps").click();
     h.run_steps(2);
     assert!(h.query_by_label("Probe the work surface").is_none());
-    h.get_by_label("Show steps");
-    h.get_by_label("Stop job").click();
+    assert!(h.query_by_label("Tool change card").is_none(), "the card folds away");
+    // The run row's Stop job (the top bar has one too).
+    get_within(&h, "Program panel", "Stop job").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "job_stop").len(), 1);
+    h.get_by_label("Show steps").click();
+    h.run_steps(2);
+    get_within(&h, "Tool change card", "Continue the job");
+}
+
+#[test]
+fn card_stop_job_and_mini_jog() {
+    let mut h = paused(json!(["change", "set_z"]), json!(["change"]));
+    get_within(&h, "Tool change card", "Stop job").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_stop").len(), 1);
+    // Z can be cleared without leaving the card.
+    h.get_by_label_contains("Raise Z").click();
+    h.run_steps(2);
+    assert!(last(&h, "jog")["z"].as_f64().unwrap() > 0.0);
+    h.get_by_label_contains("Lower Z").click();
+    h.run_steps(2);
+    assert!(last(&h, "jog")["z"].as_f64().unwrap() < 0.0);
+    // The card sits over the view, clear of both side cards.
+    let card = rect_of(&h, "Tool change card");
+    for side in ["Program panel", "Machine panel"] {
+        assert!(!card.intersects(rect_of(&h, side)), "the card overlaps the {side}");
+    }
 }
 
 #[test]
@@ -97,7 +136,7 @@ fn settings_choose_strategy_positions_first_tool_and_code() {
     let mut m = machine("Idle");
     m.status.mpos = [-280.0, -280.0, -30.0];
     let mut h = harness(Tab::Settings, status(&m));
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "xsender").click();
+    settings_page(&mut h, "Tool change");
     h.run_steps(2);
     h.get_by_label("Fixed tool sensor").click_accesskit();
     h.run_steps(2);

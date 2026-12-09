@@ -1,6 +1,7 @@
 //! Info pages next to the machine page: statistics, history, maintenance and
 //! about (with the diagnostics file).
 
+use crate::ui_kit;
 use super::{btn, App};
 use crate::backend::Shared;
 use crate::theme::{section, T};
@@ -40,9 +41,9 @@ impl App {
     }
 
     pub(super) fn info_pages(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for p in ["Machine", "Statistics", "History", "Maintenance", "About"] {
-                if ui.selectable_label(self.info_page == p, p).clicked() {
+                if ui_kit::choice(ui, self.info_page == p, p).clicked() && self.info_page != p {
                     self.info_page = p;
                     self.drop_slots(&["stats", "history", "maint", "msummary"]);
                 }
@@ -65,13 +66,13 @@ impl App {
             return;
         };
         section(ui, "Jobs");
-        egui::Grid::new("stats").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("stats").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
             row(ui, "Jobs run", s["jobs"].to_string());
             row(ui, "Cutting time", fmt_dur(s["cutting_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Average job", fmt_dur(s["average_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Longest job", fmt_dur(s["longest_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Alarms", s["alarms"].to_string());
-        });
+        }));
         // Finished versus stopped or failed, as one bar.
         let done = s["completed"].as_f64().unwrap_or(0.0);
         let other = s["cancelled_or_failed"].as_f64().unwrap_or(0.0);
@@ -116,22 +117,22 @@ impl App {
     fn page_history(&mut self, ui: &mut egui::Ui) {
         let h = self.slot("history", "history", json!({ "limit": 200 })).and_then(|h| h.as_array().cloned()).unwrap_or_default();
         for (kind, title, empty) in [("job", "Jobs", "No jobs yet."), ("alarm", "Alarms and errors", "No alarms or errors.")] {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section(ui, title);
                 let label = format!("Clear {}", title.to_lowercase());
                 if self.confirm_clear.as_deref() == Some(kind) {
                     ui.label(RichText::new("Clear for good?").color(T.warn).small());
-                    if ui.small_button("Yes, clear").clicked() {
+                    if ui_kit::btn_sm(ui, "Yes, clear", true).clicked() {
                         self.confirm_clear = None;
                         self.be.call_then("history_clear", json!({ "kind": kind }), None, Some(|s: &mut Shared, _: &Value| {
                             s.slots.remove("history");
                             s.slots.remove("stats");
                         }));
                     }
-                    if ui.small_button("Keep").clicked() {
+                    if ui_kit::btn_sm(ui, "Keep", true).clicked() {
                         self.confirm_clear = None;
                     }
-                } else if ui.small_button(&label).clicked() {
+                } else if ui_kit::btn_sm(ui, &label, true).clicked() {
                     self.confirm_clear = Some(kind.to_string());
                 }
             });
@@ -174,26 +175,26 @@ impl App {
             let name = task["name"].as_str().unwrap_or("").to_string();
             let used = task["hours_since_reset"].as_f64().unwrap_or(0.0);
             let every = task["interval_hours"].as_f64().unwrap_or(1.0).max(1e-9);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&name).strong());
                 if t["due"] == json!(true) {
                     ui.label(RichText::new("Due").color(T.warn).strong());
                 }
                 ui.add(egui::ProgressBar::new((used / every).min(1.0) as f32).desired_width(120.0).text(format!("{used:.1} of {every:.0} h")));
-                let r = ui.small_button("Done");
+                let r = ui_kit::btn_sm(ui, "Done", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Done: {name}")));
                 if r.clicked() {
                     self.be.call_then("maintenance_reset", json!({ "name": name }), None, Some(|s: &mut Shared, _: &Value| {
                         s.slots.remove("maint");
                     }));
                 }
-                let r = ui.small_button("Delete");
+                let r = ui_kit::btn_sm(ui, "Delete", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Delete task {name}")));
                 if r.clicked() {
                     delete = Some(i);
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let l = ui.label(RichText::new("Every").small());
                 let mut h = every;
                 let r = ui.add(egui::DragValue::new(&mut h).range(1.0..=10000.0).suffix(" h"));
@@ -216,7 +217,7 @@ impl App {
             ui.label(RichText::new("No tasks yet.").small().color(T.dim));
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let l = ui.label("New task");
             ui.add(egui::TextEdit::singleline(&mut self.maint_name).desired_width(140.0).hint_text("Name")).labelled_by(l.id);
             let l = ui.label("every");
@@ -234,12 +235,12 @@ impl App {
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
         section(ui, "About xsender");
-        egui::Grid::new("about").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("about").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
             row(ui, "Version", env!("CARGO_PKG_VERSION").to_string());
             row(ui, "License", env!("CARGO_PKG_LICENSE").to_string());
             row(ui, "Data folder", xsender_core::config::home_dir().display().to_string());
             row(ui, "Agents", "Use `xsender mcp` (MCP) or `xsender <op>` (command line).".into());
-        });
+        }));
         section(ui, "Diagnostics");
         ui.label(RichText::new("Saves one ZIP file with a plain report, firmware settings, recent alarms, the console and the loaded program. Send it to whoever helps you.").small().color(T.dim));
         if btn(ui, "Save diagnostics…", true) {

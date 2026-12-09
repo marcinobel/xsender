@@ -1,16 +1,21 @@
 //! The xsender window: a full-window toolpath view with floating cards.
 
 use crate::backend::{Backend, Shared};
-use crate::theme::{self, card_frame, section, state_color, T};
+use crate::theme::{self, card_frame, section, space, T};
+use crate::ui_kit::{self, btn, icons::Icon, UndoToast};
 use crate::viewport::{Scene, View, Viewport};
-use egui::{vec2, Align, Align2, Color32, Id, Layout, Order, Pos2, Rect, RichText, Stroke};
+use egui::{Align2, Color32, Id, Order, Rect, RichText, Stroke};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use xsender_core::state::{ConnState, JobState, MachineState};
 use xsender_gcode::{analyze, AnalyzeOptions, Segment};
 
+mod alerts;
 mod control;
+mod jog;
+pub mod gate;
+pub mod layout;
 mod info;
 mod job;
 mod firmware;
@@ -28,7 +33,11 @@ mod spindle;
 mod keys;
 mod prefs;
 mod probe;
+mod settings;
+mod shell;
+pub use alerts::APPROVAL_ARM;
 pub use info::modal_groups;
+pub use settings::{rules_off, SETTINGS_PAGES};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -38,9 +47,14 @@ pub enum Tab {
     Tools,
     Settings,
     Info,
+    /// The console as a machine-card tab; only in the stacked layout, where
+    /// there is no docked console card.
+    Console,
 }
 
 impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Control, Tab::Probe, Tab::Macros, Tab::Tools, Tab::Settings, Tab::Info];
+
     pub fn from_name(s: &str) -> Option<Tab> {
         Some(match s {
             "control" => Tab::Control,
@@ -49,20 +63,60 @@ impl Tab {
             "tools" => Tab::Tools,
             "settings" => Tab::Settings,
             "info" => Tab::Info,
+            "console" => Tab::Console,
             _ => return None,
         })
     }
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Tab::Control => "Control",
             Tab::Probe => "Probe",
             Tab::Macros => "Macros",
             Tab::Tools => "Tools",
             Tab::Settings => "Settings",
+            Tab::Info => "Machine info",
+            Tab::Console => "Console",
+        }
+    }
+
+    /// The label on a tab row that has no room for the full one.
+    pub fn short_label(self) -> &'static str {
+        match self {
             Tab::Info => "Info",
+            t => t.label(),
+        }
+    }
+
+    /// Icon for the collapsed panel's rail.
+    fn icon(self) -> Icon {
+        match self {
+            Tab::Control => Icon::Crosshair,
+            Tab::Probe => Icon::Target,
+            Tab::Macros => Icon::Play,
+            Tab::Tools => Icon::Pencil,
+            Tab::Settings => Icon::More,
+            Tab::Info => Icon::Info,
+            Tab::Console => Icon::Bookmark,
         }
     }
 }
+
+/// Pages of the Tools tab.
+pub const TOOL_PAGES: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
+/// Short labels of the Tools pages in their segmented switch (same order),
+/// short enough that the switch never wraps.
+const TOOL_LABELS: [&str; 5] = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"];
+
+/// Docked console card heights: open, collapsed, and the extra macro bar.
+const CONSOLE_OPEN_H: f32 = 190.0;
+const CONSOLE_CLOSED_H: f32 = 34.0;
+const CONSOLE_BAR_H: f32 = 30.0;
+/// Widest the file name gets in the view toolbar before "…".
+const FILE_NOTE_W: f32 = 160.0;
+/// The preset views and their toolbar names.
+const VIEW_NAMES: [(View, &str); 5] = [(View::Iso, "3D"), (View::Top, "Top"), (View::Front, "Front"), (View::Left, "Left"), (View::Right, "Right")];
+/// Width of the narrow toolbar's view picker.
+const VIEW_PICKER_W: f32 = 64.0;
 
 struct Program {
     revision: u64,
@@ -98,8 +152,9 @@ pub struct App {
     preset: String,
     jog_hold: Option<control::JogHold>,
     // Position.
-    dro_edit: Option<(usize, String)>,
-    home_mode: bool,
+    dro_edit: Option<control::DroEdit>,
+    /// The DRO shows the work position in large digits.
+    big_dro: bool,
     goto_open: bool,
     goto_vals: [String; 3],
     goto_relative: bool,
@@ -141,8 +196,9 @@ pub struct App {
     laser_power: f64,
     laser_secs: f64,
     spindles_asked: bool,
-    range_edit: std::collections::HashMap<u32, f64>,
     ovr_drag: std::collections::HashMap<&'static str, f64>,
+    /// The overrides show ±1 % steps.
+    ovr_fine: bool,
     editor: Option<job::Editor>,
     dry_rev: Option<u64>,
     outline_style: String,
@@ -176,10 +232,82 @@ pub struct App {
     console_popout: bool,
     // Surfacing.
     surf: Value,
+    /// The previewed surfacing program and its toolpath (the ghost layer).
+    surf_ghost: Option<(String, Arc<Vec<Segment>>)>,
     // Settings.
+    /// The search field at the top of Settings.
+    settings_search: String,
+    /// The search running in this frame, if any.
+    search: Option<settings::SearchFrame>,
+    /// The safety rule waiting for its "Turn off?" answer.
+    safety_ask: Option<&'static str>,
     settings_filter: String,
     settings_edit: std::collections::HashMap<u64, String>,
     screenshot: Option<Screenshot>,
+    /// This frame's layout.
+    rects: layout::LayoutRects,
+    /// Changes that can still be taken back.
+    undo: Vec<UndoToast>,
+    /// This frame uses the stacked (tablet) layout.
+    narrow: bool,
+    /// Measured width of the top bar's right group and the action bar's
+    /// safety cluster (last frame), so they can be laid out left to right.
+    bar_right_w: f32,
+    action_right_w: f32,
+    /// Newest notice id seen in the Notifications window (unread badge).
+    notices_seen: u64,
+    /// Where the bell was drawn; the Notifications window hangs under it.
+    bell_rect: Rect,
+    /// Where the view toolbar and the alert banner were drawn.
+    toolbar_rect: Rect,
+    banner_rect: Rect,
+    /// Where the tool-change card was drawn this frame (NOTHING when hidden).
+    tc_rect: Rect,
+    /// The disconnect-during-a-job dialog is open.
+    confirm_disconnect: bool,
+    /// When each waiting approval was first shown (Allow arms after a delay).
+    approval_seen: std::collections::HashMap<u64, Instant>,
+    /// Enter / Shift+Enter taken for the approval dialog this frame.
+    approval_key: Option<alerts::ApprovalKey>,
+    /// Last frame's link: (a job was active, connect arguments of the target).
+    link: Option<(bool, Option<Value>)>,
+    /// The connection dropped during a job: connect arguments to reconnect.
+    lost_job: Option<Value>,
+    /// Errors up to this id were dismissed from the banner.
+    banner_error_seen: u64,
+    /// Tips dismissed from the banner this session.
+    tips_dismissed: Vec<&'static str>,
+    /// Targets connected to this session (newest last), for the connect card.
+    recent_targets: Vec<Value>,
+    /// The saved distance-mode choice was read from the config.
+    big_progress_synced: bool,
+    /// Window title last sent.
+    title: String,
+    /// Colour the state rail was painted with (before any pulse).
+    rail_color: Color32,
+    /// A widget had the keyboard focus at the end of the last frame (egui
+    /// drops the focus on Escape before the shortcut check runs).
+    focus_last: bool,
+    /// DRO rows (axis index) that just changed, and when, for the flash.
+    dro_flash: Option<(Vec<usize>, Instant)>,
+    /// "Run from line N" waits for its confirm dialog.
+    run_from_confirm: bool,
+    /// The fit check lists every problem, not only the first few.
+    dry_all: bool,
+    /// A console line that waits for "Send anyway" while a job runs.
+    console_confirm: Option<String>,
+    /// "Skip this line and continue" waits for its second click.
+    skip_ask: bool,
+    /// Recent files were asked for once for the empty program card.
+    recent_asked: bool,
+    /// The work position and routine before a probe started, kept for the
+    /// result card's Undo.
+    probe_before: Option<([f64; 3], String)>,
+    /// The saved plate corner was read from the config.
+    probe_corner_synced: bool,
+    /// When the probe preview started its loop (window time), or `None` when
+    /// it rests on the numbered steps.
+    probe_play_from: Option<f64>,
 }
 
 impl App {
@@ -190,13 +318,40 @@ impl App {
     /// Opens a page inside Tools or Settings (for screenshots): a Tools page
     /// such as "Rotary" or a Settings page such as "Machine".
     pub fn open_page(&mut self, page: &str) {
-        const TOOLS: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
-        const SETTINGS: [&str; 5] = ["Safety", "Machine", "xsender", "Keyboard", "Firmware"];
-        if let Some(p) = TOOLS.iter().find(|p| p.eq_ignore_ascii_case(page)) {
-            self.tool_page = p;
-        } else if let Some(p) = SETTINGS.iter().find(|p| p.eq_ignore_ascii_case(page)) {
+        let page = page.replace(['-', '_'], " ");
+        if let Some(i) = TOOL_PAGES.iter().zip(TOOL_LABELS).position(|(p, l)| p.eq_ignore_ascii_case(&page) || l.eq_ignore_ascii_case(&page)) {
+            self.tool_page = TOOL_PAGES[i];
+        } else if let Some(p) = SETTINGS_PAGES.iter().find(|p| p.eq_ignore_ascii_case(&page)) {
             self.settings_page = p;
         }
+    }
+
+    /// Where every card and bar went in the last frame.
+    pub fn layout_rects(&self) -> layout::LayoutRects {
+        self.rects
+    }
+
+    /// Offers to take a change back for a few seconds: the toast's Undo
+    /// button calls `op` with `args`.
+    pub fn offer_undo(&mut self, text: impl Into<String>, op: &'static str, args: Value) {
+        self.undo.push(UndoToast::new(text, op, args));
+    }
+
+    /// Works out this frame's layout from the window rect.
+    fn compute_layout(&mut self, full: Rect) {
+        let narrow = display::narrow(&self.cfg(), full);
+        self.narrow = narrow;
+        // The console tab exists only in the stacked layout.
+        if !narrow && self.tab == Tab::Console {
+            self.tab = Tab::Control;
+        }
+        let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
+        let console_h = if narrow || self.console_popout {
+            0.0
+        } else {
+            (if self.console_open { CONSOLE_OPEN_H } else { CONSOLE_CLOSED_H }) + if bar { CONSOLE_BAR_H } else { 0.0 }
+        };
+        self.rects = layout::layout(layout::LayoutInput { full, narrow, console_h, panel_hidden: self.panel_hidden, density: theme::density() });
     }
 
     pub fn with_backend(ctx: &egui::Context, be: Backend, tab: Tab, screenshot: Option<Screenshot>) -> App {
@@ -220,7 +375,7 @@ impl App {
             preset: String::new(),
             jog_hold: None,
             dro_edit: None,
-            home_mode: false,
+            big_dro: false,
             goto_open: false,
             goto_vals: Default::default(),
             goto_relative: false,
@@ -261,8 +416,8 @@ impl App {
             laser_power: 10.0,
             laser_secs: 1.0,
             spindles_asked: false,
-            range_edit: Default::default(),
             ovr_drag: Default::default(),
+            ovr_fine: false,
             editor: None,
             dry_rev: None,
             outline_style: "square".into(),
@@ -290,10 +445,62 @@ impl App {
             console_hist_pos: None,
             console_popout: false,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
+            surf_ghost: None,
+            settings_search: String::new(),
+            search: None,
+            safety_ask: None,
             settings_filter: String::new(),
             settings_edit: Default::default(),
             screenshot,
+            rects: layout::layout(layout::LayoutInput {
+                full: ctx.content_rect(),
+                narrow: false,
+                console_h: 0.0,
+                panel_hidden: false,
+                density: theme::density(),
+            }),
+            undo: vec![],
+            narrow: false,
+            bar_right_w: 0.0,
+            action_right_w: 0.0,
+            notices_seen: 0,
+            bell_rect: Rect::NOTHING,
+            toolbar_rect: Rect::NOTHING,
+            banner_rect: Rect::NOTHING,
+            tc_rect: Rect::NOTHING,
+            confirm_disconnect: false,
+            approval_seen: Default::default(),
+            approval_key: None,
+            link: None,
+            lost_job: None,
+            banner_error_seen: 0,
+            tips_dismissed: vec![],
+            recent_targets: vec![],
+            big_progress_synced: false,
+            title: String::new(),
+            rail_color: Color32::TRANSPARENT,
+            focus_last: false,
+            dro_flash: None,
+            run_from_confirm: false,
+            dry_all: false,
+            console_confirm: None,
+            skip_ask: false,
+            recent_asked: false,
+            probe_before: None,
+            probe_corner_synced: false,
+            probe_play_from: Some(0.0),
         }
+    }
+
+    /// Colour of the state rail in the last frame (its tone, before any
+    /// alarm pulse).
+    pub fn rail_color(&self) -> Color32 {
+        self.rail_color
+    }
+
+    /// The window title last set.
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     pub fn tab(&self) -> Tab {
@@ -340,10 +547,14 @@ impl App {
             }
             return;
         }
-        self.view.light_theme = have["vis_light_theme"].as_bool().unwrap_or(false);
+        self.view.light_theme = display::ViewBackground::from_cfg(&have).light(theme::is_light());
         self.view.hide_done = have["vis_hide_done"].as_bool().unwrap_or(false);
         self.view.tool_colours = have["vis_tool_colours"].as_bool().unwrap_or(true);
         self.view.light_level = if have["vis_light_level"] == json!("off") { crate::viewport::VisMode::Off } else { crate::viewport::VisMode::Light };
+        if !self.big_progress_synced {
+            self.big_progress_synced = true;
+            self.big_progress = have["big_progress"].as_bool().unwrap_or(false);
+        }
         if self.preset.is_empty() {
             let p = have["jog"]["active"].as_str().unwrap_or("normal").to_string();
             let c = &have["jog"][&p];
@@ -398,31 +609,18 @@ impl App {
     }
 }
 
-fn btn(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(0.0, 26.0))).clicked()
-}
+/// Tool-change strategies (config value, plain name).
+const TC_STRATEGIES: [(&str, &str); 6] =
+    [("ignore", "Ignore"), ("pause", "Pause"), ("standard", "Standard re-zero"), ("flexible", "Flexible re-zero"), ("fixed_sensor", "Fixed tool sensor"), ("code", "Run code")];
 
-fn big_btn(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) -> bool {
-    let b = egui::Button::new(RichText::new(text).strong().color(if enabled { Color32::WHITE } else { T.dim }))
-        .fill(if enabled { fill } else { T.header })
-        .min_size(vec2(74.0, 30.0));
-    ui.add_enabled(enabled, b).clicked()
+/// Plain name of a tool-change strategy.
+fn toolchange_name(strategy: &str) -> &'static str {
+    TC_STRATEGIES.iter().find(|(v, _)| *v == strategy).map(|(_, n)| *n).unwrap_or("Pause")
 }
 
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
-}
-
-fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.18))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).strong().size(12.0));
-        });
 }
 
 impl eframe::App for App {
@@ -431,15 +629,21 @@ impl eframe::App for App {
         let (status, machine) = self.snapshot();
         self.sync_program(&status);
         self.sync_config();
+        // Before the shortcuts: Enter answers a waiting approval.
+        self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);
         self.display_tick(&ctx, &machine);
         self.jog_tick(&ctx);
         let full = ui.max_rect();
+        self.compute_layout(full);
+        self.track_link(&machine);
 
-        // ---- Viewport (background) ----
+        // ---- Viewport (background; named, but not a Tab stop) ----
         {
             let program = self.program.clone();
             let prog = program.lock().unwrap();
+            // The surfacing preview shows while its page is open.
+            let ghost = self.surf_ghost.as_ref().filter(|_| self.tab == Tab::Tools && self.tool_page == "Surfacing").map(|(_, s)| s.clone());
             let rot = prog.as_ref().and_then(|p| self.rotary_scene(p, &status, &machine));
             let travel = machine.as_ref().and_then(|m| {
                 let b = xsender_core::safety::machine_limits(m)?;
@@ -459,479 +663,364 @@ impl eframe::App for App {
                 },
                 travel,
                 laser: machine.as_ref().is_some_and(|m| m.settings.get(&32).is_some_and(|v| v.trim() == "1")),
-                name: status.as_ref().and_then(|s| s["file"]["name"].as_str()),
                 loading: status.as_ref().and_then(|s| s["file"]["revision"].as_u64()).is_some() && prog.is_none(),
+                preview: Self::approval_target(&status, &machine).or_else(|| self.goto_preview(&machine)),
+                preview_segments: match &ghost {
+                    Some(g) => g.as_slice(),
+                    None => &[],
+                },
             };
-            let vp = Rect::from_min_max(full.min + vec2(0.0, 46.0), full.max - vec2(0.0, 26.0));
-            self.view.show(ui, vp, &scene);
+            self.view.show(ui, self.rects.view, &scene);
         }
 
-        self.top_bar(&ctx, full, &machine);
-        self.status_bar(&ctx, full, &status, &machine);
+        // Drawn in reading order, so Tab moves the way the eye does.
+        self.top_bar(&ctx, &machine, &status);
+        self.state_rail(&ctx, &machine);
+        self.alert_banner(&ctx, &machine, &status);
+        self.approvals(&ctx, &status, &machine);
+        // The program card draws the tool-change card when one is shown.
+        self.tc_rect = Rect::NOTHING;
         self.program_card(&ctx, full, &status, &machine);
-        self.machine_card(&ctx, full, &machine);
+        self.view_buttons(&ctx, &status);
+        self.distance_overlay(&ctx, &machine);
+        self.machine_card(&ctx, &machine);
         self.console_card(&ctx, full, &machine);
-        self.view_buttons(&ctx, full);
-        self.approvals(&ctx, full, &status);
-        self.toasts(&ctx, full);
+        self.action_bar(&ctx, &machine);
+        // After the cards, so a Zero click opens the dialog in the same frame.
+        self.zero_modal(&ctx, &machine);
+        self.toasts(&ctx);
+        self.status_bar(&ctx, &status, &machine);
+        self.file_drop(&ctx, &machine);
         self.play_cues();
         self.notice_window(&ctx);
-        self.daemon_banner(&ctx, full);
+        self.daemon_card(&ctx);
         self.calibration_windows(&ctx);
         self.leave_settings_guard(&ctx);
+        self.window_title(&ctx, &status, &machine);
         self.screenshot(&ctx, &status);
-        // Remember whether someone was typing: egui drops the focus on
-        // Escape before the next frame's shortcut check runs.
-        self.typing = ctx.egui_wants_keyboard_input();
+        // Last, so the ring sits on top of every card and window.
+        ui_kit::a11y::focus_ring(&ctx);
+        // Remember whether someone was typing, or any widget had the focus:
+        // egui drops the focus on Escape before the next frame's shortcut
+        // check runs.
+        self.typing = ctx.text_edit_focused();
+        self.focus_last = ctx.memory(|mem| mem.focused().is_some());
     }
 }
 
+/// One group of a wrapping toolbar row, kept whole: when last frame's width
+/// of the group does not fit between the cursor and `right` (the row's right
+/// edge), the group starts the next row instead of being split across two.
+fn toolbar_group(ui: &mut egui::Ui, id: &str, right: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let key = Id::unique(("toolbar_group", id));
+    let last: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+    let x = ui.cursor().min.x;
+    if x > ui.max_rect().min.x + 0.5 && x + last > right {
+        ui.end_row();
+    }
+    let w = ui.horizontal(add).response.rect.width();
+    ui.ctx().data_mut(|d| d.insert_temp(key, w));
+}
+
 impl App {
-    fn top_bar(&mut self, ctx: &egui::Context, full: Rect, m: &Option<MachineState>) {
-        egui::Area::new(Id::unique("top_bar")).fixed_pos(full.min).order(Order::Middle).show(ctx, |ui| {
-            egui::Frame::new().fill(T.bar).inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
-                ui.set_width(full.width() - 24.0);
-                ui.set_height(32.0);
-                ui.horizontal_centered(|ui| {
-                    // Wordmark: our own, plain.
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 4, T.accent);
-                    ui.painter().line_segment([r.left_top() + vec2(4.0, 4.0), r.right_bottom() - vec2(4.0, 4.0)], Stroke::new(2.0, T.bar));
-                    ui.painter().line_segment([r.right_top() + vec2(-4.0, 4.0), r.left_bottom() + vec2(4.0, -4.0)], Stroke::new(2.0, T.bar));
-                    ui.label(RichText::new("xsender").heading().size(15.0));
-                    ui.add_space(14.0);
-                    ui.separator();
+    /// The tabs the machine card offers in this layout: (tab, label, the
+    /// short label shown when the row is tight).
+    fn card_tabs(&self) -> Vec<(Tab, &'static str, &'static str)> {
+        let mut tabs: Vec<(Tab, &str, &str)> = Tab::ALL.iter().map(|t| (*t, t.label(), t.short_label())).collect();
+        if self.narrow {
+            tabs.push((Tab::Console, Tab::Console.label(), Tab::Console.short_label()));
+        }
+        tabs
+    }
 
-                    let connected = m.as_ref().is_some_and(|m| m.connection.state == ConnState::Connected);
-                    if connected {
-                        let m = m.as_ref().unwrap();
-                        let target = m.connection.target.as_ref().map(|t| t.to_string()).unwrap_or_default();
-                        ui.label(RichText::new(target).color(T.dim));
-                        let fw = format!("{} {}", m.connection.firmware.map(|f| format!("{f:?}")).unwrap_or_default(), m.connection.version.clone().unwrap_or_default());
-                        ui.label(RichText::new(fw).small().color(T.dim));
-                        if btn(ui, "Disconnect", true) {
-                            self.be.call("disconnect", json!({}));
-                        }
-                    } else {
-                        ui.selectable_value(&mut self.use_tcp, true, "Network");
-                        ui.selectable_value(&mut self.use_tcp, false, "USB");
-                        if self.use_tcp {
-                            ui.add(egui::TextEdit::singleline(&mut self.tcp).desired_width(150.0).hint_text("host:port"));
-                        } else {
-                            let ports = self.be.shared.lock().unwrap().slots.get("ports").and_then(|v| v.as_array().cloned());
-                            if ports.is_none() && !self.be.busy("ports_list") && !self.ports_asked {
-                                self.ports_asked = true;
-                                self.be.fetch("ports", "ports_list", json!({}));
-                            }
-                            let ports = ports.unwrap_or_default();
-                            let (cnc, other): (Vec<&Value>, Vec<&Value>) = ports.iter().partition(|p| p["recognized"].as_bool().unwrap_or(false));
-                            egui::ComboBox::from_label("Port").selected_text(if self.port.is_empty() { "Choose port" } else { &self.port }).width(190.0).show_ui(ui, |ui| {
-                                if ports.is_empty() {
-                                    ui.label(RichText::new("No ports found").color(T.dim));
-                                }
-                                for p in &cnc {
-                                    let name = p["port"].as_str().unwrap_or("").to_string();
-                                    ui.selectable_value(&mut self.port, name.clone(), name).on_hover_text(p["description"].as_str().unwrap_or(""));
-                                }
-                                if !other.is_empty() {
-                                    ui.separator();
-                                    ui.label(RichText::new("Other ports").small().color(T.dim));
-                                    for p in &other {
-                                        let name = p["port"].as_str().unwrap_or("").to_string();
-                                        ui.selectable_value(&mut self.port, name.clone(), RichText::new(&name).color(T.dim)).on_hover_text(p["description"].as_str().unwrap_or(""));
-                                    }
-                                }
-                            });
-                            if ui.small_button("Refresh").on_hover_text("Look for ports again").clicked() {
-                                self.be.fetch("ports", "ports_list", json!({}));
-                            }
-                            egui::ComboBox::from_label("Baud").selected_text(self.baud.to_string()).width(80.0).show_ui(ui, |ui| {
-                                for b in [9600, 57600, 115200, 230400, 250000] {
-                                    ui.selectable_value(&mut self.baud, b, b.to_string());
-                                }
-                            });
-                        }
-                        let busy = self.be.busy("connect");
-                        if big_btn(ui, if busy { "Connecting…" } else { "Connect" }, T.accent, !busy) {
-                            let args = if self.use_tcp { json!({ "tcp": self.tcp }) } else { json!({ "port": self.port, "baud": self.baud }) };
-                            self.be.call("connect", args);
-                        }
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.notice_button(ui);
-                        let Some(m) = m.as_ref().filter(|_| connected) else { return };
-                        let st = m.status.state.as_str();
-                        let running = matches!(st, "Run" | "Jog" | "Home");
-                        if big_btn(ui, "Reset", T.err, true) {
-                            self.be.call("soft_reset", json!({}));
-                        }
-                        if st == "Hold" || st == "Door" {
-                            if big_btn(ui, "Resume", T.ok, true) {
-                                self.be.call("cycle_start", json!({}));
-                            }
-                        } else if big_btn(ui, "Hold", T.warn, running) {
-                            self.be.call("feed_hold", json!({}));
-                        }
-                        // Alarm 11 means "home first": offer Home, not Unlock.
-                        let needs_home = st == "Alarm" && m.alarm.as_ref().is_some_and(|a| a.code == 11);
-                        if st == "Alarm" && !needs_home && big_btn(ui, "Unlock", T.warn, true) {
-                            self.be.call("unlock", json!({}));
-                        }
-                        if big_btn(ui, "Home", if needs_home { T.accent } else { T.header }, st == "Idle" || st == "Alarm") {
-                            self.be.call("home", json!({}));
-                        }
-                        ui.add_space(8.0);
-                        let a = &m.status.accessories;
-                        if a.spindle_cw || a.spindle_ccw {
-                            let laser = m.settings.get(&32).is_some_and(|v| v == "1");
-                            let what = if laser { "Laser" } else { "Spindle" };
-                            chip(ui, &format!("{what} {:.0}", m.status.spindle_rpm), T.warn);
-                        }
-                        let label = match &m.alarm {
-                            Some(a) if st == "Alarm" => format!("Alarm {} · {}", a.code, a.title),
-                            _ => st.to_string(),
-                        };
-                        chip(ui, &label, state_color(st));
-                    });
-                });
-            });
+    /// The collapsed machine panel: an icon rail with "Show panel" and one
+    /// button per tab (opens the panel on that tab).
+    fn panel_rail(&mut self, ctx: &egui::Context, rect: Rect) {
+        let m = theme::layout::current();
+        let pad = ((m.rail_w - m.small_h) / 2.0).max(0.0) as i8;
+        let frame = card_frame().inner_margin(egui::Margin::same(pad));
+        layout::card(ctx, "machine_card", "Machine panel", rect, frame, |ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
+            if ui_kit::icon_btn(ui, Icon::Sidebar, "Show panel", true).clicked() {
+                self.panel_hidden = false;
+            }
+            for (t, label, _) in self.card_tabs() {
+                if ui_kit::icon_btn(ui, t.icon(), &format!("Open {label}"), true).clicked() {
+                    self.panel_hidden = false;
+                    self.switch_tab(t);
+                }
+            }
         });
     }
 
-    fn status_bar(&mut self, ctx: &egui::Context, full: Rect, status: &Option<Value>, m: &Option<MachineState>) {
-        egui::Area::new(Id::unique("status_bar")).fixed_pos(Pos2::new(full.min.x, full.max.y - 26.0)).order(Order::Middle).show(ctx, |ui| {
-            egui::Frame::new().fill(T.bar).inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
-                ui.set_width(full.width() - 24.0);
-                ui.set_height(18.0);
-                ui.horizontal_centered(|ui| {
-                    let Some(m) = m.as_ref() else {
-                        ui.label(RichText::new("Starting…").small().color(T.dim));
-                        return;
-                    };
-                    let st = if m.connection.state == ConnState::Connected { m.status.state.as_str() } else { "Disconnected" };
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, state_color(st));
-                    ui.label(RichText::new(st).small());
-                    ui.separator();
-                    let p = m.status.mpos;
-                    ui.label(RichText::new(format!("MPos {:.3} {:.3} {:.3}", p[0], p[1], p[2])).monospace().small().color(T.dim));
-                    ui.separator();
-                    ui.label(RichText::new(format!("F {:.0}  S {:.0}", m.status.feed, m.status.spindle_rpm)).monospace().small().color(T.dim));
-                    if let Some(modal) = m.modal.as_ref().filter(|_| full.width() >= 1100.0) {
-                        ui.separator();
-                        ui.label(RichText::new(modal).monospace().small().color(T.dim));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let pol = status.as_ref().map(|s| s["policy"]["agent_confirm_motion"].as_bool().unwrap_or(true)).unwrap_or(true);
-                        let (txt, c) = if pol { ("Agents: ask before moving", T.ok) } else { ("Agents: move without asking", T.warn) };
-                        ui.label(RichText::new(txt).small().color(c));
-                        if let Some((free, size)) = m.status.buffer {
-                            ui.separator();
-                            ui.label(RichText::new(format!("Planner {free} free · RX {size}")).small().color(T.dim));
-                        }
-                    });
-                });
-            });
-        });
-    }
-
-    fn machine_card(&mut self, ctx: &egui::Context, full: Rect, m: &Option<MachineState>) {
-        let narrow = display::narrow(&self.cfg(), full);
-        let (w, top, h) = if narrow {
-            // Stacked: the machine card takes the lower part, full width.
-            let y = full.min.y + (full.height() * 0.42).max(260.0);
-            (full.width() - 40.0, Pos2::new(full.min.x + 10.0, y), full.max.y - 36.0 - y + 10.0)
-        } else {
-            (330.0, Pos2::new(full.max.x - 330.0 - 10.0 - 20.0, full.min.y + 56.0), full.height() - 56.0 - 36.0)
-        };
+    fn machine_card(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        let rect = self.rects.machine;
         if self.panel_hidden {
-            egui::Area::new(Id::unique("panel_show")).fixed_pos(Pos2::new(full.max.x - 130.0, full.min.y + 56.0)).order(Order::Middle).show(ctx, |ui| {
-                card_frame().show(ui, |ui| {
-                    if btn(ui, "Show panel", true) {
-                        self.panel_hidden = false;
-                    }
-                });
-            });
+            self.panel_rail(ctx, rect);
             return;
         }
-        egui::Area::new(Id::unique("machine_card")).fixed_pos(top).order(Order::Middle).show(ctx, |ui| {
-            card_frame().show(ui, |ui| {
-                ui.set_width(w);
-                ui.set_height(h - 20.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let r = ui.small_button("»").on_hover_text("Hide this panel to see more of the 3D view");
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Hide panel"));
-                    if r.clicked() {
-                        self.panel_hidden = true;
-                    }
-                    for t in [Tab::Control, Tab::Probe, Tab::Macros, Tab::Tools, Tab::Settings, Tab::Info] {
-                        let sel = self.tab == t;
-                        let b = egui::Button::new(RichText::new(t.label()).size(12.0).color(if sel { T.text } else { T.dim }))
-                            .fill(if sel { T.accent_soft } else { Color32::TRANSPARENT })
-                            .stroke(if sel { Stroke::new(1.0, T.accent) } else { Stroke::NONE });
-                        if ui.add(b).clicked() {
-                            self.switch_tab(t);
-                        }
+        let tabs = self.card_tabs();
+        let daemon_down = self.be.shared.lock().unwrap().daemon_error.is_some();
+        layout::card(ctx, "machine_card", "Machine panel", rect, card_frame(), |ui| {
+            ui.horizontal(|ui| {
+                let side = theme::layout::current().small_h;
+                let room = ui.available_width() - side - ui.spacing().item_spacing.x;
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    if let Some(t) = ui_kit::tabs(ui, &self.tab, &tabs) {
+                        self.switch_tab(t);
                     }
                 });
-                ui.separator();
-                let Some(m) = m.as_ref() else { return };
-                egui::ScrollArea::vertical().id_salt("machine_scroll").auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                // Hide control at the card's top-right.
+                ui.add_space((ui.available_width() - side).max(0.0));
+                if ui_kit::icon_btn(ui, Icon::Sidebar, "Hide panel", true).clicked() {
+                    self.panel_hidden = true;
+                }
+            });
+            ui.separator();
+            let Some(m) = m.as_ref() else {
+                let text = if daemon_down { "Waiting for the xsender daemon…" } else { "Starting…" };
+                ui.label(RichText::new(text).color(T.dim));
+                return;
+            };
+            if self.tab == Tab::Console {
+                self.console_tab(ui, m);
+                return;
+            }
+            let disconnected = m.connection.state != ConnState::Connected;
+            layout::card_body(ui, "machine_scroll", |ui| {
+                if disconnected {
+                    self.connect_card(ui);
+                }
+                match self.tab {
                     Tab::Control => self.tab_control(ui, m),
                     Tab::Probe => self.tab_probe(ui, m),
                     Tab::Macros => self.tab_macros(ui, m),
                     Tab::Tools => self.tab_tools(ui, m),
                     Tab::Settings => self.tab_settings(ui, m),
-                    Tab::Info => self.tab_info(ui, m),
-                });
+                    Tab::Info | Tab::Console => self.tab_info(ui, m),
+                }
             });
         });
+    }
+
+    /// The Rotary page shows when asked for, when the machine profile has a
+    /// rotary, or when the loaded program turns A.
+    fn rotary_page_shown(&self) -> bool {
+        let cfg = self.cfg();
+        let asked = cfg["rotary"]["show_tab"].as_bool().unwrap_or(false);
+        let profile = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).is_some_and(|p| p.rotary.is_some());
+        let file = self.be.shared.lock().unwrap().status.as_ref().is_some_and(|s| s["file"]["info"]["a_used"].as_bool().unwrap_or(false));
+        asked || profile || file
     }
 
     fn tab_tools(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        // Every tool and helper in one place.
-        let idle = m.status.state == "Idle";
-        ui.horizontal_wrapped(|ui| {
-            let mut pages = vec!["Surfacing", "Outline", "Calibrate", "Tool change"];
-            if self.cfg()["rotary"]["show_tab"].as_bool().unwrap_or(false) {
-                pages.push("Rotary");
-            }
-            for p in pages {
-                if ui.selectable_label(self.tool_page == p, p).clicked() {
-                    self.tool_page = p;
-                }
-            }
-        });
-        ui.separator();
+        // Every tool and helper in one place, behind one switch that never wraps.
+        let rotary = self.rotary_page_shown();
+        let pages: Vec<(&'static str, &str)> = TOOL_PAGES.iter().zip(TOOL_LABELS).filter(|(p, _)| **p != "Rotary" || rotary).map(|(p, l)| (*p, l)).collect();
+        if !pages.iter().any(|(p, _)| *p == self.tool_page) {
+            self.tool_page = TOOL_PAGES[0];
+        }
+        let mut page = self.tool_page;
+        if ui_kit::segmented_fill(ui, &mut page, &pages) {
+            self.tool_page = page;
+        }
+        ui.add_space(space::XS);
         match self.tool_page {
-            "Outline" => {}
-            "Calibrate" => {
-                section(ui, "Calibrate");
-                ui.label(RichText::new("Check and fix how far each axis moves, and square the X and Y axes.").small().color(T.dim));
-                ui.horizontal(|ui| {
-                    if btn(ui, "Movement tuning…", idle) {
-                        self.open_calibration(None);
-                    }
-                    if btn(ui, "XY squaring…", idle) {
-                        self.open_squaring();
-                    }
-                });
-                return;
-            }
-            "Rotary" => {
-                self.rotary_page(ui, m);
-                return;
-            }
-            "Tool change" => {
-                let c = self.cfg();
-                self.toolchange_settings(ui, &c, Some(m));
-                return;
-            }
-            _ => {
-                self.surfacing_panel(ui);
-                return;
-            }
+            "Outline" => self.tool_outline(ui, m),
+            "Calibrate" => self.tool_calibrate(ui, m),
+            "Rotary" => self.rotary_page(ui, m),
+            "Tool change" => self.tool_toolchange(ui, m),
+            _ => self.surfacing_panel(ui, m),
         }
-        section(ui, "Outline");
-        ui.label(RichText::new("Traces the program's outline at safe height so you can check it fits the stock.").small().color(T.dim));
-        ui.horizontal(|ui| {
-            if btn(ui, "Square", true) {
-                self.be.call("job_outline", json!({ "style": "square" }));
-            }
-            if btn(ui, "Detailed", true) {
-                self.be.call("job_outline", json!({ "style": "detailed" }));
-            }
-        });
     }
 
-    fn tab_settings(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let connected = m.connection.state == ConnState::Connected;
-        ui.horizontal(|ui| {
-            for p in ["Safety", "Machine", "xsender", "Keyboard", "Firmware"] {
-                if ui.selectable_label(self.settings_page == p, p).clicked() && self.settings_page != p {
-                    if self.settings_page == "Firmware" && !self.settings_pending.is_empty() {
-                        self.leave_to = Some((Tab::Settings, Some(p)));
-                    } else {
-                        self.settings_page = p;
+    fn tool_outline(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        section(ui, "Outline");
+        let free = gate::machine_free(m);
+        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Traces the program's outline at safe height so you can check it fits the stock.");
+            ui.horizontal(|ui| {
+                for (label, style) in [("Square", "square"), ("Detailed", "detailed")] {
+                    if control::gated_btn(ui, label, &free).clicked() {
+                        self.be.call("job_outline", json!({ "style": style }));
                     }
+                }
+            });
+        });
+        ui_kit::about(ui, "the outline", "Square goes round the program's bounding box. Detailed follows the program's outer shape. The spindle stays off; with a laser, Settings › Spindle and coolant sets an optional low power so the path shows on the work.");
+    }
+
+    fn tool_calibrate(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let free = gate::machine_free(m);
+        section(ui, "Calibrate");
+        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
+            ui_kit::help(ui, "Check and fix how far each axis moves, and square the X and Y axes.");
+            ui.horizontal(|ui| {
+                if control::gated_btn(ui, "Movement tuning…", &free).clicked() {
+                    self.open_calibration(None);
+                }
+                if control::gated_btn(ui, "XY squaring…", &free).clicked() {
+                    self.open_squaring();
+                }
+            });
+        });
+        ui_kit::about(
+            ui,
+            "calibration",
+            "Movement tuning moves an axis by a set distance; you measure what it really moved and xsender works out new steps per mm. XY squaring marks three points; the two diagonals tell whether the gantry is square.",
+        );
+    }
+
+    /// Tools › Tool: what happens at M6 now, the length measure for a fixed
+    /// sensor, and a link to the settings (they live in Settings › Tool change).
+    fn tool_toolchange(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let c = self.cfg();
+        let strategy = c["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string();
+        section(ui, "Tool change");
+        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
+            ui_kit::form_row(ui, "When M6 comes", |ui| {
+                ui.label(RichText::new(toolchange_name(&strategy)).strong());
+            });
+            if strategy == "fixed_sensor" {
+                let free = gate::machine_free(m);
+                if control::gated_btn(ui, "Measure tool length now", &free).clicked() {
+                    self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
+                }
+            }
+            if btn(ui, "Tool-change settings…", true) {
+                self.switch_tab(Tab::Settings);
+                if self.tab == Tab::Settings {
+                    self.settings_search.clear();
+                    self.go_settings_page("Tool change");
                 }
             }
         });
-        ui.separator();
-        match self.settings_page {
-            "xsender" => return self.settings_app(ui),
-            "Machine" => return self.settings_machine(ui, m),
-            "Keyboard" => return self.settings_keys(ui),
-            "Firmware" => return self.settings_firmware(ui, m),
-            _ => {}
-        }
-        section(ui, "Agents on this machine");
-        let pol = self.be.shared.lock().unwrap().status.as_ref().map(|s| (s["policy"].clone(), s["machine"]["connection"]["target"].clone()));
-        if let Some((pol, _)) = pol.filter(|_| connected) {
-            let mut ask = pol["agent_confirm_motion"].as_bool().unwrap_or(true);
-            let mut home = pol["require_homing"].as_bool().unwrap_or(false);
-            let mut bounds = pol["block_out_of_bounds"].as_bool().unwrap_or(true);
-            let mut changed = ui.checkbox(&mut ask, "Ask me before an agent moves the machine").changed();
-            changed |= ui.checkbox(&mut home, "Require homing before a run").changed();
-            changed |= ui.checkbox(&mut bounds, "Block runs that leave the machine travel").changed();
-            if changed {
-                let mut p = pol.clone();
-                p["agent_confirm_motion"] = json!(ask);
-                p["require_homing"] = json!(home);
-                p["block_out_of_bounds"] = json!(bounds);
-                self.be.call("policy_set", json!({ "policy": p }));
-            }
-        } else {
-            ui.label(RichText::new("Connect to set rules for this machine.").small().color(T.dim));
-        }
     }
 
-    fn view_buttons(&mut self, ctx: &egui::Context, full: Rect) {
-        let narrow = display::narrow(&self.cfg(), full);
-        let left = if narrow { full.min.x + 10.0 + display::narrow_program_width(full) + 10.0 } else { full.min.x + 10.0 + 312.0 + 10.0 };
-        let right = if narrow { full.max.x - 10.0 } else { full.max.x - 360.0 - 10.0 };
-        let cx = (left + right) / 2.0;
-        egui::Area::new(Id::unique("view_buttons")).fixed_pos(Pos2::new(cx - 150.0, full.min.y + 58.0)).order(Order::Middle).show(ctx, |ui| {
-            egui::Frame::new().fill(T.panel.gamma_multiply(0.92)).stroke(Stroke::new(1.0, T.border)).corner_radius(14).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (v, l) in [(View::Iso, "3D"), (View::Top, "Top"), (View::Front, "Front"), (View::Left, "Left"), (View::Right, "Right")] {
-                        let on = self.view.current == v;
-                        let t = RichText::new(l).size(12.0).color(if on { T.accent } else { T.text });
-                        if ui.add(egui::Button::new(t).frame(false)).clicked() {
-                            self.view.set_view(v);
-                        }
+    /// The floating view toolbar: file name, preset views, zoom, fit, view
+    /// options, and (stacked layout) the console pop-out. It wraps inside the
+    /// free view column instead of running over the cards.
+    fn view_buttons(&mut self, ctx: &egui::Context, status: &Option<Value>) {
+        let slot = self.rects.toolbar;
+        let (left, right) = self.view_column();
+        let max_w = (right - left).max(slot.width());
+        let name = status.as_ref().and_then(|s| s["file"]["name"].as_str()).map(String::from);
+        let area = egui::Area::new(Id::unique("view_buttons")).fixed_pos(slot.center_top()).pivot(Align2::CENTER_TOP).order(Order::Middle).accessible_name("View toolbar");
+        let r = area.show(ctx, |ui| {
+            let frame = egui::Frame::new()
+                .fill(T.panel.gamma_multiply(0.92))
+                .stroke(Stroke::new(1.0, T.border))
+                .corner_radius(theme::radius::LG)
+                .inner_margin(egui::Margin::symmetric(space::S as i8, 3));
+            let resp = frame.show(ui, |ui| {
+                ui.set_max_width(max_w - 2.0 * space::S);
+                // Each group is one piece of the wrapping row, so a narrow
+                // column breaks between groups and never inside one (the
+                // zoom pair and Fit stay together).
+                ui.horizontal_wrapped(|ui| {
+                    // egui reports the whole row as available in a wrapping
+                    // layout, so the groups measure against the right edge.
+                    let right = ui.max_rect().right();
+                    if let Some(n) = &name {
+                        toolbar_group(ui, "file", right, |ui| {
+                            ui.scope(|ui| {
+                                ui.set_max_width(FILE_NOTE_W);
+                                ui.add(egui::Label::new(RichText::new(n).text_style(egui::TextStyle::Small).color(T.dim)).truncate());
+                            });
+                            ui.separator();
+                        });
                     }
-                    ui.separator();
-                    for (t, label, f) in [("−", "Zoom out", 1.0 / 1.25), ("+", "Zoom in", 1.25)] {
-                        let r = ui.add(egui::Button::new(RichText::new(t).size(13.0)).frame(false));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                        if r.clicked() {
-                            self.view.zoom_by(f);
-                        }
-                    }
-                    if ui.add(egui::Button::new(RichText::new("Fit").size(12.0)).frame(false)).on_hover_text("Fit the program (double-click the view)").clicked() {
-                        self.view.follow_fit = true;
-                        self.view.set_view(self.view.current);
-                    }
-                    ui.separator();
-                    ui.menu_button(RichText::new("View options").size(12.0), |ui| {
-                        let cfg = self.cfg();
-                        let mut light = cfg["vis_light_theme"].as_bool().unwrap_or(false);
-                        if ui.checkbox(&mut light, "Light view colours").changed() {
-                            self.cfg_set(json!({ "vis_light_theme": light }));
-                        }
-                        let mut hide = cfg["vis_hide_done"].as_bool().unwrap_or(false);
-                        if ui.checkbox(&mut hide, "Hide lines already cut").changed() {
-                            self.cfg_set(json!({ "vis_hide_done": hide }));
-                        }
-                        let mut tools = cfg["vis_tool_colours"].as_bool().unwrap_or(true);
-                        if ui.checkbox(&mut tools, "A colour for each tool").changed() {
-                            self.cfg_set(json!({ "vis_tool_colours": tools }));
-                        }
-                        let mut lw = self.view.lightweight;
-                        if ui.checkbox(&mut lw, "Lightweight mode").changed() {
-                            self.view.lightweight = lw;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Lightweight shows");
-                            let lvl = cfg["vis_light_level"].as_str().unwrap_or("light").to_string();
-                            for (v, t) in [("light", "Box only"), ("off", "Nothing")] {
-                                if ui.selectable_label(lvl == v, t).clicked() {
-                                    self.cfg_set(json!({ "vis_light_level": v }));
+                    toolbar_group(ui, "views", right, |ui| {
+                        if self.narrow {
+                            // No room for five buttons: one picker.
+                            self.view_picker(ui);
+                        } else {
+                            for (v, l) in VIEW_NAMES {
+                                let on = self.view.current == v;
+                                let t = RichText::new(l).text_style(egui::TextStyle::Small).color(if on { T.accent } else { T.text });
+                                let r = ui.add(egui::Button::selectable(on, t).frame_when_inactive(false));
+                                if r.clicked() {
+                                    self.view.set_view(v);
                                 }
                             }
-                        });
+                        }
+                        ui.separator();
+                    });
+                    toolbar_group(ui, "zoom", right, |ui| {
+                        for (icon, label, f) in [(Icon::ZoomOut, "Zoom out", 1.0 / 1.25), (Icon::ZoomIn, "Zoom in", 1.25)] {
+                            if ui_kit::icon_btn(ui, icon, label, true).clicked() {
+                                self.view.zoom_by(f);
+                            }
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Fit").text_style(egui::TextStyle::Small)).frame(false)).on_hover_text("Fit the program (double-click the view)").clicked() {
+                            self.view.follow_fit = true;
+                            self.view.set_view(self.view.current);
+                        }
+                        ui.separator();
+                    });
+                    toolbar_group(ui, "options", right, |ui| {
+                        ui.menu_button(RichText::new("View options").text_style(egui::TextStyle::Small), |ui| self.view_options(ui));
+                        if self.narrow {
+                            ui.separator();
+                            let r = ui.add(egui::Button::selectable(self.console_popout, RichText::new("Console").text_style(egui::TextStyle::Small)));
+                            if ui_kit::tip(r, "Open the console in its own window").clicked() {
+                                self.console_popout = !self.console_popout;
+                            }
+                        }
                     });
                 });
             });
+            let rect = resp.response.rect;
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
+            });
+            rect
         });
+        self.toolbar_rect = r.inner;
     }
 
-    fn approvals(&mut self, ctx: &egui::Context, full: Rect, status: &Option<Value>) {
-        let list = status.as_ref().and_then(|s| s["approvals"].as_array().cloned()).unwrap_or_default();
-        let pending: Vec<Value> = list.into_iter().filter(|a| a["state"] == json!("pending")).collect();
-        if pending.is_empty() {
-            return;
+    /// The preset views as one picker (narrow toolbar).
+    fn view_picker(&mut self, ui: &mut egui::Ui) {
+        let shown = VIEW_NAMES.iter().find(|(v, _)| *v == self.view.current).map(|(_, l)| *l).unwrap_or("3D");
+        let mut pick = None;
+        let r = egui::ComboBox::from_id_salt("view_preset").width(VIEW_PICKER_W).selected_text(RichText::new(shown).text_style(egui::TextStyle::Small)).show_ui(ui, |ui| {
+            for (v, l) in VIEW_NAMES {
+                if ui.selectable_label(self.view.current == v, l).clicked() {
+                    pick = Some(v);
+                }
+            }
+        });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("View: {shown}")));
+        if let Some(v) = pick {
+            self.view.set_view(v);
         }
-        egui::Area::new(Id::unique("approvals")).anchor(Align2::CENTER_TOP, vec2(0.0, 100.0)).order(Order::Foreground).show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(T.panel)
-                .stroke(Stroke::new(1.5, T.warn))
-                .corner_radius(10)
-                .inner_margin(egui::Margin::same(14))
-                .shadow(theme::card_shadow())
-                .show(ui, |ui| {
-                    ui.set_width(420.0);
-                    ui.label(RichText::new("An agent wants to move the machine").heading().color(T.warn));
-                    for a in pending {
-                        let id = a["id"].as_u64().unwrap_or(0);
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(a["summary"].as_str().unwrap_or("")).size(13.5));
-                        ui.label(RichText::new(format!("{} · request {id} · {:.0} s ago", a["op"].as_str().unwrap_or(""), a["age_s"].as_f64().unwrap_or(0.0))).small().color(T.dim));
-                        ui.horizontal(|ui| {
-                            if big_btn(ui, "Allow", T.ok, true) {
-                                self.be.call("approve", json!({ "id": id }));
-                            }
-                            if big_btn(ui, "Deny", T.err, true) {
-                                self.be.call("deny", json!({ "id": id }));
-                            }
-                        });
-                    }
-                });
-        });
-        let _ = full;
     }
 
-    fn toasts(&mut self, ctx: &egui::Context, full: Rect) {
-        let now = Instant::now();
+    fn view_options(&mut self, ui: &mut egui::Ui) {
         let cfg = self.cfg();
-        let mode = cfg["toast_mode"].as_str().unwrap_or("timed").to_string();
-        let secs = cfg["toast_seconds"].as_f64().unwrap_or(5.0) as f32;
-        let toasts = {
-            let mut s = self.be.shared.lock().unwrap();
-            match mode.as_str() {
-                "off" => s.toasts.clear(),
-                "until_closed" => {}
-                _ => s.toasts.retain(|t| now.duration_since(t.at).as_secs_f32() < if t.error { secs.max(10.0) } else { secs }),
-            }
-            s.toasts.clone()
-        };
-        if toasts.is_empty() {
-            return;
+        self.view_background_picker(ui, &cfg);
+        let mut hide = cfg["vis_hide_done"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut hide, "Hide lines already cut").changed() {
+            self.cfg_set(json!({ "vis_hide_done": hide }));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        egui::Area::new(Id::unique("toasts")).fixed_pos(Pos2::new(full.max.x - 360.0 - 10.0 - 340.0, full.min.y + 56.0)).order(Order::Foreground).show(ctx, |ui| {
-            ui.set_width(330.0);
-            for t in toasts.iter().rev() {
-                let c = match t.kind { "error" => T.err, "success" => T.ok, _ => T.accent };
-                egui::Frame::new().fill(T.panel).stroke(Stroke::new(1.0, c)).corner_radius(8).inner_margin(egui::Margin::same(10)).shadow(theme::card_shadow()).show(ui, |ui| {
-                    ui.set_width(310.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&t.text).small().color(T.text));
-                        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                            if ui.small_button("×").clicked() {
-                                self.be.shared.lock().unwrap().toasts.retain(|x| x.id != t.id);
-                            }
-                        });
-                    });
-                });
-                ui.add_space(6.0);
+        let mut tools = cfg["vis_tool_colours"].as_bool().unwrap_or(true);
+        if ui.checkbox(&mut tools, "A colour for each tool").changed() {
+            self.cfg_set(json!({ "vis_tool_colours": tools }));
+        }
+        let mut lw = self.view.lightweight;
+        if ui.checkbox(&mut lw, "Lightweight mode").changed() {
+            self.view.lightweight = lw;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Lightweight shows");
+            let lvl = cfg["vis_light_level"].as_str().unwrap_or("light").to_string();
+            for (v, t) in [("light", "Box only"), ("off", "Nothing")] {
+                if ui.selectable_label(lvl == v, t).clicked() {
+                    self.cfg_set(json!({ "vis_light_level": v }));
+                }
             }
         });
-    }
-
-    fn daemon_banner(&mut self, ctx: &egui::Context, _full: Rect) {
-        let err = self.be.shared.lock().unwrap().daemon_error.clone();
-        if let Some(e) = err {
-            egui::Area::new(Id::unique("daemon")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(Order::Foreground).show(ctx, |ui| {
-                card_frame().show(ui, |ui| {
-                    ui.label(RichText::new("Waiting for the xsender daemon").heading());
-                    ui.label(RichText::new(e).small().color(T.dim));
-                });
-            });
-        }
     }
 
     fn screenshot(&mut self, ctx: &egui::Context, status: &Option<Value>) {

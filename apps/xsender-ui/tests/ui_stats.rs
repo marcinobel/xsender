@@ -161,7 +161,7 @@ fn sound_cues_play_for_events_and_respect_the_settings() {
     assert!(feed(&mut h).is_empty());
     // Settings page: switch a cue off and test one.
     patch_config(&mut h, json!({ "sounds_on": true, "sounds_off": [] }));
-    h.get_by_role_and_label(Role::Button, "xsender").click();
+    settings_page(&mut h, "Notifications");
     h.run_steps(2);
     h.get_by_label("Probe touched").click_accesskit();
     h.run_steps(2);

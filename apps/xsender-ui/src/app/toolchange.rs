@@ -1,11 +1,41 @@
 //! Tool change helper (step by step) and the tool change settings.
 
+use super::control::right_aligned;
+use super::gate::{self, Gate};
 use super::{btn, App};
 use crate::backend::Shared;
-use crate::theme::{section, T};
-use egui::RichText;
+use crate::theme::{card_frame, elevation, space, ty, Tone, T};
+use crate::ui_kit;
+use egui::{vec2, RichText};
 use serde_json::{json, Value};
-use xsender_core::state::MachineState;
+use xsender_core::state::{JobState, MachineState, PauseReason};
+
+/// Tool-change card width (narrower when the view is), and its floor.
+const TC_CARD_W: f32 = 420.0;
+const TC_CARD_MIN_W: f32 = 300.0;
+/// Height of the step's main button.
+const TC_MAIN_H: f32 = 40.0;
+/// Step dot diameter.
+const TC_DOT: f32 = 12.0;
+/// Typical card height, for centring it in the view. A fixed guess, not the
+/// measured height, so the top edge stays put when a step adds a line.
+const TC_EST_H: f32 = 360.0;
+
+/// What "go on" (Resume, Space, Ctrl+8) means in the current state. Every
+/// resume path – the run row, the top bar, distance mode and the keys – asks
+/// here, so they all make the same single call.
+pub(super) enum GoOn {
+    /// The job waits at a tool change: continue through the helper, only
+    /// when its steps are done.
+    ToolChange(Gate),
+    /// A paused job: `job_resume`.
+    Job,
+    /// The controller holds (feed hold or door) without a paused job:
+    /// `cycle_start`.
+    Cycle,
+    /// Nothing is paused.
+    Nothing,
+}
 
 /// Plain text for each step: (title, what to do, button).
 fn step_text(step: &str, tool: u32) -> (&'static str, String, &'static str) {
@@ -21,131 +51,285 @@ fn step_text(step: &str, tool: u32) -> (&'static str, String, &'static str) {
     }
 }
 
+/// The helper operation for a step ("set_z" probes the plate).
+fn step_op(step: &str) -> &str {
+    if step == "set_z" { "probe_plate" } else { step }
+}
+
 fn refresh(s: &mut Shared, _: &Value) {
     s.slots.remove("tc");
 }
 
 impl App {
-    pub(super) fn toolchange_panel(&mut self, ui: &mut egui::Ui, tool: u32, line: usize) {
+    /// The tool-change helper's state from the daemon, fetched again while
+    /// it is missing or stale.
+    fn tc_status(&self) -> Option<Value> {
         let have = self.be.shared.lock().unwrap().slots.get("tc").cloned();
         if (have.is_none() || have.as_ref().is_some_and(|t| t["active"] != json!(true))) && !self.be.busy("toolchange_status") && !self.be.busy("toolchange_step") {
             self.be.fetch("tc", "toolchange_status", json!({}));
         }
-        let t = have.unwrap_or(json!({}));
-        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
-        let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
-        let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
-        egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Tool change: T{tool}")).strong().color(T.warn));
-                ui.label(RichText::new(format!("line {line}")).small().color(T.dim));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let text = if self.tc_small { "Show steps" } else { "Hide steps" };
-                    if ui.small_button(text).clicked() {
-                        self.tc_small = !self.tc_small;
-                    }
-                });
+        have
+    }
+
+    /// Whether the job may go on from the tool change: the helper's steps
+    /// are done and nothing is still being sent. Until the helper's state is
+    /// known the answer is no.
+    pub(super) fn tc_gate(&self) -> Gate {
+        if self.be.busy("toolchange_step") || self.be.busy("toolchange_continue") {
+            return Gate::closed("Wait for the tool-change step to finish");
+        }
+        match self.tc_status().filter(|t| t["active"] == json!(true)) {
+            Some(t) => gate::tc_ready(&t),
+            None => Gate::closed("Checking the tool-change steps…"),
+        }
+    }
+
+    /// What resuming means now (see `GoOn`).
+    pub(super) fn go_on(&self, m: &MachineState) -> GoOn {
+        if gate::tool_change_pause(m) {
+            GoOn::ToolChange(self.tc_gate())
+        } else if m.job.state == JobState::Paused {
+            GoOn::Job
+        } else if m.status.state.starts_with("Hold") || m.status.state == "Door" {
+            GoOn::Cycle
+        } else {
+            GoOn::Nothing
+        }
+    }
+
+    /// Makes the one call that resumes, if anything is paused and may go on.
+    /// Returns whether a call was made.
+    pub(super) fn resume(&self, m: &MachineState) -> bool {
+        match self.go_on(m) {
+            GoOn::ToolChange(g) if g.allowed() => self.continue_job(),
+            GoOn::Job => self.be.call("job_resume", json!({})),
+            GoOn::Cycle => self.be.call("cycle_start", json!({})),
+            GoOn::ToolChange(_) | GoOn::Nothing => return false,
+        }
+        true
+    }
+
+    /// Leaves the tool change and lets the job go on.
+    pub(super) fn continue_job(&self) {
+        self.be.call_then("toolchange_continue", json!({}), None, Some(refresh));
+    }
+
+    /// The tool change as a focused floating card in the middle of the view,
+    /// never above the view toolbar or the alert banner: progress dots, the
+    /// current step with one main button, Redo, a small Z jog, Continue and
+    /// Stop job. "Hide steps" folds it into a line in the program card. Its
+    /// rect goes to `tc_rect`, so the pop-ups stack clear of it.
+    pub(super) fn toolchange_card(&mut self, ctx: &egui::Context, m: &MachineState) {
+        let Some(PauseReason::ToolChange { tool, line }) = m.job.pause_reason.clone().filter(|_| gate::tool_change_pause(m)) else {
+            self.tc_force_ask = false;
+            return;
+        };
+        if self.tc_small {
+            return;
+        }
+        let view = self.rects.view;
+        let (left, right) = if self.narrow { (view.min.x, view.max.x) } else { self.view_column() };
+        let w = TC_CARD_W.min(right - left - 2.0 * space::M).max(TC_CARD_MIN_W);
+        // Anchored by its top edge: when a step adds a line the card grows
+        // downwards, and the buttons above do not jump under the pointer.
+        // The toolbar rect is last frame's (it is drawn after this card);
+        // NOTHING rects have a max.y of −∞ and drop out of the max.
+        let g = crate::theme::layout::current().gutter;
+        let clear = [view.min.y + space::M, self.toolbar_rect.max.y + space::M, self.banner_rect.max.y + g].into_iter().fold(f32::MIN, f32::max);
+        let top = clear.max(view.center().y - TC_EST_H / 2.0);
+        let at = egui::pos2((left + right) / 2.0, top);
+        let area = egui::Area::new(egui::Id::unique("toolchange_card")).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).order(egui::Order::Middle).accessible_name("Tool change card");
+        area.show(ctx, |ui| {
+            let frame = card_frame().shadow(elevation::e3()).stroke(egui::Stroke::new(1.5, T.warn)).inner_margin(egui::Margin::same(space::L as i8));
+            let r = frame.show(ui, |ui| {
+                ui.set_width(w - 2.0 * space::L);
+                self.toolchange_body(ui, m, tool, line);
             });
-            if !self.tc_small {
-                // The next step to do is the first one not done.
-                let next = steps.iter().find(|s| !done.contains(s)).cloned();
-                for (i, s) in steps.iter().enumerate() {
-                    let (title, detail, button) = step_text(s, tool);
-                    let is_done = done.contains(s);
-                    let is_next = next.as_deref() == Some(s.as_str());
-                    ui.horizontal(|ui| {
-                        let mark = if is_done { "✓" } else { "·" };
-                        ui.label(RichText::new(format!("{mark} {}. {title}", i + 1)).color(if is_done { T.ok } else if is_next { T.text } else { T.dim }));
-                    });
-                    if !is_next {
-                        continue;
-                    }
-                    ui.label(RichText::new(detail).small());
-                    ui.horizontal(|ui| {
-                        if s == "choose" {
-                            for (b, step) in [("Measure both tools", "choose_full"), ("Only the new tool's length", "choose_probe_only")] {
-                                if btn(ui, b, !busy) {
-                                    self.be.call_then("toolchange_step", json!({ "step": step }), None, Some(refresh));
-                                }
-                            }
-                        } else {
-                            let step = if s == "set_z" { "probe_plate" } else { s.as_str() };
-                            if btn(ui, button, !busy) {
-                                self.be.call_then("toolchange_step", json!({ "step": step }), None, Some(refresh));
-                            }
-                            if s == "set_z" && btn(ui, "Zero Z here (paper method)", !busy) {
-                                self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
-                            }
-                        }
-                    });
-                }
-            }
-            let ready = steps.iter().all(|s| done.contains(s) || s == "choose");
-            if !steps.is_empty() && !ready {
-                ui.label(RichText::new("Finish the steps above before the job goes on.").small().color(T.dim));
-            } else {
-                ui.label(RichText::new("The job goes back to where it stopped and goes on.").small().color(T.dim));
-            }
-            ui.horizontal(|ui| {
-                if btn(ui, "Continue the job", ready && !busy) {
-                    self.be.call_then("toolchange_continue", json!({}), None, Some(refresh));
-                }
-                if btn(ui, "Stop job", true) {
-                    self.be.call("job_stop", json!({}));
-                }
-                if !ready {
-                    if self.tc_force_ask {
-                        ui.label(RichText::new("Z may be wrong for the new tool.").small().color(T.err));
-                        if ui.small_button("Go on anyway").clicked() {
-                            self.tc_force_ask = false;
-                            self.be.call_then("toolchange_continue", json!({ "force": true }), None, Some(refresh));
-                        }
-                    } else if ui.small_button("Skip the steps…").clicked() {
-                        self.tc_force_ask = true;
-                    }
-                }
+            let rect = r.response.rect;
+            self.tc_rect = rect;
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
             });
         });
     }
 
+    fn toolchange_body(&mut self, ui: &mut egui::Ui, m: &MachineState, tool: u32, line: usize) {
+        let t = self.tc_status().unwrap_or(json!({}));
+        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
+        let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
+        let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
+        let go = self.tc_gate();
+        ui.horizontal(|ui| {
+            let h = ui.label(RichText::new(format!("Tool change · T{tool} · line {line}")).text_style(ty::title()).color(T.warn));
+            ui_kit::a11y::heading_named(&h, 2, &format!("Tool change · T{tool} · line {line}"));
+            right_aligned(ui, "tc_header", |ui| {
+                if ui_kit::tip(ui_kit::btn_sm(ui, "Hide steps", true), "Fold the steps into the program card").clicked() {
+                    self.tc_small = true;
+                }
+            });
+        });
+        // The next step to do is the first one not done.
+        let next = steps.iter().position(|s| !done.contains(s));
+        if !steps.is_empty() {
+            self.step_dots(ui, steps.len(), &steps, &done, next);
+        }
+        if let Some(k) = next {
+            let s = steps[k].clone();
+            let (title, detail, button) = step_text(&s, tool);
+            ui.add_space(space::S);
+            let h = ui.label(RichText::new(format!("Step {} of {}: {title}", k + 1, steps.len())).text_style(ty::title()));
+            ui_kit::a11y::live(&h, false);
+            ui.label(detail);
+            ui.add_space(space::XS);
+            let size = vec2(0.0, TC_MAIN_H);
+            ui.horizontal_wrapped(|ui| {
+                if s == "choose" {
+                    for (b, step) in [("Measure both tools", "choose_full"), ("Only the new tool's length", "choose_probe_only")] {
+                        if ui_kit::tone_btn_sized(ui, b, Tone::Primary, !busy, size).clicked() {
+                            self.be.call_then("toolchange_step", json!({ "step": step }), None, Some(refresh));
+                        }
+                    }
+                } else {
+                    if ui_kit::tone_btn_sized(ui, button, Tone::Primary, !busy, size).clicked() {
+                        self.be.call_then("toolchange_step", json!({ "step": step_op(&s) }), None, Some(refresh));
+                    }
+                    if s == "set_z" && btn(ui, "Zero Z here (paper method)", !busy) {
+                        self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
+                    }
+                }
+            });
+        } else if !steps.is_empty() {
+            ui.add_space(space::S);
+            ui.label(RichText::new("All steps done.").color(T.ok));
+        }
+        // Do the step before again (a measurement that went wrong).
+        let prev = match next {
+            Some(k) => k.checked_sub(1),
+            None => steps.len().checked_sub(1),
+        };
+        if let Some(p) = prev.filter(|p| steps[*p] != "choose") {
+            let (title, _, _) = step_text(&steps[p], tool);
+            let r = ui_kit::btn_sm(ui, "Redo previous step", !busy);
+            if ui_kit::tip(r, format!("Do \"{title}\" again")).clicked() {
+                self.be.call_then("toolchange_step", json!({ "step": step_op(&steps[p]) }), None, Some(refresh));
+            }
+        }
+        self.tc_mini_jog(ui, m);
+        ui.separator();
+        let ready = gate::tc_ready(&t).allowed();
+        if !steps.is_empty() && !ready {
+            ui.label(RichText::new("Finish the steps above before the job goes on.").text_style(egui::TextStyle::Small).color(T.dim));
+        } else {
+            ui.label(RichText::new("The job goes back to where it stopped and goes on.").text_style(egui::TextStyle::Small).color(T.dim));
+        }
+        ui.horizontal_wrapped(|ui| {
+            let r = ui_kit::tone_btn(ui, "Continue the job", Tone::Ok, go.allowed());
+            if go.explain(r).clicked() {
+                self.continue_job();
+            }
+            if !ready {
+                if self.tc_force_ask {
+                    ui.label(RichText::new("Z may be wrong for the new tool.").text_style(egui::TextStyle::Small).color(T.err));
+                    if ui_kit::btn_sm(ui, "Go on anyway", true).clicked() {
+                        self.tc_force_ask = false;
+                        self.be.call_then("toolchange_continue", json!({ "force": true }), None, Some(refresh));
+                    }
+                } else if ui_kit::btn_sm(ui, "Skip the steps…", true).clicked() {
+                    self.tc_force_ask = true;
+                }
+            }
+            ui.add_space(space::M);
+            if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
+                self.be.call("job_stop", json!({}));
+            }
+        });
+    }
+
+    /// One dot per step: filled when done, ringed for the current one.
+    fn step_dots(&self, ui: &mut egui::Ui, n: usize, steps: &[String], done: &[String], next: Option<usize>) {
+        let d = TC_DOT;
+        let gap = space::S;
+        let (rect, r) = ui.allocate_exact_size(vec2(n as f32 * (d + gap), d + space::XS), egui::Sense::hover());
+        let p = ui.painter();
+        for (i, s) in steps.iter().enumerate() {
+            let c = egui::pos2(rect.min.x + d / 2.0 + i as f32 * (d + gap), rect.center().y);
+            if done.contains(s) {
+                p.circle_filled(c, d / 2.0, T.ok);
+            } else if next == Some(i) {
+                p.circle(c, d / 2.0 - 1.0, T.accent_soft, egui::Stroke::new(2.0, T.accent));
+            } else {
+                p.circle_stroke(c, d / 2.0 - 1.0, egui::Stroke::new(1.5, T.dim));
+            }
+        }
+        let summary = format!("{} of {n} steps done", done.iter().filter(|s| steps.contains(s)).count());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &summary));
+    }
+
+    /// Z+ and Z− by the current Z step, to clear the bit or reach the plate.
+    fn tc_mini_jog(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let g = gate::can_jog(m);
+        let u = if self.inch() { "in" } else { "mm" };
+        let step = self.z_step / self.unit();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Jog").text_style(egui::TextStyle::Small).color(T.dim));
+            for (text, name, dir) in [("Z+", "Raise Z", 1.0), ("Z−", "Lower Z", -1.0)] {
+                let r = ui_kit::motion_btn(ui, text, g.allowed());
+                let label = format!("{name} {step} {u}");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, g.allowed(), &label));
+                if g.explain(r).clicked() {
+                    self.jog_step([0.0, 0.0, dir, 0.0]);
+                }
+            }
+            ui.label(RichText::new(format!("{step} {u} per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
+        });
+    }
+
     pub(super) fn toolchange_settings(&mut self, ui: &mut egui::Ui, c: &Value, m: Option<&MachineState>) {
-        section(ui, "Tool changes (M6)");
         let tc = &c["toolchange"];
         let strategy = tc["strategy"].as_str().unwrap_or("pause").to_string();
         let set = |me: &mut App, patch: Value| me.cfg_set(json!({ "toolchange": patch }));
-        ui.horizontal_wrapped(|ui| {
-            for (v, t) in [("ignore", "Ignore"), ("pause", "Pause"), ("standard", "Standard re-zero"), ("flexible", "Flexible re-zero"), ("fixed_sensor", "Fixed tool sensor"), ("code", "Run code")] {
-                if ui.selectable_label(strategy == v, t).clicked() {
-                    set(self, json!({ "strategy": v }));
+        self.settings_group(ui, "Tool changes (M6)", |me, ui| {
+            if me.row_shown(ui, "When a program changes tools (M6)") {
+                if !me.searching() {
+                    ui_kit::help(ui, "When a program changes tools (M6):");
                 }
+                ui.horizontal_wrapped(|ui| {
+                    for (v, t) in super::TC_STRATEGIES {
+                        if ui_kit::choice(ui, strategy == v, t).clicked() {
+                            set(me, json!({ "strategy": v }));
+                        }
+                    }
+                });
+                let help = match strategy.as_str() {
+                    "ignore" => "M6 is left out and the job goes on.",
+                    "pause" => "The job waits. Change the tool and set Z yourself.",
+                    "standard" => "The job waits. After the change, probe the work surface with the touch plate.",
+                    "flexible" => "Measure the old tool on a plate kept off the work, change, measure the new one. Z keeps the same depth.",
+                    "fixed_sensor" => "Like flexible, on a tool sensor at a fixed place.",
+                    _ => "Your G-code runs before and after the change.",
+                };
+                ui_kit::help(ui, help);
+            }
+            let flags = |me: &mut App, ui: &mut egui::Ui, key: &str, text: &str| {
+                let mut on = tc[key].as_bool().unwrap_or(false);
+                if me.row_shown(ui, text) && ui.checkbox(&mut on, text).changed() {
+                    set(me, json!({ key: on }));
+                }
+            };
+            flags(me, ui, "passthrough", "Also send M6 to the controller as it is");
+            if matches!(strategy.as_str(), "pause" | "code") {
+                flags(me, ui, "skip_dialog", "Do not wait for me (pause: no message; code: run both parts at once)");
             }
         });
-        let help = match strategy.as_str() {
-            "ignore" => "M6 is left out and the job goes on.",
-            "pause" => "The job waits. Change the tool and set Z yourself.",
-            "standard" => "The job waits. After the change, probe the work surface with the touch plate.",
-            "flexible" => "Measure the old tool on a plate kept off the work, change, measure the new one. Z keeps the same depth.",
-            "fixed_sensor" => "Like flexible, on a tool sensor at a fixed place.",
-            _ => "Your G-code runs before and after the change.",
-        };
-        ui.label(RichText::new(help).small().color(T.dim));
-        let mut flags = |ui: &mut egui::Ui, key: &str, text: &str| {
-            let mut on = tc[key].as_bool().unwrap_or(false);
-            if ui.checkbox(&mut on, text).changed() {
-                set(self, json!({ key: on }));
-            }
-        };
-        flags(ui, "passthrough", "Also send M6 to the controller as it is");
-        if matches!(strategy.as_str(), "pause" | "code") {
-            flags(ui, "skip_dialog", "Do not wait for me (pause: no message; code: run both parts at once)");
-        }
         let here = m.map(|m| m.status.mpos);
         let pos_row = |me: &mut App, ui: &mut egui::Ui, key: &str, label: &str| {
+            if !me.row_shown(ui, label) {
+                return;
+            }
             let p: [f64; 3] = serde_json::from_value(tc[key].clone()).unwrap_or([0.0; 3]);
-            ui.horizontal(|ui| {
-                ui.label(label);
+            super::prefs::field(ui, label, |ui| {
                 ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).monospace().small());
-                let r = ui.small_button("Use current position");
+                let r = ui_kit::btn_sm(ui, "Use current position", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
                 if r.clicked() {
                     if let Some(h) = here {
@@ -155,37 +339,50 @@ impl App {
             });
         };
         if strategy == "fixed_sensor" {
-            pos_row(self, ui, "sensor_position", "Sensor (machine)");
-            let first = tc["first_tool"].as_str().unwrap_or("full_wizard").to_string();
-            ui.horizontal(|ui| {
-                ui.label("First tool in a job");
-                for (v, t) in [("full_wizard", "Measure both"), ("probe_only", "Only measure length"), ("prompt", "Ask me")] {
-                    if ui.selectable_label(first == v, t).clicked() {
-                        set(self, json!({ "first_tool": v }));
+            self.settings_group(ui, "Tool sensor", |me, ui| {
+                pos_row(me, ui, "sensor_position", "Sensor (machine)");
+                let first = tc["first_tool"].as_str().unwrap_or("full_wizard").to_string();
+                if me.row_shown(ui, "First tool in a job") {
+                    super::prefs::field(ui, "First tool in a job", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (v, t) in [("full_wizard", "Measure both"), ("probe_only", "Only measure length"), ("prompt", "Ask me")] {
+                                if ui_kit::choice(ui, first == v, t).clicked() {
+                                    set(me, json!({ "first_tool": v }));
+                                }
+                            }
+                        });
+                    });
+                }
+                let mut manual = tc["move_to_manual"].as_bool().unwrap_or(false);
+                if me.row_shown(ui, "Offer a move to a handy change spot") && ui.checkbox(&mut manual, "Offer a move to a handy change spot").changed() {
+                    set(me, json!({ "move_to_manual": manual }));
+                }
+                if manual {
+                    pos_row(me, ui, "manual_position", "Change spot (machine)");
+                }
+                if me.row_shown(ui, "Measure tool length now") {
+                    let free = m.map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
+                    if super::control::gated_btn(ui, "Measure tool length now", &free).clicked() {
+                        me.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
                     }
                 }
             });
-            let mut manual = tc["move_to_manual"].as_bool().unwrap_or(false);
-            if ui.checkbox(&mut manual, "Offer a move to a handy change spot").changed() {
-                set(self, json!({ "move_to_manual": manual }));
-            }
-            if manual {
-                pos_row(self, ui, "manual_position", "Change spot (machine)");
-            }
-            if btn(ui, "Measure tool length now", m.is_some_and(|m| m.status.state == "Idle")) {
-                self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
-            }
         }
         if strategy == "code" {
-            for (key, label) in [("pre_code", "Before the change"), ("post_code", "After the change")] {
-                let buf = self.tc_code.entry(key.to_string()).or_insert_with(|| tc[key].as_str().unwrap_or("").to_string());
-                let l = ui.label(label);
-                let r = ui.add(egui::TextEdit::multiline(buf).code_editor().desired_rows(2)).labelled_by(l.id);
-                if r.lost_focus() {
-                    let v = buf.clone();
-                    set(self, json!({ key: v }));
+            self.settings_group(ui, "Tool-change code", |me, ui| {
+                for (key, label) in [("pre_code", "Before the change"), ("post_code", "After the change")] {
+                    if !me.row_shown(ui, label) {
+                        continue;
+                    }
+                    let buf = me.tc_code.entry(key.to_string()).or_insert_with(|| tc[key].as_str().unwrap_or("").to_string());
+                    let l = ui.label(label);
+                    let r = ui.add(egui::TextEdit::multiline(buf).code_editor().desired_rows(2).desired_width(f32::INFINITY)).labelled_by(l.id);
+                    if r.lost_focus() {
+                        let v = buf.clone();
+                        set(me, json!({ key: v }));
+                    }
                 }
-            }
+            });
         }
     }
 }

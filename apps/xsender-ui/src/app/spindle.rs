@@ -1,7 +1,9 @@
 //! Spindle or laser panel, and the coolant panel, on the Control tab.
 
-use super::App;
-use crate::theme::{section, T};
+use super::control::outline_btn;
+use super::{gate, App, Tab};
+use crate::theme::{layout as metrics, section, space, T};
+use crate::ui_kit::{self, icons::Icon};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::protocol::Firmware;
@@ -14,6 +16,9 @@ impl App {
             return;
         }
         let connected = m.connection.state == ConnState::Connected;
+        // Turning the spindle or laser on, or switching between them, waits
+        // until the machine is free; switching it off never does.
+        let free = gate::machine_free(m);
         let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
         let max = m.settings.get(&30).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(24000.0);
         let min = m.settings.get(&31).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
@@ -23,7 +28,8 @@ impl App {
             ui.add_space(8.0);
             // Switch between spindle and laser ($32, ranges and offset follow).
             for (on, l) in [(false, "Spindle"), (true, "Laser")] {
-                if ui.add_enabled(connected, egui::Button::new(RichText::new(l).small()).selected(laser == on)).clicked() && laser != on {
+                let r = ui.add_enabled(free.allowed(), egui::Button::new(RichText::new(l).small()).selected(laser == on));
+                if free.explain(r).clicked() && laser != on {
                     self.be.call_toast("laser_mode", json!({ "enabled": on }), if on { "Laser mode on" } else { "Spindle mode on" });
                 }
             }
@@ -56,17 +62,21 @@ impl App {
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Power").small().color(T.dim));
                 ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(1.0)).labelled_by(l.id);
-                if ui.add_enabled(connected, egui::Button::new("Laser on").selected(a.spindle_cw)).clicked() {
+                let r = ui.add_enabled(free.allowed(), egui::Button::new("Laser on").selected(a.spindle_cw));
+                if free.explain(r).clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.laser_power }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("Off")).clicked() {
+                ui.add_space(space::M - ui.spacing().item_spacing.x);
+                let r = outline_btn(ui, Some(Icon::Stop), "Laser off", "Laser off", T.err, vec2(96.0, metrics::current().control_h), connected);
+                if ui_kit::tip(r, "Laser off (M5)").clicked() {
                     self.be.call("spindle", json!({ "state": "off" }));
                 }
             });
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Test fire for").small().color(T.dim));
                 ui.add(egui::DragValue::new(&mut self.laser_secs).range(0.1..=10.0).speed(0.1).suffix(" s")).labelled_by(l.id);
-                if ui.add_enabled(connected && m.status.state == "Idle", egui::Button::new("Test fire")).on_hover_text("Fires the laser at this power without moving").clicked() {
+                let r = ui.add_enabled(free.allowed(), egui::Button::new("Test fire"));
+                if free.explain(r).on_hover_text("Fires the laser at this power without moving").clicked() {
                     self.be.call_toast("laser_test", json!({ "power": self.laser_power, "seconds": self.laser_secs }), "Test fire done");
                 }
             });
@@ -82,39 +92,47 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(connected, egui::Button::new("CW").selected(a.spindle_cw)).on_hover_text("Spindle on, clockwise (M3)").clicked() {
+                let r = ui.add_enabled(free.allowed(), egui::Button::new("CW").selected(a.spindle_cw).min_size(vec2(0.0, metrics::current().control_h)));
+                if free.explain(r).on_hover_text("Spindle on, clockwise (M3)").clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.rpm }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("CCW").selected(a.spindle_ccw)).on_hover_text("Spindle on, counter-clockwise (M4)").clicked() {
+                let r = ui.add_enabled(free.allowed(), egui::Button::new("CCW").selected(a.spindle_ccw).min_size(vec2(0.0, metrics::current().control_h)));
+                if free.explain(r).on_hover_text("Spindle on, counter-clockwise (M4)").clicked() {
                     self.be.call("spindle", json!({ "state": "ccw", "rpm": self.rpm }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("Stop spindle")).on_hover_text("Spindle off (M5)").clicked() {
+                // Off is a stop: red, and kept apart from the start buttons.
+                ui.add_space(space::M - ui.spacing().item_spacing.x);
+                let size = vec2(112.0, metrics::current().control_h);
+                let r = outline_btn(ui, Some(Icon::Stop), "Stop spindle", "Stop spindle", T.err, size, connected);
+                if ui_kit::tip(r, "Spindle off (M5)").clicked() {
                     self.be.call("spindle", json!({ "state": "off" }));
                 }
-                if m.status.spindle_rpm > 0.0 {
-                    ui.label(RichText::new(format!("{:.0} rpm now", m.status.spindle_rpm)).small().color(T.warn));
-                }
             });
+            if m.status.spindle_rpm > 0.0 {
+                ui.label(RichText::new(format!("{:.0} rpm now", m.status.spindle_rpm)).text_style(egui::TextStyle::Small).color(T.warn));
+            }
         }
-        // Range, kept in the firmware ($30 max, $31 min).
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(if laser { "Power range" } else { "Speed range" }).small().color(T.dim));
-            for (key, cur, name) in [(31u32, min, "Minimum"), (30, max, "Maximum")] {
-                let mut v = self.range_edit.get(&key).copied().unwrap_or(cur);
-                let r = ui.add_enabled(connected, egui::DragValue::new(&mut v).range(0.0..=100000.0).speed(10.0));
-                r.widget_info(|| egui::WidgetInfo::slider(connected, v, format!("{name} {}", if laser { "power" } else { "speed" })));
-                if r.changed() {
-                    self.range_edit.insert(key, v);
-                }
-                // Send when the drag or typing ends (or at once for a direct value change).
-                let done = r.lost_focus() || r.drag_stopped() || (r.changed() && !r.dragged() && !r.has_focus());
-                if done && self.range_edit.contains_key(&key) {
-                    let v = self.range_edit.remove(&key).unwrap_or(cur);
-                    self.be.call("settings_set", json!({ "key": key, "value": xsender_gcode::fmt_num(v) }));
+        self.spindle_range(ui, laser, min, max);
+    }
+
+    /// The range lives in the firmware ($31 min, $30 max): shown here, edited
+    /// on Settings › Firmware.
+    fn spindle_range(&mut self, ui: &mut egui::Ui, laser: bool, min: f64, max: f64) {
+        ui.horizontal_wrapped(|ui| {
+            let (what, unit) = if laser { ("Power range", "") } else { ("Speed range", " rpm") };
+            ui.label(RichText::new(what).text_style(egui::TextStyle::Small).color(T.dim));
+            ui.label(RichText::new(format!("{min:.0}–{max:.0}{unit}")).monospace());
+            let r = ui.link(RichText::new("Edit in Firmware").text_style(egui::TextStyle::Small));
+            if ui_kit::tip(r, "Open Settings › Firmware at $30 and $31").clicked() {
+                self.panel_hidden = false;
+                self.switch_tab(Tab::Settings);
+                if self.tab == Tab::Settings {
+                    self.settings_page = "Firmware";
+                    self.settings_group = "All".into();
+                    self.settings_filter = "spindle speed".into();
                 }
             }
         });
-        let _ = vec2;
     }
 
     pub(super) fn coolant_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {

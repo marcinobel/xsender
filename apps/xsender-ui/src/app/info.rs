@@ -1,7 +1,8 @@
 //! Info tab: what the controller reports about itself, its active modes and
 //! input pins, plus controller actions (full report, sleep, reboot, motor lock).
 
-use super::{btn, chip, App};
+use crate::ui_kit::badge;
+use super::{btn, App};
 use crate::theme::{section, T};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
@@ -92,7 +93,7 @@ impl App {
             for (name, letter) in PINS {
                 let on = m.status.pins.contains(*letter);
                 let c = if on { T.warn } else { T.dim.gamma_multiply(0.6) };
-                chip(ui, name, c);
+                badge(ui, name, c);
                 if on {
                     ui.label(RichText::new("on").small().color(T.warn));
                 }
@@ -128,11 +129,19 @@ impl App {
                 self.be.call_toast("reboot", json!({}), "Reboot sent");
             }
         });
+        // The motor hold is a machine setting; it lives in Settings › Machine.
         let locked = m.settings.get(&1).map(|v| v == "255").unwrap_or(false);
-        let mut lock = locked;
-        if ui.add_enabled(connected, egui::Checkbox::new(&mut lock, "Keep motors powered when idle")).on_hover_text("Sets $1=255 so the motors hold position; untick to restore the idle delay").changed() {
-            self.be.call("steppers_lock", json!({ "enabled": lock }));
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(if locked { "Motors stay powered when idle" } else { "Motors power down when idle" }).small().color(T.dim));
+            let r = crate::ui_kit::btn_sm(ui, "Motor settings…", true);
+            if crate::ui_kit::tip(r, "Settings › Machine: Keep motors powered when idle").clicked() {
+                self.switch_tab(super::Tab::Settings);
+                if self.tab == super::Tab::Settings {
+                    self.settings_search.clear();
+                    self.go_settings_page("Machine");
+                }
+            }
+        });
         let full_slot = self.be.shared.lock().unwrap().slots.get("status_full").cloned();
         if let Some(full) = full_slot.filter(|v: &Value| v.is_object()) {
             ui.label(RichText::new(format!("Last full report: {} · buffer {:?}", full["state"].as_str().unwrap_or(""), full["buffer"])).small().color(T.dim));

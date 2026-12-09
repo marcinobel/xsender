@@ -1,0 +1,512 @@
+//! Window shell: the safety cluster in every layout and tab, the state pill
+//! and rail, the alert banner, pop-up placement, the agent approval dialog,
+//! file drop, the collapsed panel rail, the narrow Console tab, the daemon
+//! card and the window title.
+
+mod common;
+use common::*;
+use egui::accesskit::Role;
+use egui::Key;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{json, Value};
+use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason};
+use xsender_ui::app::{Tab, APPROVAL_ARM};
+use xsender_ui::theme::T;
+use xsender_ui::viewport::VIEW_NAME;
+
+const SAFETY: [&str; 3] = ["Hold", "Stop job", "Stop now"];
+
+fn running() -> MachineState {
+    let mut m = machine("Run");
+    m.job.state = JobState::Running;
+    m.job.total_lines = 200;
+    m.job.current_line = 124;
+    m.job.remaining_seconds = Some(190.0);
+    m
+}
+
+#[test]
+fn safety_cluster_sits_in_the_action_bar_in_the_narrow_layout() {
+    let h = harness_sized(Tab::Control, status(&running()), 800.0, 900.0);
+    let cards = [("program", rect_of(&h, "Program panel")), ("machine", rect_of(&h, "Machine panel"))];
+    let bar = h.state().layout_rects().action_bar;
+    for label in SAFETY {
+        let r = rect_of(&h, label);
+        assert!(bar.expand(0.5).contains_rect(r), "{label} {r:?} is in the action bar {bar:?}");
+        for (card, c) in cards {
+            assert!(!r.intersects(c), "{label} {r:?} overlaps the {card} card {c:?}");
+        }
+    }
+}
+
+#[test]
+fn safety_cluster_is_in_the_top_bar_on_every_tab() {
+    for tab in Tab::ALL {
+        let h = harness(tab, status(&running()));
+        let bar = h.state().layout_rects().top_bar;
+        for label in SAFETY {
+            // Info lists a "Hold" input pin too; take the top bar's button.
+            let r = get_within(&h, "Top bar", label).rect();
+            assert!(bar.expand(0.5).contains_rect(r), "{tab:?}: {label} {r:?} outside the top bar");
+        }
+    }
+}
+
+#[test]
+fn tab_order_follows_the_safety_cluster_left_to_right() {
+    let mut h = harness(Tab::Control, status(&running()));
+    let xs: Vec<f32> = SAFETY.iter().map(|l| rect_of(&h, l).min.x).collect();
+    assert!(xs[0] < xs[1] && xs[1] < xs[2], "Hold, Stop job, Stop now from left to right: {xs:?}");
+    h.get_by_label("Hold").focus();
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Stop job").is_focused(), "Tab goes from Hold to Stop job");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Stop now").is_focused(), "then to Stop now");
+}
+
+#[test]
+fn hold_and_stops_call_the_right_operations() {
+    let mut h = harness(Tab::Control, status(&running()));
+    for (label, op) in [("Hold", "feed_hold"), ("Stop job", "job_stop"), ("Stop now", "soft_reset")] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(calls(&h, op).len(), 1, "{label}");
+    }
+    // At rest Hold is there but off, and Stop job is gone.
+    set_status(&mut h, status(&machine("Idle")));
+    assert!(h.get_by_label("Hold").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Stop job").is_none());
+    h.get_by_label("Stop now");
+}
+
+#[test]
+fn top_bar_resume_resumes_a_paused_job() {
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Hold:0".into();
+    m.job.pause_reason = Some(PauseReason::User);
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_resume").len(), 1);
+    assert!(calls(&h, "cycle_start").is_empty(), "a paused job resumes through the job, not cycle start");
+}
+
+#[test]
+fn tool_change_pause_reads_in_the_pill_rail_and_title() {
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Idle".into();
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 40 });
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "sign.nc", "revision": 3 });
+    let h = harness(Tab::Control, st);
+    h.get_by_role_and_label(Role::Status, "Paused · tool change T2");
+    assert_eq!(h.state().rail_color(), T.warn);
+    assert_eq!(h.state().title(), "sign.nc – Paused · tool change T2 – xsender");
+}
+
+#[test]
+fn rail_follows_the_state() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    assert_eq!(h.state().rail_color(), T.ok);
+    set_status(&mut h, status(&running()));
+    h.get_by_role_and_label(Role::Status, "Running 62 %");
+    h.get_by_label("62 % · 00:03:10 left");
+    assert_eq!(h.state().rail_color(), T.accent);
+    set_status(&mut h, status(&machine("Alarm")));
+    assert_eq!(h.state().rail_color(), T.err);
+}
+
+#[test]
+fn alarm_banner_offers_the_one_right_action() {
+    let mut m = machine("Alarm");
+    m.alarm = Some(AlarmInfo { code: 11, title: "Homing required".into(), help: String::new() });
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_role_and_label(Role::Alert, "Alarm 11 – Homing required");
+    assert!(h.query_by_label("Unlock").is_none());
+    h.get_by_label("Home now").click();
+    h.run_steps(2);
+    last(&h, "home");
+    // Any other alarm: Unlock.
+    m.alarm = Some(AlarmInfo { code: 9, title: "Homing fail".into(), help: String::new() });
+    set_status(&mut h, status(&m));
+    h.get_by_label("Unlock").click();
+    h.run_steps(2);
+    last(&h, "unlock");
+    // Details opens the Info tab.
+    h.get_by_label("Details").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tab(), Tab::Info);
+}
+
+#[test]
+fn errors_reach_the_banner_when_pop_ups_are_off() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    patch_config(&mut h, json!({ "toast_mode": "off" }));
+    h.state().be.shared.lock().unwrap().toast("Probe failed: no contact", true);
+    h.run_steps(2);
+    assert!(h.state().be.shared.lock().unwrap().toasts.is_empty(), "no pop-up");
+    h.get_by_role_and_label(Role::Alert, "Error");
+    h.get_by_label("Probe failed: no contact");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Probe failed: no contact").is_none());
+}
+
+#[test]
+fn connection_lost_during_a_job_offers_reconnect() {
+    let mut h = harness(Tab::Control, status(&running()));
+    let mut m = running();
+    m.connection.state = ConnState::Disconnected;
+    set_status(&mut h, status(&m));
+    h.get_by_role_and_label(Role::Alert, "Connection lost during a job");
+    h.get_by_label("Reconnect").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "connect"), json!({ "tcp": "127.0.0.1:23" }));
+}
+
+#[test]
+fn a_tip_shows_once_and_can_be_dismissed() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.get_by_role_and_label(Role::Alert, "Tip");
+    h.get_by_label("No program loaded. Open a file in the program card, or drop one on the window.");
+    h.get_by_label("Got it").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Alert, "Tip").is_none());
+}
+
+#[test]
+fn toasts_sit_below_the_view_toolbar() {
+    for (w, hh) in [(1600.0, 1000.0), (1000.0, 800.0)] {
+        let mut h = harness_sized(Tab::Control, status(&machine("Idle")), w, hh);
+        {
+            let mut s = h.state().be.shared.lock().unwrap();
+            s.toast("Program loaded", false);
+            s.toast("Probe failed", true);
+        }
+        h.run_steps(3);
+        let toasts = rect_of(&h, "Pop-up notifications");
+        let bar = rect_of(&h, "View toolbar");
+        assert!(!toasts.intersects(bar), "{w}×{hh}: toasts {toasts:?} overlap the toolbar {bar:?}");
+        for card in ["Program panel", "Machine panel"] {
+            let c = rect_of(&h, card);
+            assert!(!toasts.intersects(c), "{w}×{hh}: toasts {toasts:?} overlap {card} {c:?}");
+        }
+        h.get_by_label("Error:");
+        h.get_by_label("Info:");
+    }
+}
+
+fn with_approvals(m: &MachineState, list: Value) -> Value {
+    let mut st = status(m);
+    st["approvals"] = list;
+    st
+}
+
+fn jog_request(id: u64) -> Value {
+    json!({ "id": id, "op": "jog", "summary": "jog X+10", "args": { "x": 10.0 }, "age_s": 1.0, "state": "pending" })
+}
+
+#[test]
+fn approval_focuses_deny_and_arms_allow_after_a_moment() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    set_status(&mut h, with_approvals(&machine("Idle"), json!([jog_request(5)])));
+    h.get_by_role_and_label(Role::AlertDialog, "Agent wants to move the machine");
+    assert!(h.get_by_label("Deny").is_focused(), "Deny has the focus when it opens");
+    assert!(h.state().viewport().preview_drawn, "ghost target in the view");
+    // Too early: nothing happens.
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
+    assert!(calls(&h, "approve").is_empty(), "Allow before the arm delay records nothing");
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "approve"), json!({ "id": 5 }));
+}
+
+#[test]
+fn approval_enter_denies_and_allow_waits_for_a_free_machine() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    set_status(&mut h, with_approvals(&machine("Idle"), json!([jog_request(7), jog_request(8)])));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(calls(&h, "deny"), vec![json!({ "id": 7 })], "Enter denies once");
+    assert!(calls(&h, "job_run").is_empty());
+    // Several requests: Deny all.
+    h.get_by_label("Deny all").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "deny").len(), 3);
+    // A busy machine never gets Allow.
+    set_status(&mut h, with_approvals(&running(), json!([jog_request(9)])));
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    assert!(h.get_by_label("Allow").accesskit_node().is_disabled());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Enter);
+    h.run_steps(2);
+    assert!(calls(&h, "approve").is_empty());
+    assert!(calls(&h, "job_run").is_empty(), "Shift+Enter in the dialog never runs the job");
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn dropping_a_file_loads_it_unless_a_job_runs() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped("/jobs/sign.nc".into())));
+    h.run_steps(2);
+    assert_eq!(last(&h, "file_load"), json!({ "path": "/jobs/sign.nc" }));
+    clear(&h);
+    set_status(&mut h, status(&running()));
+    h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped("/jobs/box.nc".into())));
+    // One more frame: a new pop-up stack is sized before it shows.
+    h.run_steps(3);
+    assert!(calls(&h, "file_load").is_empty(), "refused while a job runs");
+    h.get_by_label("Stop the job before opening another program");
+}
+
+#[test]
+fn collapsed_panel_is_an_icon_rail_with_one_click_tabs() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.get_by_label("Hide panel").click();
+    h.run_steps(3);
+    h.get_by_label("Show panel");
+    h.get_by_label("Open Probe").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab(), Tab::Probe);
+    h.get_by_role_and_label(Role::Tab, "Probe");
+}
+
+#[test]
+fn narrow_layout_has_a_console_tab_and_a_pop_out_button() {
+    let mut h = harness_sized(Tab::Control, status(&machine("Idle")), 800.0, 900.0);
+    h.get_by_role_and_label(Role::Tab, "Console").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab(), Tab::Console);
+    h.get_by_role_and_label(Role::TextInput, "Console command");
+    h.get_by_role_and_label(Role::Button, "Console").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "Console").is_some());
+}
+
+#[test]
+fn viewport_is_named_and_not_a_tab_stop() {
+    let h = harness(Tab::Control, status(&machine("Idle")));
+    let focusable = |label: &str, role: Role| h.get_by_role_and_label(role, label).accesskit_node().data().supports_action(egui::accesskit::Action::Focus);
+    assert!(focusable("Stop now", Role::Button), "buttons take focus (the check below means something)");
+    assert!(!focusable(VIEW_NAME, Role::Canvas), "Tab skips the 3D view");
+}
+
+#[test]
+fn daemon_card_explains_and_retries() {
+    let h = harness(Tab::Control, status(&machine("Idle")));
+    h.state().be.shared.lock().unwrap().daemon_error = Some("connect: No such file or directory".into());
+    let mut h = h;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Heading, "Waiting for the xsender daemon");
+    h.get_by_label("Copy command");
+    h.get_by_label("Retry").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn window_title_names_file_and_state() {
+    let mut st = status(&machine("Idle"));
+    st["file"] = json!({ "name": "box.nc", "revision": 1 });
+    let h = harness(Tab::Control, st);
+    assert_eq!(h.state().title(), "box.nc – Idle – xsender");
+}
+
+#[test]
+fn error_copy_is_plain() {
+    use xsender_ui::backend::{humanize, op_label};
+    assert_eq!(op_label("job_run"), "Run job");
+    assert_eq!(op_label("macro_save"), "Macro save");
+    assert_eq!(humanize("connect: Connection refused (os error 61)"), "Nothing answered at that address. Check the address and that the machine is on.");
+    assert_eq!(humanize("pre-run check failed: X leaves the travel"), "Pre-run check failed.");
+}
+
+#[test]
+fn tool_change_card_sits_below_the_toolbar_and_toasts_clear_it() {
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Idle".into();
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 9 });
+    for (w, hh) in [(1600.0, 1000.0), (1000.0, 800.0)] {
+        let mut h = harness_sized(Tab::Control, status(&machine("Idle")), w, hh);
+        {
+            let mut s = h.state().be.shared.lock().unwrap();
+            s.slots.insert("canned:file_text".into(), json!({ "text": "T2 M6\nG0 X1\n", "revision": 7 }));
+            let t = json!({ "active": true, "tool": 2, "line": 9, "steps": ["probe_initial", "manual_location", "change", "probe_new"], "done": [] });
+            s.slots.insert("canned:toolchange_status".into(), t.clone());
+            s.slots.insert("tc".into(), t);
+        }
+        let mut st = status(&m);
+        st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
+        set_status(&mut h, st);
+        h.state().be.shared.lock().unwrap().toast("Tool change: insert tool 2", false);
+        h.run_steps(3);
+        let card = rect_of(&h, "Tool change card");
+        let bar = rect_of(&h, "View toolbar");
+        let toasts = rect_of(&h, "Pop-up notifications");
+        assert_no_overlap(&[("tool change card", card), ("view toolbar", bar), ("toasts", toasts)]);
+        assert!(card.min.y >= bar.max.y, "{w}×{hh}: the card {card:?} starts under the toolbar {bar:?}");
+        // The card's own buttons stay reachable.
+        let hide = get_within(&h, "Tool change card", "Hide steps").rect();
+        assert!(!hide.intersects(toasts) && !hide.intersects(bar), "{w}×{hh}: Hide steps {hide:?} is covered");
+        // Centred in the view when there is room, not pinned to its top.
+        let view = h.state().layout_rects().view;
+        if view.height() > 600.0 {
+            assert!(card.min.y > bar.max.y + 40.0, "{w}×{hh}: the card {card:?} hugs the toolbar {bar:?}");
+        }
+    }
+}
+
+#[test]
+fn shop_floor_shows_the_key_under_each_safety_label() {
+    let mut h = harness(Tab::Control, status(&running()));
+    let shortcut = |h: &egui_kittest::Harness<'static, xsender_ui::app::App>, label: &str| {
+        h.get_by_role_and_label(Role::Button, label).accesskit_node().data().keyboard_shortcut().map(str::to_string)
+    };
+    for label in SAFETY {
+        assert_eq!(shortcut(&h, label), None, "Comfortable has no key hint on {label}");
+    }
+    patch_config(&mut h, json!({ "ui_density": "shop_floor" }));
+    h.run_steps(2);
+    assert_eq!(shortcut(&h, "Hold").as_deref(), Some("Ctrl+8"));
+    assert_eq!(shortcut(&h, "Stop job").as_deref(), Some("Escape"));
+    assert_eq!(shortcut(&h, "Stop now").as_deref(), Some("Ctrl+X"));
+    // The buttons still work and keep their plain names.
+    h.get_by_role_and_label(Role::Button, "Stop now").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "soft_reset"), json!({}));
+    // A hint names only a key that would run: unbound or switched-off
+    // actions fall through, and with shortcuts off only the deliberate
+    // safety chords still count.
+    patch_config(&mut h, json!({ "shortcuts": { "hold_toggle": "" }, "shortcuts_disabled": ["job_stop"] }));
+    assert_eq!(shortcut(&h, "Hold"), None, "feed_hold has no default chord");
+    assert_eq!(shortcut(&h, "Stop job"), None);
+    patch_config(&mut h, json!({ "shortcuts": { "feed_hold": "F9" }, "shortcuts_disabled": [], "shortcuts_enabled": false }));
+    assert_eq!(shortcut(&h, "Hold").as_deref(), Some("F9"));
+    assert_eq!(shortcut(&h, "Stop job"), None, "a bare Escape does not run with shortcuts off");
+    assert_eq!(shortcut(&h, "Stop now").as_deref(), Some("Ctrl+X"));
+    // Paused: the Resume button names its key.
+    patch_config(&mut h, json!({ "shortcuts_enabled": true, "shortcuts": { "hold_toggle": "Ctrl+8" } }));
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Hold:0".into();
+    set_status(&mut h, status(&m));
+    assert_eq!(shortcut(&h, "Resume").as_deref(), Some("Ctrl+8"));
+}
+
+#[test]
+fn shop_floor_key_hints_fit_in_the_narrow_action_bar() {
+    let mut h = harness_sized(Tab::Control, status(&running()), 800.0, 900.0);
+    patch_config(&mut h, json!({ "ui_density": "shop_floor" }));
+    h.run_steps(2);
+    let bar = h.state().layout_rects().action_bar.expand(0.5);
+    for label in SAFETY {
+        let b = h.get_by_role_and_label(Role::Button, label);
+        assert!(b.accesskit_node().data().keyboard_shortcut().is_some(), "{label} has a key hint");
+        assert!(bar.contains_rect(b.rect()), "{label} {:?} inside the action bar {bar:?}", b.rect());
+    }
+}
+
+fn goto_request(id: u64) -> Value {
+    json!({ "id": id, "op": "goto", "summary": "goto {\"x\":0,\"y\":0,\"z\":5} (machine at work X48.736, state Idle)", "args": { "x": 0.0, "y": 0.0, "z": 5.0 }, "age_s": 1.0, "state": "pending" })
+}
+
+#[test]
+fn approval_reads_in_plain_words_and_keeps_the_raw_call_in_details() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    set_status(&mut h, with_approvals(&machine("Idle"), json!([goto_request(3)])));
+    h.get_by_role_and_label(Role::AlertDialog, "Agent wants to move the machine");
+    h.get_by_label("Action");
+    h.get_by_label("Go to");
+    // Work coordinates are said out loud.
+    h.get_by_label("Target (work, mm)");
+    h.get_by_label("From (work, mm)");
+    // The agent's raw summary waits behind a collapsed Details.
+    let summary = "goto {\"x\":0,\"y\":0,\"z\":5} (machine at work X48.736, state Idle)";
+    assert!(h.query_by_label(summary).is_none(), "the raw summary is not the first thing shown");
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    h.get_by_label(summary);
+}
+
+#[test]
+fn disconnected_positions_are_dimmed_and_marked_last_known() {
+    let mut m = machine("Idle");
+    m.status.wpos = [50.0, 0.0, 4.984];
+    m.status.mpos = [-190.0, -40.0, -35.016];
+    m.connection.state = ConnState::Disconnected;
+    let h = harness(Tab::Control, status(&m));
+    h.get_by_label("Last known");
+    h.get_by_label("X last known work position 50.000 mm");
+    h.get_by_label("Z last known machine position -35.016 mm");
+    h.get_by_label("MPos (last known)");
+    h.get_by_label("Last known machine position -190.000 -40.000 -35.016");
+    // Connected again: plain names, no badge.
+    let h = harness(Tab::Control, status(&machine("Idle")));
+    assert!(h.query_by_label("Last known").is_none());
+    assert!(h.query_by_label("MPos (last known)").is_none());
+    h.get_by_label_contains("X work position 0.000 mm");
+}
+
+#[test]
+fn a_long_firmware_string_ends_in_an_ellipsis() {
+    let mut m = machine("Idle");
+    m.connection.firmware = Some(xsender_core::protocol::Firmware::GrblHal);
+    m.connection.version = Some("1.1f.20261204-a-rather-long-build-tag-from-the-board-vendor".into());
+    let h = harness(Tab::Control, status(&m));
+    let full = "tcp://127.0.0.1:23 · GrblHal 1.1f.20261204-a-rather-long-build-tag-from-the-board-vendor";
+    let pill = rect_of(&h, full);
+    assert!(pill.width() <= 241.0, "the pill {pill:?} keeps its width");
+    // (text, elided with "…", right edge) of every painted text.
+    let mut texts = vec![];
+    fn walk(s: &egui::epaint::Shape, out: &mut Vec<(String, bool, f32)>) {
+        match s {
+            egui::epaint::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.elided, t.visual_bounding_rect().max.x)),
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut texts);
+    }
+    let (_, elided, right) = texts.iter().find(|(t, ..)| t == full).cloned().expect("the pill text is painted");
+    assert!(elided, "the pill text is cut with an ellipsis");
+    assert!(right <= pill.max.x + 0.5, "the pill text ends at {right}, past the pill {pill:?}");
+}
+
+#[test]
+fn narrow_view_toolbar_keeps_zoom_and_fit_together() {
+    let mut st = status(&machine("Idle"));
+    st["file"] = json!({ "name": "a-long-program-name.nc", "path": "/tmp/a.nc", "revision": 1, "info": { "total_lines": 10 } });
+    let h = harness_sized(Tab::Control, st, 800.0, 900.0);
+    let bar = rect_of(&h, "View toolbar");
+    let (out, zin, fit) = (rect_of(&h, "Zoom out"), rect_of(&h, "Zoom in"), get_within(&h, "View toolbar", "Fit").rect());
+    assert!(bar.contains_rect(out) && bar.contains_rect(zin), "zoom buttons inside the toolbar");
+    assert!((out.center().y - zin.center().y).abs() < 1.0, "zoom pair split: {out:?} {zin:?}");
+    assert!((zin.center().y - fit.center().y).abs() < 6.0 && fit.min.x > zin.max.x, "Fit {fit:?} not next to Zoom in {zin:?}");
+    // It stays in the view column, clear of the program card, in at most two rows.
+    let program = rect_of(&h, "Program panel");
+    assert!(!bar.intersects(program), "the toolbar {bar:?} covers the program card {program:?}");
+    assert!(bar.height() <= 2.0 * 36.0, "the toolbar {bar:?} takes more than two rows");
+    // The five views are one picker here.
+    h.get_by_role_and_label(Role::ComboBox, "View: 3D");
+}

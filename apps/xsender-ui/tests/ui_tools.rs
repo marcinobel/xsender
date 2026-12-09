@@ -1,8 +1,9 @@
-//! Window tests: the surfacing tool.
+//! Window tests: the Tools tab – its page switch and the surfacing tool.
 
 mod common;
 use common::*;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_ui::app::Tab;
 
@@ -19,7 +20,7 @@ fn surfacing_choices_preview_copy_and_load() {
     h.run_steps(2);
     h.get_by_label("Spindle wait").set_value_accesskit(5.0);
     h.run_steps(2);
-    h.state().be.shared.lock().unwrap().slots.insert("canned:surfacing_generate".into(), json!({ "gcode": "(xsender surfacing)\nG0 Z5\nM30\n", "loaded": false }));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:surfacing_generate".into(), json!({ "gcode": "(xsender surfacing)\nG0 Z5\nG1 X10 F500\n", "loaded": false }));
     h.get_by_label("Preview").click();
     h.run_steps(3);
     let a = last(&h, "surfacing_generate");
@@ -28,10 +29,68 @@ fn surfacing_choices_preview_copy_and_load() {
         assert_eq!(a[k], v, "{k}: {a}");
     }
     h.get_by_label("3 lines");
+    // The preview is drawn as a ghost in the 3D view.
+    assert!(h.state().viewport().preview_segments_drawn > 0);
     h.get_by_label("Copy G-code").click();
     h.run_steps(1);
     assert!(h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t.starts_with("(xsender surfacing)"))));
-    h.get_by_label("Load and show").click();
+    h.get_by_label("Make and load").click();
     h.run_steps(2);
     assert_eq!(last(&h, "surfacing_generate")["load"], json!(true));
+}
+
+#[test]
+fn surfacing_field_errors_block_make_and_warnings_do_not() {
+    let mut m = machine("Idle");
+    m.settings.insert(30, "24000".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    h.get_by_role_and_label(Role::SpinButton, "Step down").set_value_accesskit(0.0);
+    h.run_steps(2);
+    h.get_by_label("! Step down: At least 0.01 mm");
+    assert!(h.get_by_label("Make and load").accesskit_node().is_disabled());
+    assert!(h.get_by_label("Preview").accesskit_node().is_disabled());
+    h.get_by_label("Make and load").click();
+    h.run_steps(2);
+    assert!(calls(&h, "surfacing_generate").is_empty());
+    // Fixed: Make is open again.
+    h.get_by_role_and_label(Role::SpinButton, "Step down").set_value_accesskit(0.5);
+    h.run_steps(2);
+    assert!(!h.get_by_label("Make and load").accesskit_node().is_disabled());
+    // Faster than $30: a warning, Make stays open.
+    h.get_by_role_and_label(Role::SpinButton, "Spindle").set_value_accesskit(30000.0);
+    h.run_steps(2);
+    h.get_by_label_contains("Above the spindle's maximum ($30 = 24000 rpm)");
+    assert!(!h.get_by_label("Make and load").accesskit_node().is_disabled());
+}
+
+#[test]
+fn surfacing_shows_inches_and_stepover_in_percent() {
+    let mut h = harness(Tab::Tools, status(&machine("Idle")));
+    patch_config(&mut h, json!({ "units": "inch" }));
+    let w = h.get_by_role_and_label(Role::SpinButton, "Width (X)");
+    assert!(w.value().unwrap_or_default().ends_with(" in"), "{:?}", w.value());
+    // 1 inch is stored as 25.4 mm.
+    w.set_value_accesskit(1.0);
+    h.run_steps(2);
+    // Stepover 0.4 of the bit reads 40 %, and 50 % is stored as 0.5.
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Step over").value().unwrap_or_default().starts_with("40"));
+    h.get_by_role_and_label(Role::SpinButton, "Step over").set_value_accesskit(50.0);
+    h.run_steps(2);
+    h.get_by_label("Preview").click();
+    h.run_steps(2);
+    let a = last(&h, "surfacing_generate");
+    assert!((a["width"].as_f64().unwrap() - 25.4).abs() < 1e-9, "{a}");
+    assert!((a["stepover"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{a}");
+}
+
+#[test]
+fn tools_switch_never_wraps() {
+    let mut h = harness(Tab::Tools, status(&machine("Idle")));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    let ys: Vec<f32> = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"].iter().map(|t| rect_of(&h, t).min.y).collect();
+    let row_h = rect_of(&h, "Surface").height();
+    assert!(ys.iter().all(|y| (*y - ys[0]).abs() < row_h / 2.0), "one row: {ys:?}");
+    let ws: Vec<f32> = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"].iter().map(|t| rect_of(&h, t).width()).collect();
+    assert!(ws.iter().all(|w| (*w - ws[0]).abs() < 1.0), "equal widths: {ws:?}");
+    assert!(clipped_controls(&h).is_empty());
 }

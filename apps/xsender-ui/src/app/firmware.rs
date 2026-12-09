@@ -3,9 +3,11 @@
 //! per-section tools (spindle, laser and output tests, axis jog test,
 //! calibration, limit switch lights).
 
-use super::{btn, chip, App, Tab};
+use crate::ui_kit;
+use crate::ui_kit::badge;
+use super::{btn, App, Tab};
 use crate::backend::Shared;
-use crate::theme::{section, T};
+use crate::theme::{section, space, Tone, T};
 use egui::{vec2, Align, Layout, RichText};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -20,7 +22,7 @@ impl App {
     pub(super) fn settings_firmware(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let connected = m.connection.state == ConnState::Connected;
         if !connected {
-            egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui_kit::inset(ui, Tone::Warn, |ui| {
                 ui.label(RichText::new("Not connected").strong().color(T.warn));
                 ui.label(RichText::new("Connect to a machine to see and change its firmware settings.").small());
             });
@@ -60,18 +62,20 @@ impl App {
             }
         });
         if self.confirm_fw_reset {
-            egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            ui_kit::inset(ui, Tone::Danger, |ui| {
                 ui.label(RichText::new("Restore every firmware setting to its default?").strong().color(T.err));
                 ui.label(RichText::new("This cannot be undone. Export your settings first if you may need them.").small());
                 ui.horizontal(|ui| {
-                    if btn(ui, "Restore defaults", true) {
+                    // The safe choice first, the risky one apart and in danger.
+                    if ui_kit::tone_btn(ui, "Keep my settings", Tone::Neutral, true).clicked() {
+                        self.confirm_fw_reset = false;
+                    }
+                    ui.add_space(space::M);
+                    if ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, true).clicked() {
                         self.confirm_fw_reset = false;
                         self.be.call_then("settings_restore_defaults", json!({}), None, Some(|s: &mut Shared, _: &Value| {
                             s.slots.remove("settings");
                         }));
-                    }
-                    if btn(ui, "Keep my settings", true) {
-                        self.confirm_fw_reset = false;
                     }
                 });
             });
@@ -122,14 +126,16 @@ impl App {
         // Changes wait here until applied.
         if !self.settings_pending.is_empty() {
             let n = self.settings_pending.len();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{n} changes not applied")).color(T.warn));
-                if btn(ui, "Apply all", true) {
-                    self.apply_pending();
-                }
-                if btn(ui, "Discard", true) {
-                    self.settings_pending.clear();
-                }
+            ui_kit::inset(ui, Tone::Warn, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{n} changes not applied")).color(T.warn));
+                    if ui_kit::tone_btn(ui, "Apply all", Tone::Primary, true).clicked() {
+                        self.apply_pending();
+                    }
+                    if btn(ui, "Discard", true) {
+                        self.settings_pending.clear();
+                    }
+                });
             });
         }
     }
@@ -189,7 +195,7 @@ impl App {
         let opts: Vec<String> = row["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
         let pending = self.settings_pending.contains_key(&key);
         let mut new: Option<String> = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_sized(vec2(40.0, 20.0), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(if pending { T.warn } else { T.accent })));
             ui.allocate_ui_with_layout(vec2(170.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(170.0);
@@ -271,9 +277,9 @@ impl App {
             }
             ui.label(RichText::new(&unit).small().color(T.dim));
             if row["changed"] == json!(true) {
-                chip(ui, "changed", T.warn);
+                badge(ui, "changed", T.warn);
                 let label = format!("Reset ${key} to the snapshot value {}", row["snapshot"].as_str().unwrap_or(""));
-                let r = ui.small_button("Reset").on_hover_text(&label);
+                let r = ui_kit::btn_sm(ui, "Reset", true).on_hover_text(&label);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                 if r.clicked() {
                     self.settings_pending.remove(&key);
@@ -299,7 +305,7 @@ impl App {
         let idle = m.status.state == "Idle";
         match g.as_str() {
             "Spindle" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     section(ui, "Test the spindle");
                     let l = ui.label(RichText::new("at").small().color(T.dim));
                     ui.add(egui::DragValue::new(&mut self.rpm).range(0.0..=60000.0).speed(100).suffix(" rpm")).labelled_by(l.id);
@@ -317,7 +323,7 @@ impl App {
                 });
             }
             "Coolant" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     section(ui, "Test the outputs");
                     if btn(ui, "Test mist", true) {
                         self.be.call("coolant", json!({ "mist": true }));
@@ -331,17 +337,17 @@ impl App {
                 });
             }
             "Limits" | "Homing" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     section(ui, "Limit switches now");
                     for (n, c) in [("X", 'X'), ("Y", 'Y'), ("Z", 'Z'), ("A", 'A')] {
                         let on = m.status.pins.contains(c);
-                        chip(ui, &format!("{n} {}", if on { "pressed" } else { "free" }), if on { T.warn } else { T.dim });
+                        badge(ui, &format!("{n} {}", if on { "pressed" } else { "free" }), if on { T.warn } else { T.dim });
                     }
                 });
             }
             a if a.ends_with("-axis") => {
                 let axis = a.chars().next().unwrap_or('X');
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     section(ui, &format!("Test {axis}"));
                     let unit = if axis == 'A' { "°" } else { " mm" };
                     let l = ui.label(RichText::new("move").small().color(T.dim));

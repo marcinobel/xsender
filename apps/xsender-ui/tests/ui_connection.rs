@@ -1,11 +1,13 @@
-//! Window tests for connecting, the state indicator and connection alerts.
+//! Window tests for connecting (connect card, connection pill, disconnect
+//! during a job), the state indicator and connection alerts.
 
 mod common;
 use common::*;
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use xsender_core::controller::Event;
-use xsender_core::state::ConnState;
+use xsender_core::state::{ConnState, JobState};
 use xsender_ui::app::Tab;
 
 fn disconnected() -> serde_json::Value {
@@ -60,26 +62,75 @@ fn usb_connect_lists_ports_and_sends_port_and_baud() {
 }
 
 #[test]
-fn top_bar_shows_target_firmware_and_state() {
+fn connection_pill_shows_target_firmware_and_holds_disconnect() {
     let mut m = machine("Idle");
     m.connection.firmware = Some(xsender_core::protocol::Firmware::GrblHal);
     m.connection.version = Some("1.1f.20250102".into());
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label_contains("127.0.0.1:23");
-    h.get_by_label_contains("GrblHal 1.1f.20250102");
-    // Chip in the top bar and dot in the status bar.
-    assert_eq!(h.get_all_by_label("Idle").count(), 2);
+    // One pill: "target · firmware".
+    h.get_by_label("tcp://127.0.0.1:23 · GrblHal 1.1f.20250102");
+    // State pill in the top bar (a status node) and the controller state in
+    // the status bar.
+    h.get_by_role_and_label(Role::Status, "Idle");
+    assert!(h.get_all_by_label("Idle").count() >= 2);
+    // Disconnect sits in the pill's menu, not on the bar.
+    assert!(h.query_by_label("Disconnect").is_none());
+    h.get_by_label_contains("127.0.0.1:23").click();
+    h.run_steps(2);
     h.get_by_label("Disconnect").click();
     h.run_steps(2);
     last(&h, "disconnect");
-    // Alarm shows code and title in the chip.
+    // Alarm shows code and title in the state pill.
     let mut m = machine("Alarm");
     m.alarm = Some(xsender_core::state::AlarmInfo { code: 1, title: "Hard limit".into(), help: String::new() });
     set_status(&mut h, status(&m));
-    h.get_by_label("Alarm 1 · Hard limit");
+    h.get_by_role_and_label(Role::Status, "Alarm 1 · Hard limit");
     set_status(&mut h, disconnected());
-    assert!(h.get_all_by_label("Disconnected").count() >= 1);
+    h.get_by_role_and_label(Role::Status, "Disconnected");
     h.get_by_label("Connect");
+}
+
+#[test]
+fn disconnect_during_a_job_asks_first_and_keep_connected_is_safe() {
+    let mut m = machine("Run");
+    m.job.state = JobState::Running;
+    m.job.total_lines = 100;
+    m.job.current_line = 10;
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label_contains("127.0.0.1:23").click();
+    h.run_steps(2);
+    h.get_by_label("Disconnect").click();
+    h.run_steps(3);
+    // A dialog, not a disconnect; the safe choice has the focus.
+    assert!(calls(&h, "disconnect").is_empty());
+    let keep = h.get_by_label("Keep connected");
+    assert!(keep.is_focused(), "Keep connected is focused");
+    keep.click();
+    h.run_steps(3);
+    assert!(calls(&h, "disconnect").is_empty(), "Keep connected records no disconnect");
+    assert!(h.query_by_label("Keep connected").is_none());
+    // Going ahead disconnects.
+    h.get_by_label_contains("127.0.0.1:23").click();
+    h.run_steps(2);
+    h.get_by_label("Disconnect").click();
+    h.run_steps(3);
+    h.get_by_label("Disconnect anyway").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "disconnect").len(), 1);
+}
+
+#[test]
+fn connect_card_offers_the_last_target_and_reconnect_on_start() {
+    let mut h = harness(Tab::Settings, disconnected());
+    // The card shows on every tab while disconnected.
+    h.get_by_role_and_label(Role::Heading, "Connect a machine");
+    patch_config(&mut h, json!({ "last_target": { "kind": "tcp", "address": "10.0.0.9:23" } }));
+    h.get_by_label("10.0.0.9:23").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "connect"), json!({ "tcp": "10.0.0.9:23" }));
+    h.get_by_label("Reconnect on start").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "auto_reconnect": true } }));
 }
 
 #[test]

@@ -48,6 +48,9 @@ G90'
 x macro_save name="Go to safe height" gcode='G53 G0 Z-1'
 
 shot() { "$bin/xsender-ui" --screenshot "$out/$1.png" --after "${3:-4}" --tab "$2" --size 1600x1000; }
+# The daemon keeps only the settings core knows, so the density comes from
+# the window's own override, not from ui_density.
+shot_shop_floor() { XSENDER_UI_DENSITY=shop_floor "$bin/xsender-ui" --screenshot "$out/$1.png" --after "${3:-4}" --tab "$2" --size 1600x1000; }
 
 shot 01-loaded control
 # The simulator locks up on tball.gcode near line 121 (it falls behind real
@@ -96,4 +99,31 @@ x config_set patch.rotary.show_tab=true
 printf '(Cylinder Dia: 40)\nG21 G90\nG0 Z25\nG0 X0 A0\nG1 Z18 F500\nG91\nG1 X60 A-2160 F3000\nG90\nG0 Z25\nM30\n' >"$work/rot.nc"
 x file_load path="$work/rot.nc"
 "$bin/xsender-ui" --screenshot "$out/12-rotary.png" --after 3 --tab tools --page rotary --size 1600x1000
+# Look for the next shots: light or dark theme, set before each.
+look() { x config_set patch.ui_light="$1"; }
+run_star() { x file_load path="$root/docs/samples/star.nc"; wait_idle; x job_run; sleep 1.5; }
+stop_job() { x job_stop || true; wait_idle; }
+
+# Shop floor density while a job runs (gloves, distance).
+look false
+run_star
+shot_shop_floor 13-shop-floor control 3
+stop_job
+# An alarm: a move past the soft limits ($20=1) stops with Alarm 2.
+x console_send line='G53 G0 X-5000' || true
+sleep 2
+shot 14-alarm control 3
+x unlock || true
+x home || true
+wait_idle
+# Light look while running, and the stacked layout while running.
+look true
+run_star
+shot 15-light-running control 3
+look false
+"$bin/xsender-ui" --screenshot "$out/16-narrow-running.png" --after 3 --tab control --size 800x900
+stop_job
+# No machine connected: the connect card.
+x disconnect
+"$bin/xsender-ui" --screenshot "$out/17-disconnected.png" --after 3 --tab control --size 1600x1000
 echo "screenshots in $out"
