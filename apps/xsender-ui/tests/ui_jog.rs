@@ -311,8 +311,8 @@ fn motion_keys() -> Vec<(Modifiers, Key, &'static str)> {
 const MOTION_BUTTONS: [&str; 26] = [
     "Jog X plus", "Jog X minus", "Jog Y plus", "Jog Y minus", "Jog X plus, Y plus", "Jog X minus, Y plus", "Jog X plus, Y minus", "Jog X minus, Y minus",
     "Jog Z plus", "Jog Z minus", "Jog A plus", "Jog A minus",
-    "Go to X0", "Go to XY zero", "Go to…", "Park", "Back left", "Back right", "Front left", "Front right",
-    "Home X", "Home all", "Set X zero", "Set Y zero", "Zero all", "Set A zero",
+    "Go to X0", "Go to XY0", "Go to…", "Park", "Back left", "Back right", "Front left", "Front right",
+    "Home X", "Home all", "Set 0 X", "Set 0 Y", "Zero all", "Set 0 A",
 ];
 
 const MOTION_OPS: [&str; 9] = ["jog", "jog_continuous", "home", "goto_zero", "goto", "goto_corner", "park", "zero", "console_send"];

@@ -73,6 +73,12 @@ fn short(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+/// The fixed width of the step button for `v`: its label with room for the
+/// check mark, and never under the density's step width.
+fn step_chip_w(ui: &Ui, v: f64) -> f32 {
+    ui_kit::choice_min_w(ui, &short(v), &egui::TextStyle::Button).max(metrics::current().step_w).ceil()
+}
+
 /// A pad key for a rotary on the Y port: the Y part turns A instead (the
 /// daemon sends A as Y), with "A+"/"A−" on the straight keys.
 fn y_port_key(k: &Key) -> Key {
@@ -143,12 +149,15 @@ impl App {
         let unit = self.unit();
         let u = if inch { "in" } else { "mm" };
         let ladder = if inch { STEPS_IN } else { STEPS_MM };
+        // Shop floor drops the finest step, so a ladder of glove-sized
+        // steps stays on one row (VD-13); Custom still takes any value.
+        let ladder = if theme::density() == Density::ShopFloor { &ladder[1..] } else { &ladder[..] };
         for (label, is_z) in [("XY", false), ("Z", true)] {
-            self.step_ladder(ui, label, is_z, &ladder, unit, u);
+            self.step_ladder(ui, label, is_z, ladder, unit, u);
         }
         let jog = gate::can_jog(m);
         if !jog.allowed() {
-            ui_kit::off_line(ui, "Jogging is off", jog.reason());
+            self.off_line_once(ui, "Jogging is off", jog.reason());
         }
         self.jog_pad(ui, m, jog.allowed(), has_a && !y_port, y_port);
         // Any other value: typed, never dragged (a drag on a step is a
@@ -186,46 +195,51 @@ impl App {
     }
 
     /// One step ladder: the short steps, then – after a wider gap – the long
-    /// ones in the warn colour. Each step is at least the density's step
-    /// width (32 / 44) with `space::S` between, so a gloved finger cannot
-    /// pick 50 for 5. The long steps move to a second row, under the short
-    /// ones, when the row has no room for them.
+    /// ones in the warn colour. Each step has a fixed width (`step_chip_w`):
+    /// at least the density's step width (32 / 44) and room for its label
+    /// with the check mark, so nothing moves when the selection changes, and
+    /// the XY and Z ladders (the same values) line up by column. One width
+    /// for all, sized for "0.01", left no room for the short row in the
+    /// fixed-width card. `space::S` between steps, so
+    /// a gloved finger cannot pick 50 for 5. The long steps move to a second
+    /// row, under the short ones, when the row has no room for them; a row
+    /// that still does not fit wraps at the ladder's indent.
     fn step_ladder(&mut self, ui: &mut Ui, label: &str, is_z: bool, ladder: &[f64], unit: f64, u: &str) {
         let h = metrics::current().small_h;
-        let w = metrics::current().step_w;
         let gap = space::S;
         let (short_steps, long_steps): (Vec<f64>, Vec<f64>) = ladder.iter().partition(|v| **v * unit < BIG_STEP_MM);
-        let width = |n: usize| n as f32 * w + n.saturating_sub(1) as f32 * gap;
-        let indent = LADDER_LABEL_W + gap;
-        let one_row = indent + width(short_steps.len()) + space::M + width(long_steps.len()) <= ui.available_width();
-        ui.horizontal(|ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            row_label_w(ui, label, h, LADDER_LABEL_W);
-            self.step_buttons(ui, label, is_z, &short_steps, unit, u, w);
-            if one_row {
-                ui.add_space(space::M - gap);
-                self.step_buttons(ui, label, is_z, &long_steps, unit, u, w);
+            ui.spacing_mut().button_padding.x = space::XS;
+            let width = |ui: &Ui, steps: &[f64]| steps.iter().map(|v| step_chip_w(ui, *v)).sum::<f32>() + steps.len().saturating_sub(1) as f32 * gap;
+            let indent = LADDER_LABEL_W + gap;
+            let one_row = indent + width(ui, &short_steps) + space::M + width(ui, &long_steps) <= ui.available_width();
+            ui.horizontal(|ui| {
+                row_label_w(ui, label, h, LADDER_LABEL_W);
+                ui.horizontal_wrapped(|ui| {
+                    self.step_buttons(ui, label, is_z, &short_steps, unit, u);
+                    if one_row {
+                        ui.add_space(space::M - gap);
+                        self.step_buttons(ui, label, is_z, &long_steps, unit, u);
+                    }
+                });
+            });
+            if !one_row {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.horizontal_wrapped(|ui| self.step_buttons(ui, label, is_z, &long_steps, unit, u));
+                });
             }
         });
-        if !one_row {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.add_space(indent);
-                self.step_buttons(ui, label, is_z, &long_steps, unit, u, w);
-            });
-        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64], unit: f64, u: &str, w: f32) {
+    fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64], unit: f64, u: &str) {
         let cur = if is_z { self.z_step } else { self.step };
         for &v in steps {
             let mm = v * unit;
             let on = (cur - mm).abs() < SAME * mm.max(1.0);
-            let color = if mm >= BIG_STEP_MM { T.warn } else if on { T.text } else { T.dim };
-            let text = RichText::new(short(v)).color(color);
-            let text = if on { text.strong() } else { text };
-            let r = ui.add(egui::Button::selectable(on, text).frame_when_inactive(true).min_size(vec2(w, metrics::current().small_h)));
+            let color = if mm >= BIG_STEP_MM { T.warn } else { T.dim };
+            let r = ui_kit::step_choice(ui, on, &short(v), color, vec2(step_chip_w(ui, v), metrics::current().small_h));
             let name = format!("{label} step {} {u}", short(v));
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
             let tip = if mm >= BIG_STEP_MM { format!("{name} – a long move; check the path is clear") } else { name.clone() };
@@ -292,9 +306,12 @@ impl App {
                 (true, false, false, true) => (T.hover, T.text),
                 _ => (T.header, T.text),
             };
-            let edge = if enabled { T.control_border } else { ui_kit::disabled_look().2.color };
             let p = ui.painter();
-            p.rect(rect, radius::SM, fill, Stroke::new(metrics::current().control_stroke, edge), StrokeKind::Inside);
+            if enabled {
+                p.rect(rect, radius::SM, fill, Stroke::new(metrics::current().control_stroke, T.control_border), StrokeKind::Inside);
+            } else {
+                ui_kit::disabled_edge(p, rect);
+            }
             match k.face {
                 Face::Text(t) => {
                     let font = ty::button_lg().resolve(ui.style());
@@ -416,7 +433,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(ROW_LABEL_W + ui.spacing().item_spacing.x);
                 let b = |ui: &mut Ui, text: &str, name: String, action: &str, w: f32| {
-                    let r = ui.add_enabled(connected, egui::Button::new(text).min_size(vec2(w, step.y)));
+                    let r = ui_kit::btn_sized(ui, text, connected, vec2(w, step.y));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, connected, &name));
                     if r.clicked() {
                         self.be.call("override", json!({ "target": target, "action": action }));

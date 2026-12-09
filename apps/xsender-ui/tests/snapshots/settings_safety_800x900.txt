@@ -2,7 +2,7 @@ rail #46_C0_8A_FF
 Button "tcp://127.0.0.1:23" [62 12 302 40]
 Button "Home" [326 10 398 42]
 Button "Notifications, none unread" [764 14 788 38]
-Button "Got it" [450 226 498 254]
+Button "Got it" [450 196 498 224]
 Button "Open…" [300 82 356 110]
 Button "More program actions" [364 84 388 108]
 Button "Open G-code file…" [134 206 278 238]
@@ -11,30 +11,29 @@ Button "Zoom out" [542 74 566 98]
 Button "Zoom in" [574 74 598 98]
 Button "Fit" [606 72 638 100]
 Button "View options" [660 72 744 100]
-Button "Console" [766 72 830 100] not on
-Tab "Control" [26 398 82 426]
-Tab "Probe" [94 398 142 426]
-Tab "Macros" [154 398 210 426]
-Tab "Tools" [222 398 268 426]
-Tab "Settings" [280 398 342 426]
-Tab "Machine info" [354 398 442 426]
-Tab "Console" [454 398 516 426]
-Button "Hide panel" [752 400 776 424]
-Button "Safety" [26 440 94 468] on
-Button "Machine" [26 470 90 498] not on
-Button "General" [26 500 88 528] not on
-Button "Jogging" [26 530 86 558] not on
-Button "Spindle and coolant" [26 560 156 588] not on
-Button "Tool change" [26 590 112 618] not on
-Button "Jobs and files" [26 620 122 648] not on
-Button "Notifications" [26 650 116 678] not on
-Button "Keyboard" [26 680 96 708] not on
-Button "Firmware" [26 710 96 738] not on
-TextInput "Search settings" [198 440 776 468]
-CheckBox "Ask me before an agent moves the machine" [208 512 480 540] on
-CheckBox "Require homing before a run" [208 580 392 608] not on
-CheckBox "Block runs that leave the machine travel" [208 648 460 676] on
-CheckBox "Stop jogs at the machine travel" [208 764 406 792] on
-CheckBox "Ask before setting work zero" [208 832 392 860] not on
+Tab "Control" [26 326 82 354]
+Tab "Probe" [94 326 142 354]
+Tab "Macros" [154 326 210 354]
+Tab "Tools" [222 326 268 354]
+Tab "Settings" [280 326 344 354]
+Tab "Machine info" [356 326 444 354]
+Tab "Console" [456 326 518 354]
+Button "Hide panel" [752 328 776 352]
+Button "Safety" [26 368 96 396] on
+Button "Machine" [26 398 90 426] not on
+Button "General" [26 428 88 456] not on
+Button "Jogging" [26 458 86 486] not on
+Button "Spindle and coolant" [26 488 156 516] not on
+Button "Tool change" [26 518 112 546] not on
+Button "Jobs and files" [26 548 122 576] not on
+Button "Notifications" [26 578 116 606] not on
+Button "Keyboard" [26 608 96 636] not on
+Button "Firmware" [26 638 96 666] not on
+TextInput "Search settings" [198 368 776 396]
+CheckBox "Ask me before an agent moves the machine" [208 440 480 468] on
+CheckBox "Require homing before a run" [208 508 392 536] not on
+CheckBox "Block runs that leave the machine travel" [208 576 460 604] on
+CheckBox "Stop jogs at the machine travel" [208 692 406 720] on
+CheckBox "Ask before setting work zero" [208 760 392 788] not on
 Button "Hold" [426 814 538 870]
 Button "Stop now" [678 814 790 870]

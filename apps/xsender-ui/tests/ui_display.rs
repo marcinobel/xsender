@@ -143,7 +143,8 @@ fn panel_hides_and_stacks_in_narrow_layout() {
     patch_config(&mut h, json!({ "ui_layout": "narrow" }));
     h.run_steps(2);
     let tab = h.get_by_role_and_label(Role::Tab, "Probe").rect();
-    assert!(tab.min.x < 200.0 && tab.min.y > 400.0, "stacked below the program card: {tab:?}");
+    let program = h.get_by_label("Program panel").rect();
+    assert!(tab.min.x < 200.0 && tab.min.y > program.max.y, "stacked below the program card {program:?}: {tab:?}");
 }
 
 #[test]

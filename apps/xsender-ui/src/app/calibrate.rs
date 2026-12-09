@@ -6,6 +6,7 @@ use super::gate::{self, Gate};
 use super::{btn, App};
 use crate::backend::Shared;
 use crate::theme::T;
+use crate::ui_kit;
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 
@@ -59,7 +60,7 @@ impl App {
                 for (s, sign) in [("−", -1.0), ("+", 1.0)] {
                     let t = format!("{ax}{s}");
                     let label = format!("Helper jog {t}");
-                    let r = ui.add_enabled(jog.allowed(), egui::Button::new(&t).min_size(HELPER_JOG));
+                    let r = ui_kit::btn_sized(ui, &t, jog.allowed(), HELPER_JOG);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, jog.allowed(), &label));
                     if jog.explain(r).clicked() {
                         let mut a = json!({ "feed": 1000.0 });
@@ -86,7 +87,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Axis");
                     for a in ['X', 'Y', 'Z'] {
-                        if ui.selectable_label(t.axis == a, a.to_string()).clicked() {
+                        if ui_kit::choice(ui, t.axis == a, &a.to_string()).clicked() {
                             t.axis = a;
                             t.moved = false;
                         }

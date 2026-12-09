@@ -286,8 +286,16 @@ impl App {
         let call = |s: &Self, op: &str, a: serde_json::Value| s.be.call(op, a);
         match action {
             "probe_start" => {
-                self.tab = Tab::Probe;
-                self.probe_confirm = true;
+                // Through `switch_tab` (unapplied firmware settings ask
+                // first) and with the panel shown (UX-L11); the confirm
+                // starts like the Probe… button's, with a fresh circuit test.
+                self.panel_hidden = false;
+                self.switch_tab(Tab::Probe);
+                if self.tab == Tab::Probe {
+                    self.probe_confirm = true;
+                    self.probe_untested_ask = false;
+                    self.be.shared.lock().unwrap().slots.remove("probe_test");
+                }
             }
             "probe_confirm" => {
                 // The same start and checks as the button, so the result

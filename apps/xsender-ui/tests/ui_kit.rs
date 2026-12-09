@@ -263,13 +263,13 @@ fn confirm_modal_risky_button_confirms() {
 
 #[test]
 fn undo_toast_calls_the_undo_op() {
-    // X reads −12.4 at machine −150; Set X zero offers the undo.
+    // X reads −12.4 at machine −150; Set 0 X offers the undo.
     let mut m = machine("Idle");
     m.status.wpos = [-12.4, 3.0, 1.5];
     m.status.mpos = [-150.0, -100.0, -10.0];
     m.status.wco = [-137.6, -103.0, -11.5];
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     h.get_by_label("X zeroed (was −12.400)");
     clear(&h);
@@ -284,7 +284,7 @@ fn undo_toast_can_be_dismissed_without_a_call() {
     let mut m = machine("Idle");
     m.status.wpos = [0.0, 3.0, 0.0];
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label("Set Y zero").click();
+    h.get_by_label("Set 0 Y").click();
     h.run_steps(2);
     h.get_by_label("Y zeroed (was 3.000)");
     clear(&h);

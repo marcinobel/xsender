@@ -70,7 +70,7 @@ impl App {
             .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for t in ["All", "Errors", "Info", "Success"] {
-                    if ui.selectable_label(self.notices_tab == t, t).clicked() {
+                    if ui_kit::choice(ui, self.notices_tab == t, t).clicked() {
                         self.notices_tab = t;
                     }
                 }
@@ -104,7 +104,7 @@ impl App {
                     // The raw error stays available, out of the way.
                     if let Some(d) = &t.detail {
                         egui::CollapsingHeader::new(RichText::new("Details").small()).id_salt(("notice_detail", t.id)).show(ui, |ui| {
-                            ui.label(RichText::new(d).monospace().text_style(egui::TextStyle::Small).color(T.dim));
+                            ui.label(RichText::new(d).text_style(crate::theme::ty::mono_small()).color(T.dim));
                         });
                     }
                 }

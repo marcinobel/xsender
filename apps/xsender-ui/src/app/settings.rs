@@ -206,7 +206,7 @@ impl App {
         let mut pick = None;
         let r = egui::ComboBox::from_id_salt("settings_page").width(PICKER_W).height(PICKER_H).selected_text(self.settings_page).show_ui(ui, |ui| {
             for p in SETTINGS_PAGES {
-                if ui.selectable_label(self.settings_page == p, p).clicked() {
+                if ui_kit::menu_option(ui, self.settings_page == p, p).clicked() {
                     pick = Some(p);
                 }
             }

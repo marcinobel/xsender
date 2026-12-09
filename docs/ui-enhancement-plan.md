@@ -170,7 +170,7 @@ Shop floor (high-visibility) overrides: `control_border` = `text` at 1.5 px, foc
 | Focus (keyboard) | global 2 px `accent` ring, 2 px outside, `R_SM+2` – shown only after Tab/arrow input ("focus-visible") | same ring, sits on the panel, not on the fill | same | ring plus 1.5 px accent border while editing |
 | Pressed | `pressed` fill, label offset 1 px down | fill darkened 12 % | `pressed` | – |
 | Selected | – | – | `accent_soft` fill + 1.5 px `accent` stroke + semibold + leading check glyph; AccessKit `selected`/`toggled` | – |
-| Disabled | transparent fill, 1 px `control_border`, text `dim` (at least 3:1; egui's own widgets fade to `DISABLED_ALPHA` 0.6, also at least 3:1); reason via `on_disabled_hover_text` (and on focus), plus one visible reason line per disabled group for touch (`ui_kit::off_line`; Run shows its first reason) | same as neutral disabled (never a grey filled box that looks available) | items `dim` 70 % | `field`, 1 px `border`, `dim` |
+| Disabled | transparent fill, dashed 1 px `control_border` edge (so it differs from an enabled button by its edge, not only its text), text `dim` (at least 3:1; egui's own widgets fade to `DISABLED_ALPHA` 0.6, also at least 3:1); reason via `on_disabled_hover_text` (and on focus), plus one visible reason line per disabled group for touch (`ui_kit::off_line`; Run shows its first reason) | same as neutral disabled (never a grey filled box that looks available) | items `dim` 70 % | `field`, 1 px `border`, `dim` |
 | Error | – | – | – | 1.5 px `err` stroke + message line below in `err` with "!" glyph, AccessKit live assertive |
 | Loading | – | label replaced by spinner + verb ("Probing…") | – | – |
 | Success | inline "✓" + `ok` text for 2 s, or toast | | | |
@@ -183,7 +183,7 @@ No icon font and no new dependency. A small painter-drawn set in `ui_kit/icons.r
 
 ### 1.9 Safety affordances (the rules)
 
-1. One safety cluster, always at the right of the top bar (wide) or in the bottom action bar (narrow), same order in every state: `[Hold ⇄ Resume] [Stop job – only while a job is active] ·16 px· [Stop now]`. Hold at rest is a quiet outline, never a grey filled "disabled" box. Stop now (soft reset) is a danger outline, filled only in Alarm or Door. Key hints shown under each label in Shop floor.
+1. One safety cluster, always at the right of the top bar (wide) or in the bottom action bar (narrow), same order in every state: `[Hold ⇄ Resume] [Stop job – only while a job is active] ·16 px· [Stop now]`. Hold at rest is a neutral filled button (`header` fill, `control_border` edge) and turns amber (warn) while something moves; it is never drawn as an outline, because in the component kit an outline with a dashed edge means disabled (1.7). Stop now (soft reset) is a danger outline, filled only in Alarm or Door. Key hints shown under each label in Shop floor.
 2. One vocabulary: Hold, Resume, Stop job, Stop now (soft reset), Stop jog. The bare word "Stop" is never used alone.
 3. One derived display state (`display_state(m)`) feeds the state pill, the rail, the window title and the progress chip – so a paused job never shows green "Idle".
 4. One permission helper (`gate.rs`): `machine_free`, `can_set_zero`, `can_jog`, `job_active`, `tc_ready`, `run_blocked`. Every button and every shortcut uses the same helper, and every disabled control says why.

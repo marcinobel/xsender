@@ -55,11 +55,21 @@ struct Pal {
     rapid: Color32,
     done: Color32,
     text: Color32,
+    /// Notes in the view (`note_color`).
+    note: Color32,
     live: Color32,
     axis: [Color32; 3],
     tool: [Color32; 6],
     laser: Color32,
     warn: Color32,
+}
+
+/// Colour of the notes drawn in the view ("View is off (lightweight
+/// mode)", "Reading the program…"): the view text at full strength – faded,
+/// it fell below 4.5:1 on the light view (VD-08). Checked in
+/// `tests/ui_theme.rs`.
+pub fn note_color(t: &Tokens) -> Color32 {
+    t.view_text
 }
 
 fn pal(light: bool) -> Pal {
@@ -73,6 +83,7 @@ fn pal(light: bool) -> Pal {
         rapid: t.view_rapid,
         done: t.view_done,
         text: t.view_text,
+        note: note_color(t),
         live: t.accent,
         axis: t.axis,
         tool: t.tool,
@@ -331,7 +342,7 @@ impl Viewport {
             self.tool_style = "none";
             self.preview_drawn = false;
             self.preview_segments_drawn = 0;
-            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "View is off (lightweight mode)", pal.text.gamma_multiply(0.6), ty::TITLE);
+            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "View is off (lightweight mode)", pal.note, ty::TITLE);
             return;
         }
 
@@ -515,7 +526,7 @@ impl Viewport {
         // A note while the program is read (the file name is in the view
         // toolbar).
         if scene.loading {
-            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "Reading the program…", pal.text.gamma_multiply(0.7), ty::TITLE);
+            note(ui, rect.center() - vec2(0.0, rect.height() * 0.1), "Reading the program…", pal.note, ty::TITLE);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
     }

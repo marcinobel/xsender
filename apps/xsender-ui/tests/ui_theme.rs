@@ -85,6 +85,14 @@ fn pairs(t: &Tokens, light: bool) -> Vec<(String, Color32, Color32, f64)> {
     add("chord on ok_fill", t.on_ok, t.ok_fill, TEXT);
     // The current G-code line number on its highlighted row.
     add("current line number on accent_soft", t.text, t.accent_soft, TEXT);
+    // A long jog step (10, 50) keeps its warn label at rest (the framed
+    // chip's header fill), on hover and selected (VD-03, VD-09).
+    add("long step warn on header", t.warn, t.header, TEXT);
+    add("long step warn on hover", t.warn, t.hover, TEXT);
+    add("long step warn on accent_soft", t.warn, t.accent_soft, TEXT);
+    // Delete… in a macro's menu: a danger outline on the menu's panel fill,
+    // which keeps no hover fill (VD-02).
+    add("Delete… danger outline in a menu", t.err, t.panel, TEXT);
     // Badges and chips: `text` on the tone tint, on every surface they sit on.
     for (bg_name, bg) in [("panel", t.panel), ("bar", t.bar), ("field", t.field), ("header", t.header)] {
         for (tone_name, c) in [("dim", t.dim), ("accent", t.accent), ("ok", t.ok), ("warn", t.warn), ("err", t.err)] {
@@ -111,6 +119,8 @@ fn pairs(t: &Tokens, light: bool) -> Vec<(String, Color32, Color32, f64)> {
         add(&format!("view_rapid on {bg_name}"), t.view_rapid, bg, GRAPHIC);
         add(&format!("live segment on {bg_name}"), t.accent, bg, GRAPHIC);
         add(&format!("view_text on {bg_name}"), t.view_text, bg, TEXT);
+        // "View is off (lightweight mode)" and "Reading the program…" (VD-08).
+        add(&format!("view note on {bg_name}"), xsender_ui::viewport::note_color(t), bg, TEXT);
         add(&format!("laser on {bg_name}"), t.laser, bg, GRAPHIC);
         for (k, c) in t.tool.iter().enumerate() {
             add(&format!("tool {} on {bg_name}", k + 1), *c, bg, GRAPHIC);
@@ -304,11 +314,10 @@ fn the_literal_scan_finds_what_it_should() {
     }
 }
 
-/// Lines in `src/` (outside `theme.rs`) that name a raw colour, a literal
-/// text size, or a literal spacing, margin, radius or size; those belong in
-/// the theme tokens (or a named constant). Test modules are skipped.
-#[test]
-fn colours_and_text_sizes_come_from_the_theme() {
+/// Every `.rs` file under `src/` for which `keep` holds, with each line
+/// before its test module, as (path relative to `src/`, line number,
+/// line).
+fn source_lines(keep: impl Fn(&std::path::Path) -> bool) -> Vec<(String, usize, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![];
     let mut dirs = vec![src.clone()];
@@ -317,24 +326,92 @@ fn colours_and_text_sizes_come_from_the_theme() {
             let p = e.unwrap().path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "theme.rs") {
+            } else if p.extension().is_some_and(|x| x == "rs") && keep(p.strip_prefix(&src).unwrap()) {
                 files.push(p);
             }
         }
     }
     assert!(files.len() > 10, "found the sources: {files:?}");
-    let mut bad = vec![];
+    let mut out = vec![];
     for f in files {
+        let name = f.strip_prefix(&src).unwrap().display().to_string();
         for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
             if line.trim_start().starts_with("#[cfg(test)]") {
                 break;
             }
-            let literal_size = line.match_indices(".size(").any(|(i, m)| line[i + m.len()..].starts_with(|c: char| c.is_ascii_digit()));
-            let spacing = spacing_literals(line);
-            if literal_size || !spacing.is_empty() || line.contains("from_gray") || line.contains("from_rgb") {
-                bad.push(format!("{}:{}: {spacing:?} {}", f.strip_prefix(&src).unwrap().display(), n + 1, line.trim()));
-            }
+            out.push((name.clone(), n + 1, line.to_string()));
+        }
+    }
+    out
+}
+
+/// Lines in `src/` (outside `theme.rs`) that name a raw colour, a literal
+/// text size, or a literal spacing, margin, radius or size; those belong in
+/// the theme tokens (or a named constant). Test modules are skipped.
+#[test]
+fn colours_and_text_sizes_come_from_the_theme() {
+    let mut bad = vec![];
+    for (f, n, line) in source_lines(|p| p.file_name().is_some_and(|n| n != "theme.rs")) {
+        let literal_size = line.match_indices(".size(").any(|(i, m)| line[i + m.len()..].starts_with(|c: char| c.is_ascii_digit()));
+        let spacing = spacing_literals(&line);
+        if literal_size || !spacing.is_empty() || line.contains("from_gray") || line.contains("from_rgb") {
+            bad.push(format!("{f}:{n}: {spacing:?} {}", line.trim()));
         }
     }
     assert!(bad.is_empty(), "use theme tokens or a named constant instead:\n{}", bad.join("\n"));
+}
+
+/// What `kit_bypass` flags on one source line, if anything: a selectable or
+/// selected egui button (no check mark, plan 1.7), a disabled egui button
+/// (egui's fade, not the kit's disabled look), tone-coloured text on a
+/// neutral egui button (below 4.5:1 on its fill and hover, VD-02), or small
+/// monospace that ends up in the sans font (VD-05).
+fn kit_bypass(line: &str) -> Option<&'static str> {
+    let code = line.split("//").next().unwrap_or("");
+    let raw_button = code.contains("Button::new(") || code.contains(".button(");
+    if code.contains("Button::selectable(") || code.contains(".selected(") || code.contains("selectable_label(") || code.contains("selectable_value(") {
+        return Some("a selectable egui button: use ui_kit::choice, choice_btn, step_choice or menu_option");
+    }
+    if code.contains("add_enabled(") && code.contains("Button") {
+        return Some("a disabled egui button: use ui_kit::btn_sm, btn_h, btn_sized or menu_item");
+    }
+    if raw_button && ["T.err", "T.warn", "T.ok"].iter().any(|t| code.contains(&format!(".color({t})"))) {
+        return Some("tone-coloured text on a neutral button: use ui_kit::tone_btn");
+    }
+    if code.contains(".monospace().small()") || code.contains(".monospace().text_style(egui::TextStyle::Small)") {
+        return Some("small monospace ends up in the sans font: use .text_style(ty::mono_small())");
+    }
+    None
+}
+
+#[test]
+fn the_kit_scan_finds_what_it_should() {
+    for bad in [
+        "ui.add(egui::Button::selectable(on, text))",
+        "egui::Button::new(\"CW\").selected(a.spindle_cw)",
+        "if ui.selectable_label(x, \"A\").clicked() {",
+        "ui.selectable_value(&mut v, 1, \"One\");",
+        "let r = ui.add_enabled(ok, egui::Button::new(\"Save\"));",
+        "if ui.button(RichText::new(\"Delete…\").color(T.err)).clicked() {",
+        "RichText::new(t).monospace().small()",
+    ] {
+        assert!(kit_bypass(bad).is_some(), "{bad}");
+    }
+    for ok in ["ui_kit::choice(ui, on, \"Fine\")", "ui.add_enabled_ui(ok, |ui| ui_kit::segmented(ui, &mut v, &opts))", "ui.label(RichText::new(t).color(T.err))", "RichText::new(t).text_style(ty::mono_small())", "// egui::Button::selectable(on, text)"] {
+        assert!(kit_bypass(ok).is_none(), "{ok}");
+    }
+}
+
+/// App code draws its buttons through `ui_kit` (VD-03): selected items with
+/// the check mark, disabled ones with the kit's look, tone text only on tone
+/// buttons. The kit itself (`ui_kit/`) is where egui's buttons are wrapped.
+#[test]
+fn app_controls_go_through_the_kit() {
+    let mut bad = vec![];
+    for (f, n, line) in source_lines(|p| !p.starts_with("ui_kit")) {
+        if let Some(why) = kit_bypass(&line) {
+            bad.push(format!("{f}:{n}: {why}\n    {}", line.trim()));
+        }
+    }
+    assert!(bad.is_empty(), "controls that skip ui_kit:\n{}", bad.join("\n"));
 }

@@ -47,13 +47,14 @@ pub(super) fn load_gate(m: Option<&MachineState>) -> Gate {
     if m.is_some_and(gate::job_active) { Gate::closed(LOAD_BUSY) } else { Gate::open() }
 }
 
-/// The fit check's all-clear: "Fits the machine", with the warning count
-/// when there are any.
-pub(super) fn fits_text(warnings: usize) -> String {
+/// The warning count after the fit check's all-clear ("· 1 warning"), or
+/// `None` without warnings. Drawn in the warn colour, apart from the green
+/// "Fits the machine" (VD-01).
+pub(super) fn warnings_text(warnings: usize) -> Option<String> {
     match warnings {
-        0 => "Fits the machine".into(),
-        1 => "Fits the machine · 1 warning".into(),
-        w => format!("Fits the machine · {w} warnings"),
+        0 => None,
+        1 => Some("· 1 warning".into()),
+        w => Some(format!("· {w} warnings")),
     }
 }
 
@@ -363,18 +364,18 @@ impl App {
         ui.set_min_width(MENU_W);
         if !file.is_null() {
             let hint = if load.allowed() { "Edit the G-code" } else { "View the G-code (read-only while a job runs)" };
-            if ui_kit::tip(ui.button("Edit"), hint).clicked()
+            if ui_kit::tip(ui_kit::menu_item(ui, "Edit", true), hint).clicked()
                 && let Some(p) = self.program.lock().unwrap().as_ref()
             {
                 self.editor = Some(Editor { text: p.lines.join("\n"), find: String::new(), hit: 0 });
             }
             if !file["path"].is_null() {
-                let r = load.explain(ui.add_enabled(load.allowed(), egui::Button::new("Reload")));
+                let r = load.explain(ui_kit::menu_item(ui, "Reload", load.allowed()));
                 if ui_kit::tip(r, "Read the file again from disk").clicked() {
                     self.be.call_toast("file_reload", json!({}), "Program reloaded");
                 }
             }
-            let r = load.explain(ui.add_enabled(load.allowed(), egui::Button::new("Close")));
+            let r = load.explain(ui_kit::menu_item(ui, "Close", load.allowed()));
             if ui_kit::tip(r, "Close the program").clicked() {
                 self.be.call("file_unload", json!({}));
             }
@@ -413,7 +414,7 @@ impl App {
         }
         for p in paths.iter().take(max) {
             let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(p.clone());
-            let r = load.explain(ui.add_enabled(load.allowed(), egui::Button::new(&name)));
+            let r = load.explain(ui_kit::menu_item(ui, &name, load.allowed()));
             if ui_kit::tip(r, p.as_str()).clicked() {
                 self.be.call_toast("file_load", json!({ "path": p }), "Program loaded");
                 picked = true;
@@ -519,12 +520,20 @@ impl App {
         let blocking: Vec<Value> = d["blocking"].as_array().cloned().unwrap_or_default();
         let warnings = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
         let held = self.frame_machine.as_ref().is_some_and(|m| !self.run_gate(m).allowed());
-        let (head, c) = match (ok, held) {
-            (true, false) => (fits_text(warnings), T.ok),
-            (true, true) => (fits_text(warnings), T.dim),
-            (false, _) => (blocking_text(blocking.len()), T.err),
-        };
-        ui.label(RichText::new(head).small().color(c));
+        if ok {
+            // "Fits the machine" green (dim while something else blocks the
+            // run), the warning count after it in the warn colour: a
+            // warning never reads as all-clear.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.label(RichText::new("Fits the machine").small().color(if held { T.dim } else { T.ok }));
+                if let Some(w) = warnings_text(warnings) {
+                    ui.label(RichText::new(w).small().color(T.warn));
+                }
+            });
+        } else {
+            ui.label(RichText::new(blocking_text(blocking.len())).small().color(T.err));
+        }
         for i in &blocking {
             let msg = i["message"].as_str().unwrap_or("");
             ui.horizontal_wrapped(|ui| {
@@ -540,8 +549,7 @@ impl App {
         let total = warnings.len();
         let shown = if self.dry_all { total } else { DRY_ROWS };
         for i in warnings.iter().take(shown) {
-            let msg = i["message"].as_str().unwrap_or("");
-            ui.label(RichText::new(format!("· {msg}")).small().color(T.dim));
+            ui_kit::field_warning(ui, i["message"].as_str().unwrap_or(""));
         }
         if total > DRY_ROWS {
             let text = if self.dry_all { "Show fewer".to_string() } else { format!("See all ({total})") };
@@ -667,7 +675,9 @@ impl App {
         if !gate::job_active(m) {
             let g = self.run_gate(m);
             if !g.allowed() {
-                ui_kit::off_line(ui, "Run is off", g.reason());
+                // One line when Outline is off for the same reason (UX-L7).
+                let what = if self.outline_shares_run_reason(m) { "Run and Outline are off" } else { "Run is off" };
+                ui_kit::off_line(ui, what, g.reason());
             }
         }
         if let Some(line) = rejected.filter(|l| self.skip_ask == Some(*l)) {
@@ -785,6 +795,14 @@ impl App {
         });
     }
 
+    /// Run and Outline are both off for one reason (an alarm, no
+    /// connection): the Run line names both, and Outline has no line of its
+    /// own.
+    fn outline_shares_run_reason(&self, m: &MachineState) -> bool {
+        let (run, outline) = (self.run_gate(m), gate::machine_free(m));
+        !gate::job_active(m) && !run.allowed() && !outline.allowed() && run.reason() == outline.reason()
+    }
+
     /// Start line, Check, Test run and Outline.
     fn run_details(&mut self, ui: &mut egui::Ui, m: &MachineState, file: &Value) {
         let connected = m.connection.state == ConnState::Connected;
@@ -801,7 +819,8 @@ impl App {
         // After a stop, suggest a restart a little before the stop line.
         if let Some(stop) = self.last_stop_line.filter(|_| !active) {
             let s = stop.saturating_sub(RESTART_BACK).max(1);
-            let text = format!("Start {RESTART_BACK} lines before the stop (line {s})");
+            // Near the top there are not ten lines to go back (UX-L8).
+            let text = if stop > RESTART_BACK { format!("Start {RESTART_BACK} lines before the stop (line {s})") } else { format!("Restart near the stop (line {s})") };
             if ui_kit::btn_sm(ui, text, true).on_hover_text(format!("The last job stopped at line {stop}")).clicked() {
                 self.start_line = s;
             }
@@ -814,7 +833,7 @@ impl App {
                 self.be.fetch("check_run", "job_dry_run", json!({ "check": true }));
             }
         });
-        if !outline_gate.allowed() && !active {
+        if !outline_gate.allowed() && !active && !self.outline_shares_run_reason(m) {
             ui_kit::off_line(ui, "Outline is off", outline_gate.reason());
         }
         ui.horizontal_wrapped(|ui| {
@@ -825,8 +844,11 @@ impl App {
             }
             let shown = if self.outline_style == "detailed" { "Detailed" } else { "Square" };
             let r = egui::ComboBox::from_id_salt("outline_style").width(OUTLINE_STYLE_W).selected_text(shown).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.outline_style, "square".to_string(), "Square");
-                ui.selectable_value(&mut self.outline_style, "detailed".to_string(), "Detailed");
+                for (v, t) in [("square", "Square"), ("detailed", "Detailed")] {
+                    if ui_kit::menu_option(ui, self.outline_style == v, t).clicked() {
+                        self.outline_style = v.to_string();
+                    }
+                }
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Outline style: {shown}")));
             ui.label(RichText::new("Speed").text_style(egui::TextStyle::Small).color(T.dim));
@@ -952,18 +974,18 @@ impl App {
                     ed.hit = 0;
                 }
                 let label = if ed.find.is_empty() { String::new() } else if hits.is_empty() { "no match".into() } else { format!("{} matches · line {}", hits.len(), hits[ed.hit % hits.len()]) };
-                if ui.add_enabled(!hits.is_empty(), egui::Button::new("Find next")).clicked() {
+                if ui_kit::btn_sm(ui, "Find next", !hits.is_empty()).clicked() {
                     ed.hit = (ed.hit + 1) % hits.len().max(1);
                 }
                 ui.label(RichText::new(label).small().color(T.dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let r = ui.add_enabled(!busy, egui::Button::new("Save as…"));
+                    let r = ui_kit::btn_sm(ui, "Save as…", !busy);
                     if ui_kit::tip(r, if busy { LOAD_BUSY } else { "Save to a new file" }).clicked()
                         && let Some(p) = rfd::FileDialog::new().set_file_name("program.nc").save_file()
                     {
                         save = Some(Some(p.to_string_lossy().to_string()));
                     }
-                    let r = ui.add_enabled(!busy, egui::Button::new("Save"));
+                    let r = ui_kit::btn_sm(ui, "Save", !busy);
                     if ui_kit::tip(r, if busy { LOAD_BUSY } else { "Save to the same file" }).clicked() {
                         save = Some(None);
                     }

@@ -181,10 +181,20 @@ impl App {
                     let cluster_right = row.right() - bell - space::S - gap;
                     right_group(ui, &mut w, |ui| {
                         let (label, tone) = Self::shown_state(m);
+                        let word = m.as_ref().map(|m| gate::state_word(m).0).unwrap_or_else(|| label.clone());
+                        // The percent shows once: in the progress chip, or
+                        // in the narrow action bar; the pill keeps it only
+                        // when neither shows (VD-17, UX-L4).
+                        let job_on = m.as_ref().is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
+                        let chip = job_on && !compact;
+                        let shown = if chip || self.narrow { word.clone() } else { label };
                         // A continuous jog from this window names its direction.
-                        let label = self.jog_pill().unwrap_or(label);
-                        ui_kit::state_pill(ui, &label, tone);
-                        if let Some(m) = m.as_ref().filter(|m| !compact && matches!(m.job.state, JobState::Running | JobState::Paused)) {
+                        let (shown, word) = match self.jog_pill() {
+                            Some(j) => (j.clone(), j),
+                            None => (shown, word),
+                        };
+                        ui_kit::state_pill_named(ui, &shown, &word, tone);
+                        if let Some(m) = m.as_ref().filter(|_| chip) {
                             ui_kit::badge(ui, &progress_text(m), T.text);
                         }
                         if !self.narrow {
@@ -516,8 +526,15 @@ impl App {
                     let caption = |ui: &mut egui::Ui, t: &str| {
                         ui.label(RichText::new(t).small().color(T.dim));
                     };
-                    let value = |ui: &mut egui::Ui, t: String| {
-                        ui.label(RichText::new(t).monospace().small().color(T.text));
+                    // Disconnected, every reading is the last report: dim,
+                    // and named so for screen readers (UX-L10).
+                    let stale = m.connection.state != ConnState::Connected;
+                    let value = |ui: &mut egui::Ui, what: &str, t: String| {
+                        let r = ui.label(RichText::new(&t).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text }));
+                        if stale {
+                            let name = format!("Last known {what} {t}");
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                        }
                     };
                     let st = if m.connection.state == ConnState::Connected { m.status.state.as_str() } else { "Disconnected" };
                     // The dot takes the derived state's colour (the same as
@@ -531,28 +548,29 @@ impl App {
                     ui.separator();
                     let p = m.status.mpos;
                     let pos = format!("{:.3} {:.3} {:.3}", p[0], p[1], p[2]);
-                    if m.connection.state == ConnState::Connected {
-                        caption(ui, "MPos");
-                        value(ui, pos);
-                    } else {
+                    if stale {
                         // The last report before the link dropped: dimmed and said so.
                         caption(ui, &format!("MPos ({})", super::control::LAST_KNOWN.to_lowercase()));
-                        let r = ui.label(RichText::new(&pos).monospace().small().color(T.dim));
-                        let name = format!("Last known machine position {pos}");
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                    } else {
+                        caption(ui, "MPos");
                     }
+                    value(ui, "machine position", pos);
                     ui.separator();
                     caption(ui, "F");
-                    value(ui, format!("{:.0}", m.status.feed));
+                    value(ui, "feed", format!("{:.0}", m.status.feed));
                     caption(ui, "S");
-                    value(ui, format!("{:.0}", m.status.spindle_rpm));
+                    value(ui, "spindle speed", format!("{:.0}", m.status.spindle_rpm));
                     if let Some(modal) = m.modal.as_ref() {
                         let room = (ui.available_width() - STATUS_RIGHT_W).min(MODAL_TEXT_W);
                         if room > 60.0 {
                             ui.separator();
                             ui.scope(|ui| {
                                 ui.set_max_width(room);
-                                ui.add(egui::Label::new(RichText::new(modal).monospace().small().color(T.text)).truncate());
+                                let r = ui.add(egui::Label::new(RichText::new(modal).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text })).truncate());
+                                if stale {
+                                    let name = format!("Last known modal state {modal}");
+                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                                }
                             });
                         }
                     }
@@ -582,7 +600,7 @@ impl App {
                         }
                         if let Some((free, size)) = m.status.buffer {
                             ui.separator();
-                            value(ui, format!("{free} free · RX {size}"));
+                            value(ui, "planner", format!("{free} free · RX {size}"));
                             caption(ui, "Planner");
                         }
                     });
@@ -629,8 +647,8 @@ impl App {
             ui_kit::segmented(ui, &mut self.use_tcp, &[(true, "Network"), (false, "USB")]);
             ui.add_space(space::XS);
             if self.use_tcp {
-                ui_kit::form_row(ui, "Address", |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.tcp).desired_width(ui.available_width()).hint_text("host:port"));
+                ui_kit::form_row_with(ui, "Address", |ui, l| {
+                    ui.add(egui::TextEdit::singleline(&mut self.tcp).desired_width(ui.available_width()).hint_text("host:port")).labelled_by(l);
                 });
             } else {
                 self.port_picker(ui);
@@ -667,14 +685,18 @@ impl App {
                 }
                 for p in &cnc {
                     let name = p["port"].as_str().unwrap_or("").to_string();
-                    ui.selectable_value(&mut self.port, name.clone(), name).on_hover_text(p["description"].as_str().unwrap_or(""));
+                    if ui_kit::menu_option(ui, self.port == name, name.as_str()).on_hover_text(p["description"].as_str().unwrap_or("")).clicked() {
+                        self.port = name;
+                    }
                 }
                 if !other.is_empty() {
                     ui.separator();
                     ui.label(RichText::new("Other ports").small().color(T.dim));
                     for p in &other {
                         let name = p["port"].as_str().unwrap_or("").to_string();
-                        ui.selectable_value(&mut self.port, name.clone(), RichText::new(&name).color(T.dim)).on_hover_text(p["description"].as_str().unwrap_or(""));
+                        if ui_kit::menu_option(ui, self.port == name, RichText::new(&name).color(T.dim)).on_hover_text(p["description"].as_str().unwrap_or("")).clicked() {
+                            self.port = name;
+                        }
                     }
                 }
             });
@@ -683,7 +705,9 @@ impl App {
             }
             egui::ComboBox::from_label("Baud").selected_text(self.baud.to_string()).width(80.0).show_ui(ui, |ui| {
                 for b in [9600, 57600, 115200, 230400, 250000] {
-                    ui.selectable_value(&mut self.baud, b, b.to_string());
+                    if ui_kit::menu_option(ui, self.baud == b, b.to_string()).clicked() {
+                        self.baud = b;
+                    }
                 }
             });
         });

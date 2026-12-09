@@ -60,7 +60,10 @@ fn controller_busy(m: &MachineState) -> Option<String> {
     }
     Some(match m.status.state.as_str() {
         "Idle" => return None,
-        "Alarm" => "The machine is in alarm – unlock or home it first".into(),
+        // The banner says what clears this alarm (unlock and jog away after
+        // a limit, home after a reset); one generic next step here would
+        // contradict it (UX-L7).
+        "Alarm" => "The machine is in alarm – see the alarm banner".into(),
         "Run" | "Jog" | "Home" => "Wait until the machine stops moving".into(),
         "Hold" => "The machine is on hold – resume or stop first".into(),
         "Door" => "The safety door is open".into(),
@@ -270,6 +273,19 @@ pub fn run_blocked(m: &MachineState, dry: Option<&Value>) -> Gate {
 /// One derived state for the state pill, the state rail, the window title and
 /// the progress chip, so a paused job never reads "Idle".
 pub fn display_state(m: &MachineState) -> (String, Tone) {
+    let (word, tone) = state_word(m);
+    if m.job.state == JobState::Running && word == "Running" {
+        let total = m.job.total_lines.max(1);
+        let pct = (m.job.current_line.min(total) * 100) / total;
+        return (format!("Running {pct} %"), tone);
+    }
+    (word, tone)
+}
+
+/// `display_state` without the job's percent ("Running", not "Running 54
+/// %"): the state pill's accessible name and live text, and its label when
+/// the progress chip shows the percent next to it.
+pub fn state_word(m: &MachineState) -> (String, Tone) {
     if !connected(m) {
         return ("Disconnected".into(), Tone::Neutral);
     }
@@ -295,11 +311,7 @@ pub fn display_state(m: &MachineState) -> (String, Tone) {
         }
         JobState::Stopping => return ("Stopping".into(), Tone::Warn),
         JobState::Running if st == "Hold" => return ("Hold".into(), Tone::Warn),
-        JobState::Running => {
-            let total = m.job.total_lines.max(1);
-            let pct = (m.job.current_line.min(total) * 100) / total;
-            return (format!("Running {pct} %"), Tone::Primary);
-        }
+        JobState::Running => return ("Running".into(), Tone::Primary),
         _ => {}
     }
     match st {

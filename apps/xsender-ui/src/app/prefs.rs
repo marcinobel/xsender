@@ -405,7 +405,7 @@ impl App {
             {
                 self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy(), "format": "html" }), "Printable list saved");
             }
-            if ui.selectable_label(self.key_map_open, "Keyboard map").clicked() {
+            if ui_kit::choice(ui, self.key_map_open, "Keyboard map").clicked() {
                 self.key_map_open = !self.key_map_open;
             }
         });
@@ -414,13 +414,20 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             for cat in std::iter::once("All").chain(keymap::categories()) {
-                if ui.selectable_label(self.shortcut_cat == cat, cat).clicked() {
+                if ui_kit::choice(ui, self.shortcut_cat == cat, cat).clicked() {
                     self.shortcut_cat = cat.to_string();
                 }
             }
         });
         ui.add(egui::TextEdit::singleline(&mut self.shortcut_filter).hint_text("Find an action"));
         let f = self.shortcut_filter.to_lowercase();
+        // The key column fits the widest key name in monospace (and "Press
+        // keys…"), so a long chord never pushes its Clear button off the card.
+        let chord_w = {
+            let font = ui.style().text_styles.get(&crate::theme::ty::mono_small()).cloned().unwrap_or_default();
+            let widest = ACTIONS.iter().map(|a| map[a.id].as_str().unwrap_or("")).chain(["Press keys…"]).map(|c| ui.painter().layout_no_wrap(c.to_string(), font.clone(), egui::Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
+            (widest + 2.0 * ui.spacing().button_padding.x).ceil().max(CHORD_W)
+        };
         // One row per action: the label takes what the fixed-width card has
         // left and truncates, so the key and its Clear button stay in view.
         for a in ACTIONS {
@@ -446,12 +453,14 @@ impl App {
                     self.cfg_set(json!({ "shortcuts_disabled": d }));
                 }
                 let side = crate::theme::layout::current().small_h;
-                let label_w = (ui.available_width() - CHORD_W - side - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+                let label_w = (ui.available_width() - chord_w - side - 2.0 * ui.spacing().item_spacing.x).max(40.0);
                 ui.add_sized([label_w, side], egui::Label::new(RichText::new(a.label).small()).truncate());
                 let capturing = self.key_capture.as_deref() == Some(a.id);
                 let shown = if capturing { "Press keys…".to_string() } else if chord.is_empty() { "–".into() } else { chord.clone() };
-                let b = egui::Button::new(RichText::new(shown).monospace().small()).selected(capturing).min_size(vec2(CHORD_W, side));
-                if ui.add(b).on_hover_text(format!("Set the key for {}", a.label)).clicked() {
+                // "Press keys…" in the warn colour says the capture is on.
+                let text = RichText::new(shown).text_style(crate::theme::ty::mono_small());
+                let text = if capturing { text.color(T.warn) } else { text };
+                if ui_kit::btn_sized(ui, text, true, vec2(chord_w, side)).on_hover_text(format!("Set the key for {}", a.label)).clicked() {
                     self.key_capture = Some(a.id.to_string());
                 }
                 let name = format!("Remove the key for {}", a.label);

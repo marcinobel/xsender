@@ -170,7 +170,8 @@ impl App {
         match self.rotary_fit(file, m) {
             RotaryFit::Fine => Gate::open(),
             RotaryFit::RotaryOff if self.rot.run_without.is_some() && self.rot.run_without == file["revision"].as_u64() => Gate::open(),
-            RotaryFit::RotaryOff => Gate::closed("Rotary file: turn rotary mode on, or choose Run without rotary"),
+            // Read after "Run is off:" – no second colon (UX-L8).
+            RotaryFit::RotaryOff => Gate::closed("This is a rotary file – turn rotary mode on, or choose Run without rotary"),
             RotaryFit::FourAxisOnYPort => Gate::closed("The program moves A and Y together; with the rotary on the Y port it cannot run"),
         }
     }

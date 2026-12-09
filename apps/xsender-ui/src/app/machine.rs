@@ -38,7 +38,7 @@ impl App {
             }
             for p in &profiles {
                 let sel = p.id == current;
-                let r = ui.add_enabled_ui(!rotary_on, |ui| ui_kit::choice(ui, sel, p.name)).inner;
+                let r = ui_kit::choice_btn(ui, sel, p.name, !rotary_on, egui::vec2(0.0, crate::theme::layout::current().small_h));
                 if r.clicked() && !sel {
                     me.be.call_toast("machine_profile_set", json!({ "id": p.id }), "Machine profile set");
                     me.profile_confirm = false;

@@ -622,7 +622,7 @@ impl App {
             }
             let p: [f64; 3] = serde_json::from_value(tc[key].clone()).unwrap_or([0.0; 3]);
             super::prefs::field(ui, label, |ui| {
-                ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).monospace().small());
+                ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).text_style(crate::theme::ty::mono_small()));
                 let r = ui_kit::btn_sm(ui, "Use current position", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
                 if r.clicked()

@@ -332,8 +332,8 @@ impl App {
     }
 
     /// Pop-up notifications, stacked under the view toolbar (and the banner
-    /// and the tool-change card) at the right of the view, or above the
-    /// action bar in the narrow layout. Errors are never lost: with pop-ups
+    /// and the tool-change card) at the right of the view, in both layouts.
+    /// Errors are never lost: with pop-ups
     /// off they go to the banner, and every notice stays in the Notifications
     /// list.
     pub(super) fn toasts(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
@@ -356,18 +356,16 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         let g = metrics::current().gutter;
+        // In both layouts under the view toolbar (and the banner and the
+        // tool-change card), at the right of the view column: in the narrow
+        // layout too, so they never cover the jog pad and the DRO (UX-L6).
         let (left, right) = self.view_column();
-        let (anchor, pivot, width) = if self.narrow {
-            let full = self.rects.view;
-            (self.rects.toast_anchor, self.rects.toast_pivot, TOAST_W.min(full.width() - 2.0 * g))
-        } else {
-            let width = TOAST_W.min(right - left);
-            // Under the tool-change card when they would share columns.
-            let tc = self.tc_rect.is_positive() && self.tc_rect.max.x > right - width && self.tc_rect.min.x < right;
-            let tc_below = if tc { self.tc_rect.max.y + g } else { f32::MIN };
-            let below = [self.rects.toast_anchor.y, self.toolbar_rect.max.y + g, self.banner_rect.max.y + g, tc_below].into_iter().fold(f32::MIN, f32::max);
-            (egui::pos2(right, below), Align2::RIGHT_TOP, width)
-        };
+        let width = TOAST_W.min(right - left);
+        // Under the tool-change card when they would share columns.
+        let tc = self.tc_rect.is_positive() && self.tc_rect.max.x > right - width && self.tc_rect.min.x < right;
+        let tc_below = if tc { self.tc_rect.max.y + g } else { f32::MIN };
+        let below = [self.rects.toast_anchor.y, self.toolbar_rect.max.y + g, self.banner_rect.max.y + g, tc_below].into_iter().fold(f32::MIN, f32::max);
+        let (anchor, pivot) = (egui::pos2(right, below), self.rects.toast_pivot);
         let area = egui::Area::new(Id::unique("toasts")).fixed_pos(anchor).pivot(pivot).order(Order::Foreground).accessible_name("Pop-up notifications");
         area.show(ctx, |ui| {
             ui.set_width(width);
@@ -534,7 +532,7 @@ impl App {
                 if let Some(summary) = a["summary"].as_str().filter(|t| !t.is_empty()) {
                     ui.label(RichText::new(summary).text_style(egui::TextStyle::Small).color(T.dim));
                 }
-                ui.label(RichText::new(format!("{op} {}", a["args"])).monospace().text_style(egui::TextStyle::Small).color(T.dim));
+                ui.label(RichText::new(format!("{op} {}", a["args"])).text_style(crate::theme::ty::mono_small()).color(T.dim));
             });
             ui.add_space(space::L);
             let size = metrics::current().safety_btn;

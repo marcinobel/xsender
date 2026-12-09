@@ -280,7 +280,7 @@ impl App {
             ui.label("3D background");
             let bg = ViewBackground::from_cfg(c);
             for (v, t) in ViewBackground::ALL {
-                let r = ui.selectable_label(bg == v, t);
+                let r = ui_kit::choice(ui, bg == v, t);
                 // Screen readers hear "3D background: Dark", not a second bare "Dark"
                 // next to the window look choice.
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), bg == v, format!("3D background: {t}")));
@@ -299,7 +299,7 @@ impl App {
                     ui.label("Look");
                     let light = c["ui_light"].as_bool().unwrap_or(false);
                     for (v, t) in [(false, "Dark"), (true, "Light")] {
-                        if ui.selectable_label(light == v, t).on_hover_text("Colours of the whole window. Default: Dark").clicked() {
+                        if ui_kit::choice(ui, light == v, t).on_hover_text("Colours of the whole window. Default: Dark").clicked() {
                             me.cfg_set(json!({ "ui_light": v }));
                         }
                     }
@@ -310,8 +310,7 @@ impl App {
                     ui.label("Size");
                     let scale = c["ui_scale"].as_f64().unwrap_or(1.0);
                     for v in SCALES {
-                        let r = ui
-                            .selectable_label((scale - v).abs() < 0.01, format!("{:.0}%", v * 100.0))
+                        let r = ui_kit::choice(ui, (scale - v).abs() < 0.01, &format!("{:.0}%", v * 100.0))
                             .on_hover_text("Makes text and controls bigger or smaller. Cmd/Ctrl + and − also change it and are saved. Default: 100%");
                         if r.clicked() {
                             me.cfg_set(json!({ "ui_scale": v }));
@@ -326,7 +325,7 @@ impl App {
                     let d = forced.unwrap_or_else(|| Density::from_key(c["ui_density"].as_str().unwrap_or("")));
                     for v in Density::ALL {
                         let tip = "Shop floor: bigger buttons, thicker edges and a stronger focus ring, for gloves and reading from a distance. Default: Comfortable";
-                        let r = ui.add_enabled(forced.is_none(), egui::Button::selectable(d == v, v.label()));
+                        let r = ui_kit::choice_btn(ui, d == v, v.label(), forced.is_none(), egui::vec2(0.0, crate::theme::layout::current().small_h));
                         let r = if forced.is_some() { r.on_disabled_hover_text(format!("Set by {} when xsender-ui started", crate::theme::DENSITY_ENV)) } else { r.on_hover_text(tip) };
                         if r.clicked() {
                             me.cfg_set(json!({ "ui_density": v.key() }));
@@ -342,7 +341,7 @@ impl App {
                     ui.label("Layout");
                     let l = c["ui_layout"].as_str().unwrap_or("auto").to_string();
                     for (v, t) in [("auto", "Auto"), ("wide", "Side by side"), ("narrow", "Stacked (tablet, portrait)")] {
-                        if ui.selectable_label(l == v, t).on_hover_text("Auto stacks the panels when the window is narrow. Default: Auto").clicked() {
+                        if ui_kit::choice(ui, l == v, t).on_hover_text("Auto stacks the panels when the window is narrow. Default: Auto").clicked() {
                             me.cfg_set(json!({ "ui_layout": v }));
                         }
                     }
@@ -363,7 +362,7 @@ impl App {
                     ui.label("Screen reader: announce progress every");
                     let step = c["announce_step"].as_u64().unwrap_or(10);
                     for (v, t) in [(0u64, "Off"), (5, "5%"), (10, "10%"), (25, "25%")] {
-                        if ui.selectable_label(step == v, t).on_hover_text("Default: 10%").clicked() {
+                        if ui_kit::choice(ui, step == v, t).on_hover_text("Default: 10%").clicked() {
                             me.cfg_set(json!({ "announce_step": v }));
                         }
                     }

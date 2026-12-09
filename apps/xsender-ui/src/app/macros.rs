@@ -67,6 +67,11 @@ impl App {
             });
         });
         let n = list.len();
+        // Run is off while the machine is busy: say why, for touch screens
+        // where the tooltip never shows (UX-L1).
+        if !list.is_empty() && !free.allowed() {
+            ui_kit::off_line(ui, "Run is off", free.reason());
+        }
         for (i, mac) in list.iter().enumerate() {
             self.macro_row(ui, mac, i, n, &free, &cfg);
         }
@@ -75,21 +80,22 @@ impl App {
         }
         ui.separator();
         section(ui, if self.macro_old.is_some() { "Edit macro" } else { "New macro" });
-        let l = ui.label("Name");
-        let name = ui.add(egui::TextEdit::singleline(&mut self.macro_name).hint_text("Name")).labelled_by(l.id);
+        // The same label column as the other forms, fields to the card's
+        // right edge (VD-19).
+        let name = ui_kit::form_row_with(ui, "Name", |ui, l| ui.add(egui::TextEdit::singleline(&mut self.macro_name).desired_width(ui.available_width()).hint_text("e.g. Probe corner")).labelled_by(l));
         // Edit fills this form at the foot of the tab: bring it into view
         // and put the cursor in the name, so the click visibly did something.
         if std::mem::take(&mut self.macro_focus) {
             name.request_focus();
             name.scroll_to_me(Some(egui::Align::Center));
         }
-        let l = ui.label("Description");
-        ui.add(egui::TextEdit::singleline(&mut self.macro_desc).hint_text("What it does (optional)")).labelled_by(l.id);
-        ui.horizontal(|ui| {
-            let l = ui.label("G-code");
+        ui_kit::form_row_with(ui, "Description", |ui, l| {
+            ui.add(egui::TextEdit::singleline(&mut self.macro_desc).desired_width(ui.available_width()).hint_text("What it does (optional)")).labelled_by(l);
+        });
+        ui_kit::form_row(ui, "G-code", |ui| {
             ui.menu_button("Insert…", |ui| {
                 for (label, text) in SNIPPETS {
-                    if ui.button(*label).clicked() {
+                    if ui_kit::menu_item(ui, *label, true).clicked() {
                         if !self.macro_code.is_empty() && !self.macro_code.ends_with('\n') && text.starts_with('%') {
                             self.macro_code.push('\n');
                         }
@@ -97,10 +103,9 @@ impl App {
                     }
                 }
             });
-            let _ = l;
         });
         let l = ui.label(RichText::new("Use [ ] for math, for example G0 X[xmax + 5]. Lines starting with % are macro commands.").small().color(T.dim));
-        ui.add(egui::TextEdit::multiline(&mut self.macro_code).code_editor().desired_rows(6).hint_text("G-code, e.g. G0 Z10")).labelled_by(l.id);
+        ui.add(egui::TextEdit::multiline(&mut self.macro_code).code_editor().desired_width(ui.available_width()).desired_rows(6).hint_text("G0 Z10")).labelled_by(l.id);
         ui.horizontal(|ui| {
             if btn(ui, "Save macro", !self.macro_name.trim().is_empty() && !self.macro_code.trim().is_empty()) {
                 let mut a = json!({ "name": self.macro_name.trim(), "gcode": self.macro_code, "description": self.macro_desc });
@@ -113,7 +118,7 @@ impl App {
                 self.macro_desc.clear();
                 self.macro_code.clear();
             }
-            if (self.macro_old.is_some() || !self.macro_code.is_empty()) && ui.button("Cancel").clicked() {
+            if (self.macro_old.is_some() || !self.macro_code.is_empty()) && btn(ui, "Cancel", true) {
                 self.macro_old = None;
                 self.macro_name.clear();
                 self.macro_desc.clear();
@@ -179,7 +184,7 @@ impl App {
             let more = ui_kit::icon_btn(ui, Icon::More, &format!("More actions for {name}"), true);
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_min_width(MENU_W);
-                if ui.button("Edit").clicked() {
+                if ui_kit::menu_item(ui, "Edit", true).clicked() {
                     self.macro_name = name.clone();
                     self.macro_old = Some(name.clone());
                     self.macro_desc = desc.clone();
@@ -187,17 +192,19 @@ impl App {
                     self.macro_focus = true;
                 }
                 let set = if key.is_empty() { "Set key" } else { "Change key" };
-                if ui.button(set).clicked() {
+                if ui_kit::menu_item(ui, set, true).clicked() {
                     self.key_capture = Some(action.clone());
                 }
-                if ui.add_enabled(i > 0, egui::Button::new("Move up")).clicked() {
+                if ui_kit::menu_item(ui, "Move up", i > 0).clicked() {
                     self.be.call_then("macro_move", json!({ "name": name, "index": i - 1 }), None, Some(refresh));
                 }
-                if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).clicked() {
+                if ui_kit::menu_item(ui, "Move down", i + 1 < n).clicked() {
                     self.be.call_then("macro_move", json!({ "name": name, "index": i + 1 }), None, Some(refresh));
                 }
                 ui.separator();
-                if ui.button(RichText::new("Delete…").color(T.err)).clicked() {
+                // A danger outline: red text on a neutral fill is below
+                // 4.5:1 at rest and on hover (VD-02).
+                if ui_kit::tone_btn(ui, "Delete…", Tone::DangerOutline, true).clicked() {
                     self.confirm_macro_delete = Some(name.clone());
                 }
             });

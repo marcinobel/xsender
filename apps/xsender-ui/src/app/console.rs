@@ -58,7 +58,7 @@ impl App {
         if self.console_popout {
             let mut open = true;
             egui::Window::new("Console").open(&mut open).default_size(POPOUT_SIZE).resizable(true).show(ctx, |ui| {
-                self.console_body(ui, 300.0, &idle, bar, true);
+                self.console_body(ui, 300.0, &idle, bar, true, false);
             });
             if !open {
                 self.console_popout = false;
@@ -66,20 +66,21 @@ impl App {
             return;
         }
         // The stacked layout leaves no console rect: the console is a tab in
-        // the machine card there, and the view toolbar can pop it out.
+        // the machine card there, with its own Pop out.
         let rect = self.rects.console;
         super::layout::card(ctx, "console_card", "Console panel", rect, card_frame().inner_margin(egui::Margin::symmetric(space::M as i8, space::S as i8)), |ui| {
-            self.console_body(ui, rect.height(), &idle, bar, false);
+            self.console_body(ui, rect.height(), &idle, bar, false, true);
         });
     }
 
     /// The Console tab of the machine card (stacked layout): the same body
-    /// as the pop-out window, filling the card.
+    /// as the pop-out window, filling the card, with Pop out.
     pub(super) fn console_tab(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let idle = ConsoleGate::of(Some(m));
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         let h = ui.available_height();
-        self.console_body(ui, h, &idle, bar, true);
+        let pop_out = !self.console_popout;
+        self.console_body(ui, h, &idle, bar, true, pop_out);
     }
 
     /// Sends a console line, unless it changes the machine while a job runs:
@@ -113,7 +114,9 @@ impl App {
         });
     }
 
-    fn console_body(&mut self, ui: &mut egui::Ui, h: f32, g: &ConsoleGate, bar: bool, popped: bool) {
+    /// `popped`: shown on its own (window or tab), so it has no fold caret
+    /// and fills `h`. `pop_out`: offer Pop out.
+    fn console_body(&mut self, ui: &mut egui::Ui, h: f32, g: &ConsoleGate, bar: bool, popped: bool, pop_out: bool) {
         if bar {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Macros").small().color(T.dim));
@@ -137,7 +140,7 @@ impl App {
                 }
             }
             right_aligned(ui, if popped { "console_tools_popped" } else { "console_tools" }, |ui| {
-                if !popped && ui_kit::btn_sm(ui, "Pop out", true).on_hover_text("Open the console in its own window").clicked() {
+                if pop_out && ui_kit::btn_sm(ui, "Pop out", true).on_hover_text("Open the console in its own window").clicked() {
                     self.console_popout = true;
                 }
                 if ui_kit::btn_sm(ui, "Copy", true).on_hover_text("Copy the last 50 lines").clicked() {

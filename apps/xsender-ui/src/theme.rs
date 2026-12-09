@@ -380,6 +380,17 @@ pub mod ty {
     pub fn display() -> TextStyle {
         named("display")
     }
+    /// Small monospace (`SMALL` in Plex Mono): live numbers in the status
+    /// bar, setting keys, chords. `.monospace().small()` would end up in
+    /// Plex Sans – the last text style set wins.
+    pub fn mono_small() -> TextStyle {
+        named("mono_small")
+    }
+    /// The semibold family at whatever size the text style gives: selected
+    /// items (plan 1.7). egui's `strong()` only changes the colour.
+    pub fn semibold() -> egui::FontFamily {
+        egui::FontFamily::Name(super::SEMIBOLD.into())
+    }
 }
 
 /// Spacing on a 4 px grid.
@@ -595,7 +606,7 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 /// Every text style, built-in and named.
-fn text_styles() -> [(TextStyle, FontId); 12] {
+fn text_styles() -> [(TextStyle, FontId); 13] {
     let semi = |s: f32| FontId::new(s, FontFamily::Name(SEMIBOLD.into()));
     [
         (TextStyle::Body, FontId::proportional(ty::BODY)),
@@ -610,6 +621,7 @@ fn text_styles() -> [(TextStyle, FontId); 12] {
         (ty::dro(), FontId::monospace(ty::DRO)),
         (ty::dro_lg(), FontId::monospace(ty::DRO_LG)),
         (ty::display(), FontId::monospace(ty::DISPLAY)),
+        (ty::mono_small(), FontId::monospace(ty::SMALL)),
     ]
 }
 

@@ -85,7 +85,7 @@ impl App {
             }
         });
         if connected && !free.allowed() {
-            ui_kit::off_line(ui, "Spindle and laser switch is off", free.reason());
+            self.off_line_once(ui, "Spindle and laser switch is off", free.reason());
         }
 
         // Spindle choice on grblHAL boards with more than one.
@@ -101,7 +101,7 @@ impl App {
             let combo = ui.add_enabled_ui(free.allowed(), |ui| egui::ComboBox::from_label("Active spindle").selected_text(cur).show_ui(ui, |ui| {
                 for s in sp {
                     let name = s["name"].as_str().unwrap_or("");
-                    if ui.selectable_label(s["current"] == json!(true), name).clicked() {
+                    if ui_kit::menu_option(ui, s["current"] == json!(true), name).clicked() {
                         let n = s["number"].as_u64().unwrap_or(0);
                         self.be.call_then("spindle_select", json!({ "number": n }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
                             s.slots.remove("spindles");
@@ -117,7 +117,7 @@ impl App {
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Power").small().color(T.dim));
                 ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(1.0)).labelled_by(l.id);
-                let r = ui.add_enabled(free.allowed(), egui::Button::new("Laser on").selected(a.spindle_cw));
+                let r = ui_kit::choice_btn(ui, a.spindle_cw, "Laser on", free.allowed(), vec2(0.0, metrics::current().control_h));
                 if free.explain(r).clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.laser_power }));
                 }
@@ -130,7 +130,7 @@ impl App {
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Test fire for").small().color(T.dim));
                 ui.add(egui::DragValue::new(&mut self.laser_secs).range(0.1..=10.0).speed(0.1).suffix(" s")).labelled_by(l.id);
-                let r = ui.add_enabled(free.allowed(), egui::Button::new("Test fire"));
+                let r = ui_kit::btn_h(ui, "Test fire", free.allowed(), metrics::current().control_h);
                 if free.explain(r).on_hover_text("Fires the laser at this power without moving").clicked() {
                     self.be.call_toast("laser_test", json!({ "power": self.laser_power, "seconds": self.laser_secs }), "Test fire done");
                 }
@@ -147,11 +147,11 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                let r = ui.add_enabled(free.allowed(), egui::Button::new("CW").selected(a.spindle_cw).min_size(vec2(0.0, metrics::current().control_h)));
+                let r = ui_kit::choice_btn(ui, a.spindle_cw, "CW", free.allowed(), vec2(0.0, metrics::current().control_h));
                 if free.explain(r).on_hover_text("Spindle on, clockwise (M3)").clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.rpm }));
                 }
-                let r = ui.add_enabled(free.allowed(), egui::Button::new("CCW").selected(a.spindle_ccw).min_size(vec2(0.0, metrics::current().control_h)));
+                let r = ui_kit::choice_btn(ui, a.spindle_ccw, "CCW", free.allowed(), vec2(0.0, metrics::current().control_h));
                 if free.explain(r).on_hover_text("Spindle on, counter-clockwise (M4)").clicked() {
                     self.be.call("spindle", json!({ "state": "ccw", "rpm": self.rpm }));
                 }
@@ -198,13 +198,17 @@ impl App {
         let a = &m.status.accessories;
         section(ui, "Coolant");
         ui.horizontal(|ui| {
-            if ui.add_enabled(connected, egui::Button::new("Mist").selected(a.mist)).on_hover_text("Mist on (M7)").clicked() {
+            // The kit's buttons: the density's height, the check mark on
+            // what is on, and the shared disabled look (UX-L13).
+            let size = vec2(0.0, metrics::current().small_h);
+            let hint = |r: egui::Response, tip: &str| ui_kit::tip(r, if connected { tip } else { "Connect a machine first" });
+            if hint(ui_kit::choice_btn(ui, a.mist, "Mist", connected, size), "Mist on (M7)").clicked() {
                 self.be.call("coolant", json!({ "mist": true }));
             }
-            if ui.add_enabled(connected, egui::Button::new("Flood").selected(a.flood)).on_hover_text("Flood on (M8)").clicked() {
+            if hint(ui_kit::choice_btn(ui, a.flood, "Flood", connected, size), "Flood on (M8)").clicked() {
                 self.be.call("coolant", json!({ "flood": true }));
             }
-            if ui.add_enabled(connected, egui::Button::new("Coolant off")).on_hover_text("All coolant off (M9)").clicked() {
+            if hint(ui_kit::btn_sm(ui, "Coolant off", connected), "All coolant off (M9)").clicked() {
                 self.be.call("coolant", json!({ "flood": false, "mist": false }));
             }
             let now = match (a.mist, a.flood) {

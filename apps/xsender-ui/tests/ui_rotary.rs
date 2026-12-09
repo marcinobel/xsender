@@ -89,7 +89,7 @@ fn y_port_rotary_shows_an_a_row_and_four_axis_warning() {
     assert!(h.query_by_label("Jog A plus").is_none(), "no second A column");
     h.get_by_label_contains("A (Y port) work position -45.000 °");
     assert!(h.query_by_label_contains("Y work position").is_none());
-    h.get_by_label("Set A (Y port) zero");
+    h.get_by_label("Set 0 A (Y port)");
     // A Y-port key turns A (the daemon sends it to the Y motor) by the A step.
     clear(&h);
     h.get_by_label("Jog A (Y port) plus").click();

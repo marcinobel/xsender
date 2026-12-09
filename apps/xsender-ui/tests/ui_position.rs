@@ -44,12 +44,12 @@ fn units_badge_switches_and_converts_display() {
 #[test]
 fn a_axis_row_and_jog_buttons_appear_with_a_fourth_axis() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [0.0; 3])));
-    assert!(h.query_by_label("Set A zero").is_none());
+    assert!(h.query_by_label("Set 0 A").is_none());
     assert!(h.query_by_label("Jog A plus").is_none());
     let mut m = at([0.0; 3], [0.0; 3]);
     m.status.a = Some(90.0);
     set_status(&mut h, status(&m));
-    h.get_by_label("Set A zero").click();
+    h.get_by_label("Set 0 A").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "A" }));
     h.get_by_label("Jog A plus").click();
@@ -139,7 +139,7 @@ fn dro_editor_set_button_commits_and_escape_cancels() {
 fn zero_asks_first_when_that_option_is_on() {
     let mut h = harness(Tab::Control, status(&at([1.0, 2.0, 3.0], [-1.0, -2.0, -3.0])));
     patch_config(&mut h, json!({ "confirm_zero": true }));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     assert!(calls(&h, "zero").is_empty(), "no zero before the person agrees");
     // A centred dialog, so it also works from the keyboard on any tab.
@@ -149,7 +149,7 @@ fn zero_asks_first_when_that_option_is_on() {
     assert_eq!(last(&h, "zero"), json!({ "axes": "X" }));
     // Default (option off): one axis zeroes at once …
     patch_config(&mut h, json!({ "confirm_zero": false }));
-    h.get_by_label("Set Y zero").click();
+    h.get_by_label("Set 0 Y").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "Y" }));
     // … but Zero all always asks, and Cancel sends nothing.
@@ -185,7 +185,7 @@ fn confirm_zero_covers_the_zero_keys_and_cancel_sends_nothing() {
 #[test]
 fn zero_undo_restores_y_and_z_too() {
     let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
-    for (i, button, axis, was) in [(1, "Set Y zero", "y", 3.0), (2, "Set Z zero", "z", 1.5)] {
+    for (i, button, axis, was) in [(1, "Set 0 Y", "y", 3.0), (2, "Set 0 Z", "z", 1.5)] {
         let mut h = harness(Tab::Control, status(&m));
         h.get_by_label(button).click();
         h.run_steps(2);
@@ -288,7 +288,7 @@ fn home_row_homes_single_axes_and_corners_rapid() {
     h.get_by_label("Park").click();
     h.run_steps(2);
     last(&h, "park");
-    h.get_by_label("Go to XY zero").click();
+    h.get_by_label("Go to XY0").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto_zero"), json!({ "axes": "XY" }));
 }
@@ -310,7 +310,7 @@ fn work_offset_menu_selects_g55() {
 #[test]
 fn zero_and_typed_values_can_be_undone() {
     let mut h = harness(Tab::Control, status(&at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0])));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "X" }));
     h.get_by_label("X zeroed (was −12.400)");
@@ -336,7 +336,7 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
     // X reads −12.4 at machine −150: offset −137.6.
     let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     // The daemon zeroes X: the offset becomes the machine position.
     let mut zeroed = m.clone();
@@ -352,7 +352,7 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
     // Zero again, then jog X+5: the offer goes. (The old Undo would have
     // called the new spot −12.4 and moved zero by 5 mm.)
     set_status(&mut h, status(&m));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     set_status(&mut h, status(&zeroed));
     h.get_by_label("X zeroed (was −12.400)");
@@ -364,7 +364,7 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
 
     // Another work offset (G55) drops it too.
     set_status(&mut h, status(&m));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     h.get_by_label("X zeroed (was −12.400)");
     let mut g55 = m.clone();
@@ -374,7 +374,7 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
 
     // A job state change drops it, and a reconnect does.
     set_status(&mut h, status(&m));
-    h.get_by_label("Set Y zero").click();
+    h.get_by_label("Set 0 Y").click();
     h.run_steps(2);
     h.get_by_label("Y zeroed (was 3.000)");
     let mut loaded = m.clone();
@@ -382,7 +382,7 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
     set_status(&mut h, status(&loaded));
     assert!(h.query_by_label("Y zeroed (was 3.000)").is_none(), "a job state change drops the undo");
     set_status(&mut h, status(&m));
-    h.get_by_label("Set Z zero").click();
+    h.get_by_label("Set 0 Z").click();
     h.run_steps(2);
     let mut off = m.clone();
     off.connection.state = xsender_core::state::ConnState::Disconnected;
@@ -397,7 +397,7 @@ fn zero_undo_waits_while_zero_may_not_change() {
     m.job.state = xsender_core::state::JobState::Paused;
     m.job.pause_reason = Some(xsender_core::state::PauseReason::ToolChange { tool: 2, line: 9 });
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label("Set Z zero").click();
+    h.get_by_label("Set 0 Z").click();
     h.run_steps(2);
     h.get_by_label("Z zeroed (was 1.500)");
     // The controller holds: zero may not change, so Undo is off …
@@ -419,7 +419,7 @@ fn zero_controls_wait_while_a_job_runs() {
     m.status.state = "Run".into();
     m.job.state = xsender_core::state::JobState::Running;
     let mut h = harness(Tab::Control, status(&m));
-    for b in ["Set X zero", "Set Y zero", "Set Z zero", "Zero all", "Go to X0", "Go to XY zero", "Go to…", "Park", "Back left", "Home X", "Home all"] {
+    for b in ["Set 0 X", "Set 0 Y", "Set 0 Z", "Zero all", "Go to X0", "Go to XY0", "Go to…", "Park", "Back left", "Home X", "Home all"] {
         assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is disabled while a job runs");
     }
     // The read-out cannot be clicked into edit mode.
@@ -441,7 +441,7 @@ fn undo_and_typed_values_follow_the_controller_units() {
     let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
     let mut h = harness(Tab::Control, status(&m));
     controller_units(&h, Some("G20"));
-    h.get_by_label("Set X zero").click();
+    h.get_by_label("Set 0 X").click();
     h.run_steps(2);
     h.get_by_label("X zeroed (was −12.400)");
     clear(&h);
@@ -493,10 +493,10 @@ fn only_z_changes_at_a_tool_change() {
     st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
     let mut h = harness(Tab::Control, st);
     h.run_steps(2);
-    for b in ["Set X zero", "Set Y zero"] {
+    for b in ["Set 0 X", "Set 0 Y"] {
         assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is off at a tool change");
     }
-    assert!(!h.get_by_label("Set Z zero").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Set 0 Z").accesskit_node().is_disabled());
     // Zero all becomes Zero Z.
     assert!(h.query_by_label("Zero all").is_none());
     h.get_by_label("Zero Z").click();

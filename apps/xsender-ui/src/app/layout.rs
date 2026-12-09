@@ -7,7 +7,9 @@ use egui::{pos2, vec2, Align2, Id, Order, Pos2, Rect};
 /// Widest view toolbar; it is centred in the free view column.
 pub const TOOLBAR_W: f32 = 360.0;
 /// Narrow layout: the program and view row takes this share of the height.
-const NARROW_SPLIT: f32 = 0.42;
+/// The program card still shows Run, the progress and the fit check; the
+/// machine card gets the rest, so the jog pad starts in view (VD-12).
+const NARROW_SPLIT: f32 = 0.34;
 /// Narrow layout: the program and view row is never shorter than this.
 const NARROW_SPLIT_MIN: f32 = 260.0;
 /// Icons on the collapsed machine panel rail: "Show panel" and one per tab.
@@ -156,8 +158,10 @@ fn narrow(i: LayoutInput, top_bar: Rect, rail: Rect, status_bar: Rect, view: Rec
         machine,
         console: Rect::NOTHING,
         action_bar,
-        toast_anchor: pos2((f.min.x + f.max.x) / 2.0, action_bar.min.y - g),
-        toast_pivot: Align2::CENTER_BOTTOM,
+        // Under the toolbar like the wide layout: above the action bar they
+        // would cover the jog pad and the DRO (UX-L6).
+        toast_anchor: pos2(right, toolbar.max.y + g),
+        toast_pivot: Align2::RIGHT_TOP,
         banner_anchor: pos2((left + right) / 2.0, toolbar.max.y + g),
     }
 }

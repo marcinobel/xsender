@@ -74,7 +74,7 @@ fn tc(h: &mut Harness<'static, App>, steps: Value, done: Value) {
 #[test]
 fn a_running_job_disables_zero_motion_spindle_offsets_and_probe() {
     let mut h = loaded(Tab::Control, &running(), fits());
-    for b in ["Set X zero", "Zero all", "Home", "Home X", "Go to X0", "Go to…", "CW", "Work offset"] {
+    for b in ["Set 0 X", "Zero all", "Home", "Home X", "Go to X0", "Go to…", "CW", "Work offset"] {
         assert!(disabled(&h, b), "{b} is disabled while a job runs");
     }
     // Stopping the spindle never waits.
@@ -643,7 +643,7 @@ fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Tab, "Control").click();
     h.run_steps(2);
-    stops_work_over(&mut h, "Top bar", "1 setting changes are not applied", false);
+    stops_work_over(&mut h, "Top bar", "1 setting change is not applied", false);
 }
 
 #[test]

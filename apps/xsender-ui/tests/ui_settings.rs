@@ -120,7 +120,7 @@ fn leaving_with_changes_asks_first() {
     assert!(h.get_by_role_and_label(Role::TextInput, "Search settings").accesskit_node().is_disabled());
     // So does the page picker: leaving asks first.
     settings_page(&mut h, "General");
-    h.get_by_label("1 setting changes are not applied");
+    h.get_by_label("1 setting change is not applied");
     // Stay comes first and has the focus: Enter keeps the changes (UX-M12).
     assert!(h.get_by_label("Stay").is_focused());
     assert!(h.get_by_label("Stay").rect().min.x < h.get_by_label("Discard and leave").rect().min.x);
@@ -128,7 +128,7 @@ fn leaving_with_changes_asks_first() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::Tab, "Control").click();
     h.run_steps(2);
-    h.get_by_label("1 setting changes are not applied");
+    h.get_by_label("1 setting change is not applied");
     h.get_by_label("Stay").click();
     h.run_steps(2);
     assert_eq!(h.state().tab(), Tab::Settings);

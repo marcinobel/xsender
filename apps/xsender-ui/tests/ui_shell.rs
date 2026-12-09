@@ -266,7 +266,10 @@ fn rail_follows_the_state() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
     assert_eq!(h.state().rail_color(), T.ok);
     set_status(&mut h, status(&running()));
-    h.get_by_role_and_label(Role::Status, "Running 62 %");
+    // The pill reads (and announces) the state word only; the percent is in
+    // the chip next to it, once (VD-17, UX-L3).
+    h.get_by_role_and_label(Role::Status, "Running");
+    assert!(h.query_by_role_and_label(Role::Status, "Running 62 %").is_none());
     h.get_by_label("62 % · 00:03:10 left");
     assert_eq!(h.state().rail_color(), T.accent);
     set_status(&mut h, status(&machine("Alarm")));
@@ -501,8 +504,12 @@ fn narrow_layout_has_a_console_tab_and_a_pop_out_button() {
     h.run_steps(3);
     assert_eq!(h.state().tab(), Tab::Console);
     h.get_by_role_and_label(Role::TextInput, "Console command");
-    h.get_by_role_and_label(Role::Button, "Console").click();
+    // Pop out sits in the tab (the view toolbar has no Console button in
+    // this layout: it wrapped onto a row of its own, VD-10).
+    assert!(h.query_by_role_and_label(Role::Button, "Console").is_none());
+    h.get_by_role_and_label(Role::Button, "Pop out").click();
     h.run_steps(3);
+    assert!(h.state().console_popout(), "the console has its own window");
     assert!(h.query_by_role_and_label(Role::Tab, "Console").is_some());
 }
 
@@ -740,6 +747,9 @@ fn disconnected_positions_are_dimmed_and_marked_last_known() {
     h.get_by_label("Z last known machine position -35.016 mm");
     h.get_by_label("MPos (last known)");
     h.get_by_label("Last known machine position -190.000 -40.000 -35.016");
+    // Feed and spindle speed are old readings too (UX-L10).
+    h.get_by_label_contains("Last known feed");
+    h.get_by_label_contains("Last known spindle speed");
     // Connected again: plain names, no badge.
     let h = harness(Tab::Control, status(&machine("Idle")));
     assert!(h.query_by_label("Last known").is_none());

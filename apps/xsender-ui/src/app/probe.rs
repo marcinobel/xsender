@@ -173,7 +173,7 @@ impl App {
         ui.horizontal(|ui| {
             for k in ["z", "xyz", "xy", "x", "y"] {
                 let allowed = plate != "z_only" || k == "z";
-                let r = ui.add_enabled(allowed, egui::Button::selectable(self.probe_kind == k, k.to_uppercase()));
+                let r = ui_kit::choice_btn(ui, self.probe_kind == k, k.to_uppercase(), allowed, vec2(0.0, crate::theme::layout::current().small_h));
                 let r = if allowed { r } else { ui_kit::tip(r, "A Z puck only probes Z") };
                 if r.clicked() {
                     self.probe_kind = k.to_string();
@@ -194,7 +194,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let l = ui.label("Bit");
                     for (l, d) in BITS {
-                        if ui.selectable_label((self.probe_bit - d).abs() < 1e-6, *l).clicked() {
+                        if ui_kit::choice(ui, (self.probe_bit - d).abs() < 1e-6, l).clicked() {
                             self.probe_bit = *d;
                         }
                     }
@@ -210,7 +210,7 @@ impl App {
                 let l = ui.label(RichText::new(label).text_style(egui::TextStyle::Small).color(T.dim));
                 let dflt = defaults[key].as_f64().unwrap_or(0.0);
                 let mut v = pc[key].as_f64().unwrap_or(dflt);
-                if ui.add(egui::DragValue::new(&mut v).range(range).speed(0.0).suffix(" mm")).labelled_by(l.id).changed() {
+                if ui.add(egui::DragValue::new(&mut v).range(range).speed(0.0).max_decimals(3).suffix(" mm")).labelled_by(l.id).changed() {
                     self.cfg_set(json!({ "probe": { key: v } }));
                 }
                 if (v - dflt).abs() > 1e-9 {
@@ -241,7 +241,7 @@ impl App {
                 ] {
                     let l = ui.label(RichText::new(label).text_style(egui::TextStyle::Small));
                     let mut v = pc[key].as_f64().unwrap_or(0.0);
-                    let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.0).suffix(sfx)).labelled_by(l.id);
+                    let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.0).max_decimals(3).suffix(sfx)).labelled_by(l.id);
                     if r.changed() {
                         self.cfg_set(json!({ "probe": { key: v } }));
                     }
@@ -312,11 +312,8 @@ impl App {
                     let at = Rect::from_min_size(min, CORNER_BTN);
                     let on = self.probe_corner == *key;
                     let name = format!("Plate corner: {}", label.to_lowercase());
-                    let resp = ui.put(at, egui::Button::selectable(on, if on { RichText::new(*label).strong().color(T.accent) } else { RichText::new(*label) }));
+                    let resp = ui.put(at, |ui: &mut egui::Ui| ui_kit::choice_btn(ui, on, *label, true, CORNER_BTN));
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
-                    if on {
-                        ui.painter().rect_stroke(at, radius::SM, Stroke::new(1.5, T.accent), egui::StrokeKind::Inside);
-                    }
                     if resp.clicked() && !on {
                         self.probe_corner = key.to_string();
                         self.cfg_set(json!({ "probe": { "corner": key } }));

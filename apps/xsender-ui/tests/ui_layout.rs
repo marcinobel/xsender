@@ -276,8 +276,8 @@ fn jog_steps_and_set_zero_are_touch_sized() {
             }
         }
         for ax in ["X", "Y", "Z"] {
-            let r = rect_of(&h, &format!("Set {ax} zero"));
-            assert!(r.height() >= set0_h - 0.5, "{density}: Set {ax} zero {r:?} under {set0_h} high");
+            let r = rect_of(&h, &format!("Set 0 {ax}"));
+            assert!(r.height() >= set0_h - 0.5, "{density}: Set 0 {ax} {r:?} under {set0_h} high");
         }
         patch_config(&mut h, serde_json::json!({ "ui_density": "comfortable" }));
     }

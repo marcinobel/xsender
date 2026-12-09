@@ -5,7 +5,7 @@ use crate::theme::{self, card_frame, section, space, T};
 use crate::ui_kit::{self, btn, icons::Icon};
 use control::PendingUndo;
 use crate::viewport::{Scene, View, Viewport};
-use egui::{Align2, Color32, Id, Order, Rect, RichText, Stroke};
+use egui::{vec2, Align, Align2, Color32, Id, Layout, Order, Rect, RichText, Stroke};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -238,6 +238,10 @@ pub struct App {
     console_hist: Vec<String>,
     console_hist_pos: Option<usize>,
     console_popout: bool,
+    /// The reason the Control tab already gave once at its top this frame
+    /// (every motion group off for one reason, e.g. an alarm): the groups
+    /// skip their own line for it (UX-L7).
+    off_said: Option<String>,
     // Surfacing.
     surf: Value,
     /// The previewed surfacing program and its toolpath (the ghost layer).
@@ -477,6 +481,7 @@ impl App {
             console_hist: vec![],
             console_hist_pos: None,
             console_popout: false,
+            off_said: None,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
             surf_ghost: None,
             settings_search: String::new(),
@@ -571,6 +576,9 @@ impl App {
     }
     pub fn console_open(&self) -> bool {
         self.console_open
+    }
+    pub fn console_popout(&self) -> bool {
+        self.console_popout
     }
     pub fn jog_steps(&self) -> (f64, f64, f64) {
         (self.step, self.z_step, self.jog_feed)
@@ -996,7 +1004,12 @@ impl App {
                     let right = ui.max_rect().right();
                     if let Some(n) = &name {
                         toolbar_group(ui, "file", right, |ui| {
-                            ui.scope(|ui| {
+                            // As tall as the preset track, centred on it, so
+                            // the name sits on the controls' centre line
+                            // (VD-20).
+                            let h = theme::layout::current().small_h + 2.0 * space::XXS;
+                            ui.allocate_ui_with_layout(vec2(FILE_NOTE_W, h), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_height(h);
                                 ui.set_max_width(FILE_NOTE_W);
                                 ui.add(egui::Label::new(RichText::new(n).text_style(egui::TextStyle::Small).color(T.dim)).truncate());
                             });
@@ -1029,14 +1042,9 @@ impl App {
                     toolbar_group(ui, "options", right, |ui| {
                         ui.menu_button(RichText::new("View options").text_style(egui::TextStyle::Small), |ui| self.view_options(ui));
                     });
-                    if self.narrow {
-                        toolbar_group(ui, "console", right, |ui| {
-                            let r = ui_kit::choice(ui, self.console_popout, "Console");
-                            if ui_kit::tip(r, "Open the console in its own window").clicked() {
-                                self.console_popout = !self.console_popout;
-                            }
-                        });
-                    }
+                    // The narrow layout's console is a tab of the machine
+                    // card, with its own Pop out: no Console button here to
+                    // wrap onto a row of its own (VD-10).
                 });
             });
             let rect = resp.response.rect;
@@ -1054,7 +1062,7 @@ impl App {
         let mut pick = None;
         let r = egui::ComboBox::from_id_salt("view_preset").width(VIEW_PICKER_W).selected_text(RichText::new(shown).text_style(egui::TextStyle::Small)).show_ui(ui, |ui| {
             for (v, l) in VIEW_NAMES {
-                if ui.selectable_label(self.view.current == v, l).clicked() {
+                if ui_kit::menu_option(ui, self.view.current == v, l).clicked() {
                     pick = Some(v);
                 }
             }
@@ -1084,7 +1092,7 @@ impl App {
             ui.label("Lightweight shows");
             let lvl = cfg["vis_light_level"].as_str().unwrap_or("light").to_string();
             for (v, t) in [("light", "Box only"), ("off", "Nothing")] {
-                if ui.selectable_label(lvl == v, t).clicked() {
+                if ui_kit::choice(ui, lvl == v, t).clicked() {
                     self.cfg_set(json!({ "vis_light_level": v }));
                 }
             }

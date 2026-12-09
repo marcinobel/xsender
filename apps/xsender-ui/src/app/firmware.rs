@@ -105,7 +105,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::XS;
             for g in std::iter::once("All".to_string()).chain(groups.iter().cloned()) {
-                if ui.selectable_label(self.settings_group == g, RichText::new(&g).small()).clicked() {
+                if ui_kit::choice_btn(ui, self.settings_group == g, RichText::new(&g).small(), true, vec2(0.0, crate::theme::layout::current().small_h)).clicked() {
                     self.settings_group = g;
                 }
             }
@@ -171,8 +171,9 @@ impl App {
         // stays too), so Enter never throws the changes away (UX-M12).
         let id = egui::Id::unique("unsaved_settings");
         let resp = egui::Modal::new(id).backdrop_color(crate::theme::elevation::scrim()).show(ctx, |ui| {
-            ui.label(RichText::new(format!("{n} setting changes are not applied")).strong());
-            ui.label("Apply them to the machine, or throw them away?");
+            let (head, them) = if n == 1 { ("1 setting change is not applied".to_string(), "it") } else { (format!("{n} setting changes are not applied"), "them") };
+            ui.label(RichText::new(head).strong());
+            ui.label(format!("Apply {them} to the machine, or throw {them} away?"));
             ui.horizontal(|ui| {
                 let stay = ui_kit::btn_sm(ui, "Stay", true);
                 if ui_kit::newly_open(ui.ctx(), id) {
@@ -217,7 +218,7 @@ impl App {
         let mut new: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
             let row_h = ui.text_style_height(&egui::TextStyle::Body);
-            ui.add_sized(vec2(SETTING_KEY_W, row_h), egui::Label::new(RichText::new(format!("${key}")).monospace().small().color(if pending { T.warn } else { T.accent })));
+            ui.add_sized(vec2(SETTING_KEY_W, row_h), egui::Label::new(RichText::new(format!("${key}")).text_style(crate::theme::ty::mono_small()).color(if pending { T.warn } else { T.accent })));
             ui.allocate_ui_with_layout(vec2(SETTING_NAME_W, row_h), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(SETTING_NAME_W);
                 ui.add(egui::Label::new(RichText::new(&name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(&name));
@@ -257,7 +258,7 @@ impl App {
                     let i = as_num as usize;
                     let r = egui::ComboBox::from_id_salt(("fw_radio", key)).selected_text(opts.get(i).cloned().unwrap_or_else(|| shown.clone())).show_ui(ui, |ui| {
                         for (j, o) in opts.iter().enumerate() {
-                            if ui.selectable_label(i == j, o).clicked() {
+                            if ui_kit::menu_option(ui, i == j, o.as_str()).clicked() {
                                 new = Some(j.to_string());
                             }
                         }
@@ -379,7 +380,7 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.axis_test_step).range(0.1..=100.0).speed(0.5).suffix(unit)).labelled_by(l.id);
                     for (t, s) in [(format!("{axis}−"), -1.0), (format!("{axis}+"), 1.0)] {
                         let label = format!("Test jog {t}");
-                        let r = ui.add_enabled(jog.allowed(), egui::Button::new(t));
+                        let r = ui_kit::btn_sm(ui, t, jog.allowed());
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, jog.allowed(), &label));
                         if jog.explain(r).clicked() {
                             let d = self.axis_test_step * s;

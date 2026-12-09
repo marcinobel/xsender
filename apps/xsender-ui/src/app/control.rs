@@ -216,9 +216,6 @@ const GOTO_FIELD_W: f32 = 70.0;
 const ZERO_ALL_W: f32 = 96.0;
 /// Width of a machine-corner button in the 2×2 corner grid.
 const CORNER_W: f32 = 104.0;
-/// From this body width on (the stacked layout's full-width card) the DRO
-/// rows are centred in their block instead of packed left.
-const DRO_CENTRE_MIN_W: f32 = 600.0;
 /// Width of the work offset picker.
 const WCS_COMBO_W: f32 = 78.0;
 /// Icon size inside buttons.
@@ -325,17 +322,18 @@ pub(super) fn outline_btn(ui: &mut Ui, icon: Option<Icon>, text: &str, name: &st
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(size, sense);
     if ui.is_rect_visible(rect) {
-        let (_, off_fg, off_edge) = ui_kit::disabled_look();
-        let fg = if enabled { color } else { off_fg };
-        let edge = if enabled { color } else { off_edge.color };
-        let fill = match (enabled, r.is_pointer_button_down_on(), r.hovered()) {
-            (false, ..) => Color32::TRANSPARENT,
-            (true, true, _) => T.pressed,
-            (true, false, true) => T.hover,
+        let fg = if enabled { color } else { ui_kit::disabled_look().1 };
+        let fill = match (r.is_pointer_button_down_on(), r.hovered()) {
+            (true, _) => T.pressed,
+            (false, true) => T.hover,
             _ => Color32::TRANSPARENT,
         };
         let p = ui.painter();
-        p.rect(rect, radius::SM, fill, Stroke::new(1.5, edge), StrokeKind::Inside);
+        if enabled {
+            p.rect(rect, radius::SM, fill, Stroke::new(1.5, color), StrokeKind::Inside);
+        } else {
+            ui_kit::disabled_edge(p, rect);
+        }
         let font = egui::TextStyle::Button.resolve(ui.style());
         let galley = p.layout_no_wrap(text.to_string(), font, fg);
         let icon_w = if icon.is_some() { BTN_ICON + space::XS } else { 0.0 };
@@ -352,23 +350,33 @@ pub(super) fn outline_btn(ui: &mut Ui, icon: Option<Icon>, text: &str, name: &st
 /// A neutral button with an icon before its text and an accessible name
 /// (the motion row: Go to X0, Park, Home X).
 pub(super) fn icon_text_btn(ui: &mut Ui, icon: Icon, text: &str, name: &str, enabled: bool) -> Response {
+    icon_text_btn_w(ui, icon, text, name, enabled, 0.0)
+}
+
+/// `icon_text_btn` at least `w` wide, icon and text centred together (the
+/// machine corners, VD-16).
+pub(super) fn icon_text_btn_w(ui: &mut Ui, icon: Icon, text: &str, name: &str, enabled: bool, w: f32) -> Response {
     let id = egui::IdSalt::new(("icon_text_btn", icon_key(icon)));
     let label = if enabled { RichText::new(text) } else { RichText::new(text).color(T.dim) };
-    let atoms = (egui::Atom::custom(id, vec2(BTN_ICON, BTN_ICON)), label);
+    // The icon's atom carries the gap after it, so the growing atoms that
+    // centre the pair add no gaps of their own.
+    let atoms = (egui::Atom::grow(), egui::Atom::custom(id, vec2(BTN_ICON + space::XS, BTN_ICON)), label, egui::Atom::grow());
     let r = ui
         .scope(|ui| {
             // The shared disabled look instead of egui's fade.
             ui.visuals_mut().disabled_alpha = 1.0;
             ui.add_enabled_ui(enabled, |ui| {
-                let mut b = egui::Button::new(atoms).min_size(vec2(0.0, metrics::current().motion_h));
+                let mut b = egui::Button::new(atoms).gap(0.0).min_size(vec2(w, metrics::current().motion_h));
                 if !enabled {
-                    let (fill, _, stroke) = ui_kit::disabled_look();
-                    b = b.fill(fill).stroke(stroke);
+                    b = b.fill(ui_kit::disabled_look().0).stroke(Stroke::NONE);
                 }
                 let r = b.atom_ui(ui);
                 if let Some(rect) = r.rect(id) {
                     let c = if enabled { T.text } else { T.dim };
-                    icons::paint(ui.painter(), rect, icon, c);
+                    icons::paint(ui.painter(), Rect::from_min_size(rect.min, vec2(BTN_ICON, BTN_ICON)), icon, c);
+                }
+                if !enabled {
+                    ui_kit::disabled_edge(ui.painter(), r.response.rect);
                 }
                 r.response
             })
@@ -809,6 +817,18 @@ impl App {
     }
 
     pub(super) fn tab_control(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        // Set 0, Go to, Home, jogging and the spindle switch all off for one
+        // reason (an alarm): say it once, here, not under each group (UX-L7).
+        // Disconnected, the Connect card above already says it.
+        let (zero, free, jog) = (gate::can_set_zero(m), gate::machine_free(m), gate::can_jog(m));
+        let shared = [&zero, &free, &jog].iter().all(|g| !g.allowed() && g.reason() == free.reason());
+        self.off_said = None;
+        if shared {
+            if m.connection.state == ConnState::Connected {
+                ui_kit::off_line(ui, "Set 0, Go to, Home, jogging and the spindle are off", free.reason());
+            }
+            self.off_said = Some(free.reason().to_string());
+        }
         self.position_header(ui, m);
         self.dro_block(ui, m);
         self.coordinate_row(ui, m);
@@ -822,6 +842,15 @@ impl App {
         }
         self.spindle_panel(ui, m);
         self.coolant_panel(ui, m);
+        self.off_said = None;
+    }
+
+    /// `ui_kit::off_line`, unless the Control tab already gave this reason
+    /// at its top this frame.
+    pub(super) fn off_line_once(&self, ui: &mut Ui, what: &str, reason: &str) {
+        if self.off_said.as_deref() != Some(reason) {
+            ui_kit::off_line(ui, what, reason);
+        }
     }
 
     /// "POSITION", units (mm | in), the Big DRO toggle, and the work offset
@@ -854,7 +883,7 @@ impl App {
                             Some(o) => format!("{n}  X{:.1} Y{:.1} Z{:.1}", o[0] / unit, o[1] / unit, o[2] / unit),
                             None => n.to_string(),
                         };
-                        if ui.selectable_label(wcs == *n, text).clicked() {
+                        if ui_kit::menu_option(ui, wcs == *n, text).clicked() {
                             self.offsets_changed_here();
                             self.be.call("wcs_select", json!({ "wcs": i + 1 }));
                         }
@@ -880,12 +909,11 @@ impl App {
             .inner_margin(egui::Margin { left: (space::S + DRO_EDGE_W) as i8, right: space::S as i8, top: space::XS as i8, bottom: space::S as i8 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let lead = self.dro_lead(ui);
                 // State badges on their own line, so the captions stay on
                 // their columns.
                 if stale || y_port {
                     ui.horizontal(|ui| {
-                        ui.add_space(lead + DRO_LETTER_W + ui.spacing().item_spacing.x);
+                        ui.add_space(DRO_LETTER_W + ui.spacing().item_spacing.x);
                         if stale {
                             let r = ui_kit::badge(ui, LAST_KNOWN, T.warn);
                             ui_kit::tip(r, "Not connected: these are the last positions the controller reported. They can be wrong after a reset, a power cycle or a move by hand.");
@@ -902,8 +930,8 @@ impl App {
                 ui.horizontal(|ui| {
                     let caption = |t: &str| RichText::new(t).text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6);
                     let gap = ui.spacing().item_spacing.x;
-                    ui.add_space(lead + DRO_LETTER_W + gap);
-                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width() - lead, gap) };
+                    ui.add_space(DRO_LETTER_W + gap);
+                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width(), gap) };
                     let h = ui.text_style_height(&ty::caption());
                     ui.allocate_ui_with_layout(vec2(value_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.set_min_width(value_w);
@@ -914,7 +942,7 @@ impl App {
                     }
                 });
                 for i in 0..n {
-                    self.dro_row(ui, m, i, dec, lead);
+                    self.dro_row(ui, m, i, dec);
                 }
             });
         // The state colour as the block's left edge.
@@ -924,20 +952,8 @@ impl App {
         ui.painter().rect_filled(edge, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, ui_kit::tone_color(tone));
     }
 
-    /// Space before the DRO rows: they are centred in a wide block (the
-    /// stacked layout), packed left otherwise.
-    fn dro_lead(&self, ui: &Ui) -> f32 {
-        let avail = ui.available_width();
-        if self.big_dro || avail < DRO_CENTRE_MIN_W {
-            return 0.0;
-        }
-        let gap = ui.spacing().item_spacing.x;
-        let row = DRO_LETTER_W + gap + DRO_VALUE_MAX_W + gap + DRO_MACHINE_W + gap + set0_size().x;
-        ((avail - row) / 2.0).max(0.0).floor()
-    }
-
     /// One DRO row, or its editor while a value is being typed.
-    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize, lead: f32) {
+    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize) {
         let cfg = self.cfg();
         let ax = AXES[i];
         let zero = gate::can_set_zero_axis(m, ax);
@@ -963,7 +979,6 @@ impl App {
         let stale = m.connection.state != ConnState::Connected;
         let row = ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.add_space(lead);
                 self.axis_letter(ui, m, i);
                 if editing {
                     self.dro_editor(ui, m, i, scale);
@@ -974,7 +989,7 @@ impl App {
                 let value_w = if self.big_dro {
                     ui.available_width()
                 } else {
-                    dro_value_w(ui.available_width() - lead, ui.spacing().item_spacing.x)
+                    dro_value_w(ui.available_width(), ui.spacing().item_spacing.x)
                 };
                 self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &zero, stale);
                 if !self.big_dro {
@@ -1016,15 +1031,15 @@ impl App {
         let free = gate::machine_free(m);
         let zero = gate::can_set_zero_axis(m, ax);
         r.context_menu(|ui| {
-            if i < 3 && !y_port_row && free.explain(ui.add_enabled(free.allowed(), egui::Button::new(format!("Home {ax}")))).clicked() {
+            if i < 3 && !y_port_row && free.explain(ui_kit::menu_item(ui, format!("Home {ax}"), free.allowed())).clicked() {
                 self.be.call("home", json!({ "axes": ax }));
                 ui.close();
             }
-            if zero.explain(ui.add_enabled(zero.allowed(), egui::Button::new(format!("Set {ax} zero")))).clicked() {
+            if zero.explain(ui_kit::menu_item(ui, format!("Set {ax} zero"), zero.allowed())).clicked() {
                 self.zero_request(m, Some(ax));
                 ui.close();
             }
-            if free.explain(ui.add_enabled(free.allowed(), egui::Button::new(format!("Go to {ax}0")))).clicked() {
+            if free.explain(ui_kit::menu_item(ui, format!("Go to {ax}0"), free.allowed())).clicked() {
                 self.be.call("goto_zero", json!({ "axes": ax }));
                 ui.close();
             }
@@ -1079,11 +1094,12 @@ impl App {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
     }
 
-    /// "Set 0": accent outline with a crosshair, named "Set X zero".
+    /// "Set 0": accent outline with a crosshair, named "Set 0 X" – the
+    /// visible label first, so voice control finds it (WCAG 2.5.3, UX-L2).
     /// `ax` is the axis the zero goes to; `name` is what the row is called
     /// ("A (Y port)" for a Y-port rotary).
     fn set0_btn(&mut self, ui: &mut Ui, m: &MachineState, ax: &str, name: &str, zero: &Gate) {
-        let r = outline_btn(ui, Some(Icon::Crosshair), "Set 0", &format!("Set {name} zero"), T.accent, set0_size(), zero.allowed());
+        let r = outline_btn(ui, Some(Icon::Crosshair), "Set 0", &format!("Set 0 {name}"), T.accent, set0_size(), zero.allowed());
         let r = if zero.allowed() { ui_kit::tip(r, format!("Make the current {name} position work zero")) } else { zero.explain(r) };
         if r.clicked() {
             self.zero_request(m, Some(ax));
@@ -1106,8 +1122,7 @@ impl App {
             ed.focused = true;
             r.request_focus();
         }
-        let set = egui::Button::new(RichText::new(format!("Set {ax}")).color(T.on_accent)).fill(T.accent_fill).min_size(set0_size());
-        let set = ui.add(set);
+        let set = ui_kit::tone_btn_styled(ui, &format!("Set {ax}"), Tone::Primary, true, set0_size(), egui::TextStyle::Button);
         let enter = r.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
         let escape = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
         if enter || set.clicked() {
@@ -1148,7 +1163,7 @@ impl App {
         });
         // The reason, readable without hover (touch, gloves).
         if !zero.allowed() {
-            ui_kit::off_line(ui, "Set 0 and Zero all are off", zero.reason());
+            self.off_line_once(ui, "Set 0 and Zero all are off", zero.reason());
         } else if tool_change {
             ui_kit::off_line(ui, "Set 0 for X and Y is off", gate::ONLY_Z_AT_TOOL_CHANGE);
         }
@@ -1160,10 +1175,10 @@ impl App {
         let free = gate::machine_free(m);
         section(ui, "Go to");
         if !free.allowed() {
-            ui_kit::off_line(ui, "Go to, Park and Home are off", free.reason());
+            self.off_line_once(ui, "Go to, Park and Home are off", free.reason());
         }
         ui.horizontal_wrapped(|ui| {
-            for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY zero")] {
+            for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
                 let r = free.explain(icon_text_btn(ui, Icon::Target, text, name, free.allowed()));
                 let r = if free.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
                 if r.clicked() {
@@ -1192,7 +1207,8 @@ impl App {
                 egui::Grid::new("corners").spacing(vec2(space::S, space::XS)).show(ui, |ui| {
                     for row in [[("back_left", "Back left"), ("back_right", "Back right")], [("front_left", "Front left"), ("front_right", "Front right")]] {
                         for (c, l) in row {
-                            let r = ui_kit::btn_sized(ui, l, corner.allowed(), vec2(CORNER_W, metrics::current().motion_h));
+                            // A Go action like Park: the target icon (VD-16).
+                            let r = icon_text_btn_w(ui, Icon::Target, l, l, corner.allowed(), CORNER_W);
                             let r = corner.explain(r);
                             let r = if corner.allowed() { ui_kit::tip(r, "Rapid to this machine corner at safe height") } else { r };
                             if r.clicked() {
@@ -1207,8 +1223,9 @@ impl App {
                 }
             });
         });
+        // Every section caption on its own line above its group (VD-18).
+        section(ui, "Home");
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("HOME").text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6));
             for (axes, text, name) in [("X", "X", "Home X"), ("Y", "Y", "Home Y"), ("Z", "Z", "Home Z"), ("", "All", "Home all")] {
                 let r = free.explain(icon_text_btn(ui, Icon::Home, text, name, free.allowed()));
                 if r.clicked() {

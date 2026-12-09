@@ -12,17 +12,17 @@ Button "3D" [564 74 612 102] on
 Button "Top" [614 74 652 102] not on
 Button "Front" [654 74 700 102] not on
 Button "Left" [702 74 740 102] not on
-Button "Right" [742 74 788 102] not on
+Button "Right" [742 74 790 102] not on
 Button "Zoom out" [814 76 838 100]
 Button "Zoom in" [846 76 870 100]
 Button "Fit" [878 74 910 102]
 Button "View options" [932 74 1016 102]
 Tab "Control" [1258 82 1302 110]
 Tab "Probe" [1308 82 1346 110]
-Tab "Macros" [1352 82 1398 110]
-Tab "Tools" [1404 82 1438 110]
-Tab "Settings" [1444 82 1494 110]
-Tab "Machine info" [1500 82 1528 110]
+Tab "Macros" [1350 82 1396 110]
+Tab "Tools" [1400 82 1436 110]
+Tab "Settings" [1440 82 1492 110]
+Tab "Machine info" [1498 82 1526 110]
 Button "Hide panel" [1552 84 1576 108]
 ComboBox "Settings page" [1258 124 1408 152]
 TextInput "Search settings" [1416 124 1576 152]
