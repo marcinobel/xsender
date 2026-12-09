@@ -106,16 +106,34 @@ pub(super) fn goes_back(strategy: &str) -> bool {
 /// Why the plate cannot be used at this tool change: the job works in
 /// inches, probing switches the controller to mm, and with Pause or Run
 /// code nothing puts inches back before the job goes on.
-pub(super) const INCH_PROBE: &str = "This job works in inches and probing switches the controller to mm, which Pause and Run code do not undo. Zero Z by hand instead";
+pub(super) const INCH_PROBE: &str = "Inch job – probing would leave it in mm. Zero Z by hand";
 /// The same for a job in relative mode (G91): probing ends in G90.
-pub(super) const RELATIVE_PROBE: &str = "This job moves in relative mode (G91) and probing ends in absolute mode (G90), which Pause and Run code do not undo. Zero Z by hand instead";
+pub(super) const RELATIVE_PROBE: &str = "Relative-mode job (G91) – probing would leave it in G90. Zero Z by hand";
 /// Why "I changed the tool" waits.
 pub(super) const SPINDLE_ON: &str = "Stop the spindle first";
+/// Why the probe, zero and step buttons wait: a helper step (or Continue)
+/// sends several commands in a row, and the controller can read Idle
+/// between them.
+pub(super) const TC_STEP_BUSY: &str = "Wait for the tool-change step to finish";
+/// Why Continue waits with Pause or Run code until Z is set.
+pub(super) const Z_NOT_SET: &str = "Set Z for the new tool first, or confirm in the tool-change card that Z is unchanged";
+/// What the card says while the helper's state is not known yet.
+pub(super) const TC_CHECKING: &str = "Checking the tool-change steps…";
 
-/// The spindle (or laser) is on, as the controller reports it.
+/// The spindle (or laser) is on, as the controller reports it: the `A:`
+/// field (S or C). The rpm in `FS:` is not used: grblHAL reports 0 there
+/// when the spindle is off (`report.c`), but without the `FS:` field
+/// (`$10`, or a spindle without speed control, which reports `F:` only) the
+/// last rpm stays in the snapshot, and "I changed the tool" would stay off
+/// for good.
 pub(super) fn spindle_on(m: &MachineState) -> bool {
     let a = &m.status.accessories;
-    a.spindle_cw || a.spindle_ccw || m.status.spindle_rpm > 0.0
+    a.spindle_cw || a.spindle_ccw
+}
+
+/// The helper's list under `key` ("steps" or "done").
+fn names(t: &Value, key: &str) -> Vec<String> {
+    serde_json::from_value(t[key].clone()).unwrap_or_default()
 }
 
 fn refresh(s: &mut Shared, _: &Value) {
@@ -136,9 +154,10 @@ impl App {
             self.tc_key = key;
             self.tc_fetched = None;
             // A new tool change opens with its steps shown and without an
-            // earlier change's "Skip the steps…" answer.
+            // earlier change's "Skip the steps…" or "Z is unchanged" answer.
             self.tc_small = false;
             self.tc_force_ask = None;
+            self.tc_z_ask = None;
             self.be.shared.lock().unwrap().slots.remove("tc");
         }
         let Some((tool, line)) = key else { return };
@@ -160,17 +179,45 @@ impl App {
         self.be.shared.lock().unwrap().slots.get("tc").filter(|t| tc_matches(t, *tool, *line)).cloned()
     }
 
+    /// A helper step or Continue is still being sent.
+    pub(super) fn tc_step_busy(&self) -> bool {
+        self.be.busy("toolchange_step") || self.be.busy("toolchange_continue")
+    }
+
     /// Whether the job may go on from the tool change: the helper's steps
-    /// are done and nothing is still being sent. Until the helper's state is
-    /// known the answer is no.
+    /// are done, Z is set for the new tool (with Pause or Run code, which
+    /// do not set it themselves, see `tc_z_left`) and nothing is still being
+    /// sent. Until the helper's state is known the answer is no.
     pub(super) fn tc_gate(&self, m: &MachineState) -> Gate {
-        if self.be.busy("toolchange_step") || self.be.busy("toolchange_continue") {
-            return Gate::closed("Wait for the tool-change step to finish");
+        if self.tc_step_busy() {
+            return Gate::closed(TC_STEP_BUSY);
         }
         match self.tc_status(m) {
-            Some(t) => gate::tc_ready(&t),
-            None => Gate::closed("Checking the tool-change steps…"),
+            Some(t) => {
+                let g = gate::tc_ready(&t);
+                if g.allowed() && self.tc_z_left(&t) { Gate::closed(Z_NOT_SET) } else { g }
+            }
+            None => Gate::closed(TC_CHECKING),
         }
+    }
+
+    /// With Pause or Run code the helper has no Z step and the job goes on
+    /// from where the tool is: until Z is set for the new tool (the card's
+    /// plate or zero by hand, or Zero Z on Control – all mark `set_z`),
+    /// going on would cut with the old tool's Z. The re-zero strategies
+    /// guard this with their own steps.
+    pub(super) fn tc_z_left(&self, t: &Value) -> bool {
+        !goes_back(&self.tc_strategy(t)) && !names(t, "done").iter().any(|d| d == "set_z")
+    }
+
+    /// Whether probing or a zero may start at a tool change: the controller
+    /// is idle and no helper step is still being sent (its commands could
+    /// mix with the probe's or the zero's).
+    pub(super) fn tc_probe_or_zero_gate(&self, m: &MachineState) -> Gate {
+        if gate::tool_change_pause(m) && self.tc_step_busy() {
+            return Gate::closed(TC_STEP_BUSY);
+        }
+        Gate::open()
     }
 
     /// The strategy of the current tool change: the helper's own answer,
@@ -179,8 +226,7 @@ impl App {
         if let Some(s) = t["strategy"].as_str() {
             return s.to_string();
         }
-        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
-        if steps.iter().any(|s| s != "change") {
+        if names(t, "steps").iter().any(|s| s != "change") {
             return "standard".into();
         }
         self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string()
@@ -286,6 +332,14 @@ impl App {
         }
     }
 
+    /// Zeroes Z here through the helper (`G10 L20 P0 Z0`), which marks its
+    /// Set Z step done – for the card's paper method and for Zero Z and
+    /// Set 0 Z on Control at a tool change.
+    pub(super) fn tc_zero_here(&mut self) {
+        self.offsets_changed_here();
+        self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
+    }
+
     /// Leaves the tool change and lets the job go on.
     pub(super) fn continue_job(&self) {
         self.be.call_then("toolchange_continue", json!({}), None, Some(refresh));
@@ -302,6 +356,7 @@ impl App {
     pub(super) fn toolchange_card(&mut self, ctx: &egui::Context, m: &MachineState) {
         let Some(PauseReason::ToolChange { tool, line }) = m.job.pause_reason.clone().filter(|_| gate::tool_change_pause(m)) else {
             self.tc_force_ask = None;
+            self.tc_z_ask = None;
             return;
         };
         if self.tc_small {
@@ -364,12 +419,10 @@ impl App {
 
     fn toolchange_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, tool: u32, line: usize) {
         let t = self.tc_status(m).unwrap_or(json!({}));
-        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
-        let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
-        let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
+        let (steps, done) = (names(&t, "steps"), names(&t, "done"));
         // The steps move the machine (or set Z): only while it is idle and
         // no step is still running.
-        let step_gate = if busy { Gate::closed("Wait for the tool-change step to finish") } else { gate::controller_idle(m) };
+        let step_gate = if self.tc_step_busy() { Gate::closed(TC_STEP_BUSY) } else { gate::controller_idle(m) };
         let can_step = step_gate.allowed();
         ui.horizontal(|ui| {
             let h = ui.label(RichText::new(format!("Tool change · T{tool} · line {line}")).text_style(ty::title()).color(T.warn));
@@ -421,15 +474,17 @@ impl App {
                         self.tc_stop_spindle(ui, m);
                     }
                     if s == "set_z" && step_gate.explain(ui_kit::btn_sm(ui, "Zero Z here (paper method)", can_step)).clicked() {
-                        self.offsets_changed_here();
-                        self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
+                        self.tc_zero_here();
                     }
                 }
             });
         } else if !steps.is_empty() {
             ui.add_space(space::S);
-            ui.label(RichText::new("All steps done.").color(T.ok));
-            if !goes_back(&self.tc_strategy(&t)) {
+            if goes_back(&self.tc_strategy(&t)) {
+                ui.label(RichText::new("All steps done.").color(T.ok));
+            } else {
+                // Pause and Run code: the change is done, Z is not yet.
+                ui.label(RichText::new("✓ Tool changed.").color(T.ok));
                 self.tc_set_z_block(ui, m, &t, &step_gate);
             }
         }
@@ -464,14 +519,15 @@ impl App {
     /// the card offers the plate (when it is safe, see `tc_plate_gate`) and
     /// a zero by hand. Both set only Z.
     fn tc_set_z_block(&mut self, ui: &mut egui::Ui, m: &MachineState, t: &Value, step_gate: &Gate) {
-        let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
         ui.add_space(space::S);
         let h = ui.label(RichText::new("Set Z for the new tool").text_style(ty::title()));
         ui_kit::a11y::heading_named(&h, 3, "Set Z for the new tool");
-        if done.iter().any(|d| d == "set_z") {
-            ui.label(RichText::new("✓ Z is set for the new tool.").color(T.ok));
+        if self.tc_z_left(t) {
+            // Only these buttons (and Zero Z on Control) tick the step: the
+            // Probe tab sets Z too, but the helper does not see it.
+            ui.label("The job does not do this for you. Put the touch plate on the work and probe here, or zero Z by hand.");
         } else {
-            ui.label("The job does not do this for you. Put the touch plate on the work and probe, or zero Z by hand. The Probe tab works here too (Z only).");
+            ui.label(RichText::new("✓ Z is set for the new tool.").color(T.ok));
         }
         let plate = if step_gate.allowed() { self.tc_plate_gate(m) } else { step_gate.clone() };
         ui.horizontal_wrapped(|ui| {
@@ -480,8 +536,7 @@ impl App {
                 self.be.call_then("toolchange_step", json!({ "step": "probe_plate" }), None, Some(refresh));
             }
             if step_gate.explain(ui_kit::btn_sm(ui, "Zero Z here (paper method)", step_gate.allowed())).clicked() {
-                self.offsets_changed_here();
-                self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
+                self.tc_zero_here();
             }
         });
         if step_gate.allowed() && !plate.allowed() {
@@ -489,12 +544,13 @@ impl App {
         }
     }
 
-    /// Continue job, the skip question and Stop job.
+    /// Continue job, the skip questions and Stop job. While the helper's
+    /// state is not known it says so, and nothing about what Continue does.
     fn toolchange_foot(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let t = self.tc_status(m).unwrap_or(json!({}));
-        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
-        let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
-        let step_gate = if busy { Gate::closed("Wait for the tool-change step to finish") } else { gate::controller_idle(m) };
+        let known = self.tc_status(m);
+        let t = known.clone().unwrap_or(json!({}));
+        let steps = names(&t, "steps");
+        let step_gate = if self.tc_step_busy() { Gate::closed(TC_STEP_BUSY) } else { gate::controller_idle(m) };
         let can_step = step_gate.allowed();
         let go = match self.go_on(m) {
             GoOn::ToolChange(g) => g,
@@ -502,24 +558,35 @@ impl App {
         };
         ui.separator();
         let ready = gate::tc_ready(&t).allowed();
-        // What Continue really does, per strategy (see `goes_back`).
-        let next = match self.tc_strategy(&t).as_str() {
-            _ if !steps.is_empty() && !ready => "Finish the steps above before the job goes on.",
-            s if goes_back(s) => "The job goes back to where it stopped and goes on.",
-            "code" => "Your after-change code runs, then the job goes on from where the tool is then, with the spindle as it is. Set Z for the new tool first.",
-            _ => "The job goes on from where the tool is now, with the spindle as it is now. Set Z for the new tool first.",
+        let steps_left = !steps.is_empty() && !ready;
+        let z_left = known.is_some() && ready && self.tc_z_left(&t);
+        if known.is_some() {
+            // What Continue really does, per strategy (see `goes_back`).
+            let set_z = if z_left { " Set Z for the new tool first." } else { "" };
+            let next = match self.tc_strategy(&t).as_str() {
+                _ if steps_left => "Finish the steps above before the job goes on.".to_string(),
+                s if goes_back(s) => "The job goes back to where it stopped and goes on.".to_string(),
+                "code" => format!("Your after-change code runs, then the job goes on from where the tool is then, with the spindle as it is.{set_z}"),
+                _ => format!("The job goes on from where the tool is now, with the spindle as it is now.{set_z}"),
+            };
+            ui.label(RichText::new(next).text_style(egui::TextStyle::Small).color(T.dim));
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let r = ui.label(RichText::new(TC_CHECKING).text_style(egui::TextStyle::Small));
+                ui_kit::a11y::live(&r, false);
+            });
+        }
+        let key = match m.job.pause_reason {
+            Some(PauseReason::ToolChange { tool, line }) => Some((tool, line)),
+            _ => None,
         };
-        ui.label(RichText::new(next).text_style(egui::TextStyle::Small).color(T.dim));
         ui.horizontal_wrapped(|ui| {
             let r = ui_kit::tone_btn(ui, "Continue job", Tone::Ok, go.allowed());
             if go.explain(r).clicked() {
                 self.continue_job();
             }
-            let key = match m.job.pause_reason {
-                Some(PauseReason::ToolChange { tool, line }) => Some((tool, line)),
-                _ => None,
-            };
-            if !ready {
+            if steps_left {
                 if self.tc_force_ask.is_some() && self.tc_force_ask == key {
                     ui.label(RichText::new("Z may be wrong for the new tool.").text_style(egui::TextStyle::Small).color(T.err));
                     // Not while a step still runs: a forced continue would
@@ -531,12 +598,31 @@ impl App {
                 } else if ui_kit::btn_sm(ui, "Skip the steps…", true).clicked() {
                     self.tc_force_ask = key;
                 }
+            } else if z_left {
+                // Pause and Run code: going on without setting Z is a
+                // deliberate second step, like "Skip the steps…".
+                if self.tc_z_ask.is_some() && self.tc_z_ask == key {
+                    ui.label(RichText::new("Only if the new tool cuts at the old tool's Z.").text_style(egui::TextStyle::Small).color(T.err));
+                    let g = if go.reason() == Z_NOT_SET { step_gate.clone() } else { go.clone() };
+                    if g.explain(ui_kit::btn_sm(ui, "Z is unchanged – go on", g.allowed())).clicked() {
+                        self.tc_z_ask = None;
+                        self.continue_job();
+                    }
+                } else if ui_kit::btn_sm(ui, "Z is unchanged…", true).clicked() {
+                    self.tc_z_ask = key;
+                }
             }
             ui.add_space(space::M);
             if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
                 self.be.call("job_stop", json!({}));
             }
         });
+        // Why Continue is off, readable without hover, unless the line
+        // above already says it (UX-V1, VD L-3).
+        let said = known.is_none() || steps_left || z_left;
+        if !go.allowed() && !said {
+            ui_kit::off_line(ui, "Continue is off", go.reason());
+        }
     }
 
     /// One dot per step: filled when done, ringed for the current one.

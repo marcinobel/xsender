@@ -81,6 +81,8 @@ fn laser_mode_power_and_test_fire() {
     show(&mut h, "Laser off");
     h.get_by_label("Power").set_value_accesskit(40.0);
     h.run_steps(2);
+    // A stray drag does not change how hard the laser fires (UX N-L5).
+    drag_field(&mut h, "Power");
     h.get_by_label("Laser on").click();
     h.run_steps(2);
     assert_eq!(last(&h, "spindle"), json!({ "state": "cw", "rpm": 40.0 }));

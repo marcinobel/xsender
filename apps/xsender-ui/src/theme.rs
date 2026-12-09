@@ -506,6 +506,10 @@ pub mod layout {
         pub set0: Vec2,
         /// Narrowest jog step button (Shop floor: a gloved finger).
         pub step_w: f32,
+        /// Gap between jog steps: wide in Shop floor, so a gloved finger
+        /// cannot pick 50 for 5; tight at the desk, so each ladder fits one
+        /// row in the side panel (VD M-3).
+        pub step_gap: f32,
     }
 
     pub const COMFORTABLE: Metrics = Metrics {
@@ -528,6 +532,7 @@ pub mod layout {
         card_pad: 12,
         set0: Vec2::new(64.0, 32.0),
         step_w: 32.0,
+        step_gap: super::space::XS,
     };
 
     pub const SHOP_FLOOR: Metrics = Metrics {
@@ -550,6 +555,7 @@ pub mod layout {
         card_pad: 12,
         set0: Vec2::new(72.0, 44.0),
         step_w: 44.0,
+        step_gap: super::space::S,
     };
 
     pub fn of(d: Density) -> &'static Metrics {

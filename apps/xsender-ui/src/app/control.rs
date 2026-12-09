@@ -131,14 +131,24 @@ pub(super) struct PendingUndo {
     pub zero: ZeroUndo,
 }
 
-/// Slot for the controller's parser state, asked for right before a
-/// `set_position`.
+/// Slot prefix for the controller's parser state, asked for right before
+/// a `set_position`; each request has its own slot (`UNITS_SLOT:n`), so a
+/// late answer to an earlier request is never read for a newer one.
 const UNITS_SLOT: &str = "set_position_units";
+/// Numbers the requests' slots.
+static UNITS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// How long a `set_position` waits for the controller's units.
 const UNITS_WAIT: Duration = Duration::from_secs(3);
 const MM_PER_INCH: f64 = 25.4;
 /// Said when the controller's units could not be read.
 pub(super) const UNITS_UNKNOWN: &str = "The controller did not report its units (G20 or G21), so the position was not changed. Try again.";
+/// Said when the machine went away while its units were asked for.
+pub(super) const SET_POS_OFFLINE: &str = "Not connected, so the position was not changed.";
+/// Said when a newer position change replaces one still waiting.
+pub(super) const SET_POS_REPLACED: &str = "The earlier position change was not sent: the newer one replaces it.";
+/// Why a typed A value is refused: the daemon's `set_position` knows only
+/// X, Y and Z.
+pub(super) const TYPED_A_OFF: &str = "A cannot be set to a typed value yet – use Set 0 for A";
 
 /// What a waiting `set_position` sets.
 pub(super) enum SetPos {
@@ -156,6 +166,8 @@ pub(super) enum SetPos {
 pub(super) struct PendingSetPos {
     what: SetPos,
     asked: Instant,
+    /// Where this request's `$G` answer lands.
+    slot: String,
 }
 
 /// The units in a `$G` reply (`console_send`): `Some(true)` for G20
@@ -195,6 +207,19 @@ pub(super) fn zero_gate(m: &MachineState, axes: &str) -> Gate {
     axes.chars().map(|c| gate::can_set_zero_axis(m, &c.to_string())).find(|g| !g.allowed()).unwrap_or_else(Gate::open)
 }
 
+impl App {
+    /// `zero_gate`, and at a tool change no helper step still being sent:
+    /// its commands could mix with the zero's (M-1). Every zero, typed
+    /// value and undo asks here.
+    pub(super) fn zero_gate_now(&self, m: &MachineState, axes: &str) -> Gate {
+        let g = zero_gate(m, axes);
+        if !g.allowed() {
+            return g;
+        }
+        self.tc_probe_or_zero_gate(m)
+    }
+}
+
 pub(super) const AXES: [&str; 4] = ["X", "Y", "Z", "A"];
 /// Name of the Y row and keys while a rotary on the Y port is on.
 pub(super) const Y_PORT_A: &str = "A (Y port)";
@@ -231,8 +256,8 @@ const STALE_PAD_ALPHA: f32 = 0.55;
 /// dropped.
 pub(super) const LAST_KNOWN: &str = "Last known";
 
-fn dro_value_w(avail: f32, gap: f32) -> f32 {
-    (avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap).clamp(60.0, DRO_VALUE_MAX_W)
+fn dro_value_w(avail: f32, gap: f32, cap: f32) -> f32 {
+    (avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap).clamp(60.0, cap)
 }
 
 /// "Set 0" button size for the density: a zero action, so never below the
@@ -569,7 +594,7 @@ impl App {
             None => ("", true),
             Some(a) => (a, false),
         };
-        let g = zero_gate(m, axes);
+        let g = self.zero_gate_now(m, axes);
         if !g.allowed() {
             self.be.shared.lock().unwrap().toast(g.reason(), true);
             return;
@@ -590,15 +615,21 @@ impl App {
     }
 
     /// Sends `zero` for `axes` ("" = X, Y and Z, as the daemon reads it),
-    /// offers to undo it and flashes the changed rows.
+    /// offers to undo it and flashes the changed rows. At a tool change Z
+    /// is zeroed through the helper (`zero_here`, the same `G10 L20 P0 Z0`),
+    /// so the card ticks its Set Z step (UX N-M2).
     fn apply_zero(&mut self, m: &MachineState, axes: &str) {
-        if !zero_gate(m, axes).allowed() {
+        if !self.zero_gate_now(m, axes).allowed() {
             return;
         }
         // `zero` without axes zeroes X, Y and Z, never A.
         let rows: Vec<(usize, f64)> = self.dro_values(m).into_iter().filter(|(i, _)| if axes.is_empty() { *i < 3 } else { axes.contains(AXES[*i]) }).collect();
-        self.offsets_changed_here();
-        self.be.call("zero", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
+        if gate::tool_change_pause(m) && axes == "Z" {
+            self.tc_zero_here();
+        } else {
+            self.offsets_changed_here();
+            self.be.call("zero", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
+        }
         let was: Vec<(usize, f64)> = rows.iter().copied().filter(|(i, _)| *i < 3).collect();
         // Zeroing makes the work position 0 here: the new offset is the
         // machine position.
@@ -669,7 +700,7 @@ impl App {
 
     /// Says why an undo may not run now, or returns false when it may.
     fn undo_refused(&self, z: &ZeroUndo, m: &MachineState) -> bool {
-        let g = zero_gate(m, &z.axis_letters());
+        let g = self.zero_gate_now(m, &z.axis_letters());
         let why = if !g.allowed() {
             g.reason()
         } else if !z.still_valid(m) {
@@ -682,19 +713,33 @@ impl App {
     }
 
     /// Asks the controller for its units, then sends `what` in them (see
-    /// `PendingSetPos`). A newer request replaces a waiting one.
+    /// `PendingSetPos`). A newer request replaces a waiting one, and says
+    /// so.
     pub(super) fn request_set_position(&mut self, what: SetPos) {
-        self.be.shared.lock().unwrap().slots.remove(UNITS_SLOT);
-        self.set_pos_pending = Some(PendingSetPos { what, asked: Instant::now() });
-        self.be.fetch(UNITS_SLOT, "console_send", json!({ "line": "$G" }));
+        let slot = format!("{UNITS_SLOT}:{}", UNITS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        if let Some(old) = self.set_pos_pending.take() {
+            let mut s = self.be.shared.lock().unwrap();
+            s.slots.remove(&old.slot);
+            s.toast(SET_POS_REPLACED, false);
+        }
+        self.set_pos_pending = Some(PendingSetPos { what, asked: Instant::now(), slot: slot.clone() });
+        self.be.fetch(&slot, "console_send", json!({ "line": "$G" }));
     }
 
     /// Sends a waiting `set_position` once the controller's units are in, in
     /// those units, after checking again that it may still happen. Gives up
     /// with a message when no units come back. Runs every frame.
     pub(super) fn track_set_position(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
-        let Some(asked) = self.set_pos_pending.as_ref().map(|p| p.asked) else { return };
-        let reply = self.be.shared.lock().unwrap().slots.remove(UNITS_SLOT);
+        let Some((asked, slot)) = self.set_pos_pending.as_ref().map(|p| (p.asked, p.slot.clone())) else { return };
+        let reply = {
+            let mut s = self.be.shared.lock().unwrap();
+            let reply = s.slots.remove(&slot);
+            if reply.is_some() {
+                // Late answers to replaced requests are never read.
+                s.slots.retain(|k, _| !k.starts_with(UNITS_SLOT));
+            }
+            reply
+        };
         let Some(reply) = reply else {
             if asked.elapsed() >= UNITS_WAIT {
                 self.set_pos_pending = None;
@@ -705,7 +750,11 @@ impl App {
             return;
         };
         let Some(p) = self.set_pos_pending.take() else { return };
-        let (Some(inch), Some(m)) = (reply_inch(&reply), m.as_ref()) else {
+        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
+            self.be.shared.lock().unwrap().toast(SET_POS_OFFLINE, true);
+            return;
+        };
+        let Some(inch) = reply_inch(&reply) else {
             self.be.shared.lock().unwrap().toast(UNITS_UNKNOWN, true);
             return;
         };
@@ -743,7 +792,7 @@ impl App {
     /// the keyboard. Zero is checked again when the person agrees.
     pub(super) fn zero_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
         let Some(axes) = self.confirm_zero.clone() else { return };
-        let Some(m) = m.as_ref().filter(|m| zero_gate(m, &axes).allowed()) else {
+        let Some(m) = m.as_ref().filter(|m| self.zero_gate_now(m, &axes).allowed()) else {
             // The machine moved on (a job started, an alarm): drop the question.
             self.confirm_zero = None;
             return;
@@ -766,7 +815,11 @@ impl App {
     /// Sets a typed DRO value (mm, degrees for A) through `set_position`
     /// once the controller's units are known (see `PendingSetPos`).
     fn set_position_from_dro(&mut self, m: &MachineState, row: usize, value_mm: f64) {
-        if !gate::can_set_zero_axis(m, AXES[row]).allowed() {
+        if !self.zero_gate_now(m, AXES[row]).allowed() {
+            return;
+        }
+        if row == 3 {
+            self.be.shared.lock().unwrap().toast(TYPED_A_OFF, true);
             return;
         }
         self.request_set_position(SetPos::Typed { row, value_mm });
@@ -776,7 +829,7 @@ impl App {
     /// offer – checked again, as the machine may have changed while the
     /// units were asked for.
     fn send_typed_position(&mut self, m: &MachineState, row: usize, value_mm: f64, inch: bool) {
-        let g = gate::can_set_zero_axis(m, AXES[row]);
+        let g = self.zero_gate_now(m, AXES[row]);
         if !g.allowed() {
             self.be.shared.lock().unwrap().toast(g.reason(), true);
             return;
@@ -825,7 +878,13 @@ impl App {
         self.off_said = None;
         if shared {
             if m.connection.state == ConnState::Connected {
-                ui_kit::off_line(ui, "Set 0, Go to, Home, jogging and the spindle are off", free.reason());
+                // In an alarm homing clears, Home all stays on (`can_home`).
+                let what = if gate::can_home(m).allowed() {
+                    "Set 0, Go to, jogging, the spindle and Home X, Y, Z are off"
+                } else {
+                    "Set 0, Go to, Home, jogging and the spindle are off"
+                };
+                ui_kit::off_line(ui, what, free.reason());
             }
             self.off_said = Some(free.reason().to_string());
         }
@@ -931,7 +990,7 @@ impl App {
                     let caption = |t: &str| RichText::new(t).text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6);
                     let gap = ui.spacing().item_spacing.x;
                     ui.add_space(DRO_LETTER_W + gap);
-                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width(), gap) };
+                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width(), gap, self.dro_value_cap(ui, dec)) };
                     let h = ui.text_style_height(&ty::caption());
                     ui.allocate_ui_with_layout(vec2(value_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.set_min_width(value_w);
@@ -952,11 +1011,24 @@ impl App {
         ui.painter().rect_filled(edge, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, ui_kit::tone_color(tone));
     }
 
+    /// The widest the work-value column gets. In the stacked layout the row
+    /// has room to spare, so the column fits a value with a sign and three
+    /// whole digits at the current decimals, plus the edit pencil, and the
+    /// digits stay next to their letter (VD-11, VD L-6); longer values step
+    /// down a size, as in the side panel.
+    fn dro_value_cap(&self, ui: &Ui, dec: usize) -> f32 {
+        if !self.narrow {
+            return DRO_VALUE_MAX_W;
+        }
+        let galley = ui.painter().layout_job(dro_job(-0.5, dec, ty::dro().resolve(ui.style()), false));
+        (galley.size().x + BTN_ICON + 2.0 * space::XS).ceil().min(DRO_VALUE_MAX_W)
+    }
+
     /// One DRO row, or its editor while a value is being typed.
     fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize) {
         let cfg = self.cfg();
         let ax = AXES[i];
-        let zero = gate::can_set_zero_axis(m, ax);
+        let zero = self.zero_gate_now(m, ax);
         let unit = self.unit();
         let name = self.axis_label(m, i);
         let (w, mp, scale, sfx) = if i == 3 {
@@ -989,7 +1061,7 @@ impl App {
                 let value_w = if self.big_dro {
                     ui.available_width()
                 } else {
-                    dro_value_w(ui.available_width(), ui.spacing().item_spacing.x)
+                    dro_value_w(ui.available_width(), ui.spacing().item_spacing.x, self.dro_value_cap(ui, dec))
                 };
                 self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &zero, stale);
                 if !self.big_dro {
@@ -1029,7 +1101,7 @@ impl App {
             ui_kit::tip(r, format!("{ax} axis: right-click for Home, Set 0 and Go to 0"))
         };
         let free = gate::machine_free(m);
-        let zero = gate::can_set_zero_axis(m, ax);
+        let zero = self.zero_gate_now(m, ax);
         r.context_menu(|ui| {
             if i < 3 && !y_port_row && free.explain(ui_kit::menu_item(ui, format!("Home {ax}"), free.allowed())).clicked() {
                 self.be.call("home", json!({ "axes": ax }));
@@ -1147,7 +1219,11 @@ impl App {
     /// At a tool change only Z may change, so Zero all is "Zero Z" there.
     fn coordinate_row(&mut self, ui: &mut Ui, m: &MachineState) {
         let tool_change = gate::tool_change_pause(m);
-        let zero = gate::can_set_zero(m);
+        // As every zero: at a tool change it also waits for a running step.
+        let zero = match gate::can_set_zero(m) {
+            g if g.allowed() => self.tc_probe_or_zero_gate(m),
+            g => g,
+        };
         ui.horizontal(|ui| {
             let size = vec2(ZERO_ALL_W, set0_size().y);
             let (text, tip) = if tool_change {
@@ -1173,9 +1249,14 @@ impl App {
     /// Park, the corners and Home.
     fn motion_rows(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
+        // Home all follows the same rule as the top bar's Home, the alarm
+        // banner and the Home key (it clears some alarms); Home X, Y or Z
+        // needs a free machine.
+        let home_all = gate::can_home(m);
         section(ui, "Go to");
         if !free.allowed() {
-            self.off_line_once(ui, "Go to, Park and Home are off", free.reason());
+            let what = if home_all.allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
+            self.off_line_once(ui, what, free.reason());
         }
         ui.horizontal_wrapped(|ui| {
             for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
@@ -1227,7 +1308,8 @@ impl App {
         section(ui, "Home");
         ui.horizontal_wrapped(|ui| {
             for (axes, text, name) in [("X", "X", "Home X"), ("Y", "Y", "Home Y"), ("Z", "Z", "Home Z"), ("", "All", "Home all")] {
-                let r = free.explain(icon_text_btn(ui, Icon::Home, text, name, free.allowed()));
+                let g = if axes.is_empty() { &home_all } else { &free };
+                let r = g.explain(icon_text_btn(ui, Icon::Home, text, name, g.allowed()));
                 if r.clicked() {
                     self.be.call("home", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
                 }

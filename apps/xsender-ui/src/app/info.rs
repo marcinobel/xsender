@@ -4,7 +4,7 @@
 use crate::ui_kit::{self, badge, Choice, Confirm};
 use super::{btn, gate, App};
 use crate::theme::Tone;
-use crate::theme::{section, space, T};
+use crate::theme::{section, space, ty, T};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
@@ -79,12 +79,12 @@ impl App {
         egui::Grid::new("modal_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             for (k, v) in modal_groups(&modal).into_iter().filter(|g| g.0 != "Tool") {
                 ui.label(RichText::new(k).small().color(T.dim));
-                ui.label(RichText::new(v).small().monospace());
+                ui.label(RichText::new(v).text_style(ty::mono_small()));
                 ui.end_row();
             }
             let tool = m.status.tool.map(|t| format!("T{t}")).or_else(|| modal.split_whitespace().find(|w| w.starts_with('T')).map(String::from));
             ui.label(RichText::new("Current tool").small().color(T.dim));
-            ui.label(RichText::new(tool.unwrap_or_else(|| "–".into())).small().monospace().strong());
+            ui.label(RichText::new(tool.unwrap_or_else(|| "–".into())).text_style(ty::mono_small()).strong());
             ui.end_row();
         });
 
@@ -106,7 +106,7 @@ impl App {
         egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             let kv = |ui: &mut egui::Ui, k: &str, v: String| {
                 ui.label(RichText::new(k).small().color(T.dim));
-                ui.label(RichText::new(v).small().monospace());
+                ui.label(RichText::new(v).text_style(ty::mono_small()));
                 ui.end_row();
             };
             let fw = c.firmware.map(|f| format!("{f:?}")).unwrap_or_else(|| "unknown".into());
@@ -162,7 +162,7 @@ impl App {
             if let Some(a) = file[k].as_array().filter(|a| !a.is_empty()) {
                 section(ui, title);
                 for n in a.iter().take(30) {
-                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).small().monospace());
+                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).text_style(ty::mono_small()));
                 }
             }
         }

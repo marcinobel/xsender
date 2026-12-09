@@ -105,8 +105,9 @@ const RESTART_FEED: f64 = 200.0;
 /// as `M3S12000`) and in the order the daemon's `job_run` sends it: what
 /// the program set before `line` (1-based), then the moves before the line
 /// runs. `top` is the program's highest Z (mm), `safe` the safe height and
-/// `delay` the spindle delay (s), from the settings.
-pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, safe: f64, delay: f64) -> String {
+/// `delay` the spindle delay (s), from the settings; `start_code` says
+/// whether a start code is set (the daemon sends it before everything else).
+pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, safe: f64, delay: f64, start_code: bool) -> String {
     use xsender_gcode::{fmt_num, SpindleDir, Units};
     let (m, pos) = xsender_gcode::state_before_line(lines, line);
     let units = if m.units == Units::Inch { "inch (G20)" } else { "mm (G21)" };
@@ -117,7 +118,9 @@ pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, 
         SpindleDir::Off => None,
     };
     let spindle = dir.map_or_else(|| "off".to_string(), |d| format!("on, {d} at {:.0} rpm", m.speed));
-    let mut steps = vec![format!("lift to Z{}", fmt_num(top.unwrap_or(5.0).max(safe))), format!("go to X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1]))];
+    let mut steps: Vec<String> = start_code.then(|| "run your start code".to_string()).into_iter().collect();
+    steps.push(format!("lift to Z{}", fmt_num(top.unwrap_or(5.0).max(safe))));
+    steps.push(format!("go to X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1])));
     if let Some(d) = dir {
         steps.push(format!("start the spindle {d} at {:.0} rpm", m.speed));
     }
@@ -242,7 +245,8 @@ impl App {
         }
         let cfg = self.cfg();
         let top = self.be.shared.lock().unwrap().status.as_ref().and_then(|s| s["file"]["info"]["bounds"]["max"][2].as_f64());
-        let text = run_from_summary(&p.lines, n, top, cfg["safe_height"].as_f64().unwrap_or(5.0), cfg["spindle_delay_s"].as_f64().unwrap_or(3.0));
+        let start_code = !cfg["automations"]["on_start"].as_str().unwrap_or("").trim().is_empty();
+        let text = run_from_summary(&p.lines, n, top, cfg["safe_height"].as_f64().unwrap_or(5.0), cfg["spindle_delay_s"].as_f64().unwrap_or(3.0), start_code);
         self.run_from_text = Some((n, p.revision, text.clone()));
         text
     }
@@ -535,11 +539,26 @@ impl App {
             ui.label(RichText::new(blocking_text(blocking.len())).small().color(T.err));
         }
         for i in &blocking {
+            let id = i["id"].as_str().unwrap_or("");
             let msg = i["message"].as_str().unwrap_or("");
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("· {msg}")).small().color(T.err));
-                self.fit_fix(ui, i["id"].as_str().unwrap_or(""));
-            });
+            // A pointer to the banner is part of the sentence (one label,
+            // so it never breaks between two pieces, VD M-2); in alarm the
+            // banner has the one right next step, so the daemon's generic
+            // "Home or unlock first" is not repeated (UX N-L4).
+            match (id, self.fit_hint(id)) {
+                ("alarm", Some(hint)) => {
+                    ui.label(RichText::new(format!("· The machine is in alarm – {hint}")).small().color(T.err));
+                }
+                (_, Some(hint)) => {
+                    ui.label(RichText::new(format!("· {msg} – {hint}")).small().color(T.err));
+                }
+                (_, None) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("· {msg}")).small().color(T.err));
+                        self.fit_fix(ui, id);
+                    });
+                }
+            }
         }
     }
 
@@ -559,6 +578,15 @@ impl App {
         }
     }
 
+    /// A pointer instead of a fix button: in an alarm Home does not clear,
+    /// the alarm banner has the next step (unlock and jog away).
+    fn fit_hint(&self, id: &str) -> Option<&'static str> {
+        let m = self.frame_machine.as_ref();
+        let in_alarm = m.is_some_and(|m| m.status.state == "Alarm");
+        let home = m.map(gate::can_home).unwrap_or_else(|| Gate::closed("Connect a machine first"));
+        (matches!(id, "not_homed" | "alarm") && in_alarm && !home.allowed()).then_some("see the alarm banner")
+    }
+
     /// The direct fix for a blocking fit-check problem, if there is one.
     fn fit_fix(&mut self, ui: &mut egui::Ui, id: &str) {
         let m = self.frame_machine.clone();
@@ -567,13 +595,8 @@ impl App {
             // only where the alarm banner offers it as well (`can_home`):
             // after a limit (1, 2) the banner's next step is to unlock and
             // jog away, and two different next steps would contradict each
-            // other.
-            let in_alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm");
+            // other (`fit_hint` says so instead).
             let g = m.as_ref().map(gate::can_home).unwrap_or_else(|| Gate::closed("Connect a machine first"));
-            if in_alarm && !g.allowed() {
-                ui.label(RichText::new("See the alarm banner").small().color(T.dim));
-                return;
-            }
             if g.explain(ui_kit::btn_sm(ui, "Home now", g.allowed())).clicked() {
                 self.be.call("home", json!({}));
             }
@@ -612,17 +635,27 @@ impl App {
             let gap = space::M - ui.spacing().item_spacing.x;
             match (js, rejected) {
                 (JobState::Paused, Some(line)) => {
-                    self.stop_job_btn(ui);
-                    ui.add_space(gap);
+                    // The go-on action in the first slot, where Resume and
+                    // Hold sit in every other state; Stop job second, as
+                    // everywhere (UX N-L2).
                     let g = gate::can_resume(m);
                     let r = ui_kit::motion_btn(ui, "Skip this line and continue…", g.allowed());
                     let r = if g.allowed() { ui_kit::tip(r, format!("Leave line {line} out and go on")) } else { g.explain(r) };
                     if self.skip_ask.is_none() && r.clicked() {
                         self.skip_ask = Some(line);
                     }
+                    ui.add_space(gap);
+                    self.stop_job_btn(ui);
                 }
                 (JobState::Paused, None) => {
-                    match self.go_on(m) {
+                    // While something moves (a jog at a tool change or an
+                    // M0 pause) the slot is Hold, as in the top bar (UX N-L1).
+                    match self.go_on_shown(m) {
+                        GoOn::Nothing => {
+                            if tone_btn_lg(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: stop the move").clicked() {
+                                self.hold();
+                            }
+                        }
                         GoOn::ToolChange(g) => {
                             if g.explain(tone_btn_lg(ui, "Continue job", Tone::Ok, g.allowed())).on_hover_text("Leave the tool change and go on with the job").clicked() {
                                 self.resume(m);
@@ -1026,7 +1059,7 @@ mod tests {
         // No spaces between words: the old space split saw no spindle and
         // no units here (UX-M5, L-6).
         let p = lines("G21G90G54\nT2M6\nM3S12000\nM8\nG0X10Y20Z5\nG1Z-1F600\nG1X30\nG1X40\n");
-        let s = run_from_summary(&p, 8, Some(5.0), 10.0, 3.0);
+        let s = run_from_summary(&p, 8, Some(5.0), 10.0, 3.0, false);
         assert!(s.starts_with("Before line 8 the program set: units mm (G21) · work offset G54 · spindle on, clockwise at 12000 rpm · tool T2."), "{s}");
         assert!(
             s.contains("lift to Z10, go to X30 Y20, start the spindle clockwise at 12000 rpm, turn on flood coolant, wait 3 s, feed down to Z-1 at 600 mm/min"),
@@ -1038,11 +1071,21 @@ mod tests {
     #[test]
     fn run_from_summary_with_the_spindle_off_and_inches() {
         let p = lines("G20G90\nG0X1Y1\nG1Z-0.1F10\nG1X2\n");
-        let s = run_from_summary(&p, 4, None, 0.0, 3.0);
+        let s = run_from_summary(&p, 4, None, 0.0, 3.0, false);
         assert!(s.contains("units inch (G20)"), "{s}");
         assert!(s.contains("spindle off"), "{s}");
         assert!(!s.contains("start the spindle") && !s.contains("wait"), "no spindle, no wait: {s}");
         // Positions in mm (the daemon switches to G21 for the moves).
         assert!(s.contains("go to X25.4 Y25.4"), "{s}");
+    }
+
+    #[test]
+    fn run_from_summary_names_the_start_code_first() {
+        // The daemon sends the start code before the moves (UX N-L7).
+        let p = lines("G21G90\nG0X1Y1\nG1Z-1F100\nG1X2\n");
+        let s = run_from_summary(&p, 4, Some(5.0), 5.0, 3.0, true);
+        assert!(s.contains("the machine will run your start code, lift to Z5, go to X1 Y1"), "{s}");
+        let s = run_from_summary(&p, 4, Some(5.0), 5.0, 3.0, false);
+        assert!(!s.contains("start code"), "{s}");
     }
 }

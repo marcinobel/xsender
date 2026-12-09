@@ -152,7 +152,12 @@ fn tool_change_continues_only_when_ready() {
 fn tool_change_keys_continue_once_ready() {
     let m = paused(PauseReason::ToolChange { tool: 2, line: 9 });
     let mut h = loaded(Tab::Control, &m, fits());
+    // With Pause (the default) the change alone is not enough: Z for the
+    // new tool is not set yet (UX N-M1).
     tc(&mut h, json!(["change"]), json!(["change"]));
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert!(calls(&h, "toolchange_continue").is_empty(), "Z not set: no continue");
+    tc(&mut h, json!(["change"]), json!(["change", "set_z"]));
     chord(&mut h, Modifiers::CTRL, Key::Num8);
     assert_eq!(calls(&h, "toolchange_continue").len(), 1);
     assert!(calls(&h, "job_resume").is_empty() && calls(&h, "cycle_start").is_empty());
@@ -302,6 +307,10 @@ fn everyday_shortcuts_wait_while_typing() {
     for op in ["zero", "goto_zero"] {
         assert!(calls(&h, op).is_empty(), "just after typing: no {op}");
     }
+    // The skipped shortcuts say so – once for the cooldown, not per key
+    // (UX N-L8).
+    let skipped = h.state().be.shared.lock().unwrap().toasts.iter().filter(|t| t.text.starts_with("Shortcut skipped")).count();
+    assert_eq!(skipped, 1, "one quiet note per cooldown");
     clear(&h);
     // Positive control: a moment later the same keys run.
     std::thread::sleep(TYPED_GRACE_PAST);
@@ -731,7 +740,9 @@ fn after_a_limit_alarm_the_program_card_follows_the_banner() {
     // offer a different one.
     h.get_by_label("Unlock and jog away");
     assert!(h.query_by_label("Home now").is_none(), "no second, different next step");
-    let line = h.get_by_label("See the alarm banner").rect();
+    // One sentence, so it never breaks between two labels (VD M-2), and
+    // without the daemon's generic "Home or unlock first" (UX N-L4).
+    let line = h.get_by_label("· The machine is in alarm – see the alarm banner").rect();
     assert!(rect_of(&h, "Program panel").contains_rect(line), "{line:?} in the program card");
 }
 
@@ -770,6 +781,43 @@ fn a_bound_cycle_start_key_resumes_through_the_same_checks() {
     for op in ["cycle_start", "job_resume", "toolchange_continue"] {
         assert!(calls(&h, op).is_empty(), "tool change: no {op}");
     }
+    // A rejected line while the planner still runs its queued moves (the
+    // controller reads Run): no raw cycle start, no resume, no skip (H-1).
+    let mut m = paused(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() });
+    m.status.state = "Run".into();
+    let mut h = loaded(Tab::Control, &m, fits());
+    patch_config(&mut h, bind.clone());
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    for op in ["cycle_start", "job_resume"] {
+        assert!(calls(&h, op).is_empty(), "error pause while Run: no {op}");
+    }
+    assert!(h.query_by_label_contains("Skip line 4?").is_none(), "error pause while Run: no skip question");
+    // A tool change whose snapshot still reads Jog (just after a jog), Z
+    // not set: nothing goes on.
+    let mut m = tool_change_paused();
+    m.status.state = "Jog".into();
+    let mut h = loaded(Tab::Control, &m, fits());
+    patch_config(&mut h, bind.clone());
+    tc(&mut h, json!(["change", "set_z"]), json!(["change"]));
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    for op in ["cycle_start", "job_resume", "toolchange_continue"] {
+        assert!(calls(&h, op).is_empty(), "tool change while Jog: no {op}");
+    }
+    // A stopping job: nothing goes on either.
+    let mut m = paused(PauseReason::User);
+    m.job.state = JobState::Stopping;
+    m.status.state = "Hold:0".into();
+    let mut h = loaded(Tab::Control, &m, fits());
+    patch_config(&mut h, bind.clone());
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    for op in ["cycle_start", "job_resume"] {
+        assert!(calls(&h, op).is_empty(), "stopping job: no {op}");
+    }
+    // No machine snapshot at all: the key does not guess.
+    let mut h = harness(Tab::Control, Value::Null);
+    patch_config(&mut h, bind.clone());
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    assert!(calls(&h, "cycle_start").is_empty(), "no snapshot: no cycle_start");
     // A feed hold with no job: the key is a plain cycle start.
     let mut h = harness(Tab::Control, status(&machine("Hold:0")));
     patch_config(&mut h, bind);

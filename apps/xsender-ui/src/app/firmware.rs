@@ -377,7 +377,7 @@ impl App {
                     section(ui, &format!("Test {axis}"));
                     let unit = if axis == 'A' { "°" } else { " mm" };
                     let l = ui.label(RichText::new("move").small().color(T.dim));
-                    ui.add(egui::DragValue::new(&mut self.axis_test_step).range(0.1..=100.0).speed(0.5).suffix(unit)).labelled_by(l.id);
+                    ui.add(egui::DragValue::new(&mut self.axis_test_step).range(0.1..=100.0).speed(0.0).max_decimals(2).suffix(unit)).labelled_by(l.id);
                     for (t, s) in [(format!("{axis}−"), -1.0), (format!("{axis}+"), 1.0)] {
                         let label = format!("Test jog {t}");
                         let r = ui_kit::btn_sm(ui, t, jog.allowed());

@@ -187,6 +187,8 @@ fn section_tools_test_spindle_outputs_limits_and_axes() {
     h.get_by_label("X pressed");
     h.get_by_label("Y free");
     group(&mut h, "X-axis");
+    // A stray drag does not change how far the test jog moves (UX N-L5).
+    drag_field(&mut h, "move");
     h.get_by_label("Test jog X+").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "feed": 500.0, "x": 10.0 }));

@@ -51,8 +51,10 @@ const STATUS_ICON: f32 = 14.0;
 const DROP_TEXT_H: f32 = 40.0;
 
 /// The folded chips' label.
+/// The folded chip: "modes", not "warnings", which the program card uses
+/// for the fit check (VD L-2).
 fn fold_text(n: usize) -> String {
-    format!("{n} warnings")
+    format!("{n} modes on")
 }
 
 /// "Spindle 18000" or "Laser 800" for the top bar.
@@ -74,16 +76,33 @@ fn target_name(args: &Value) -> String {
     args["tcp"].as_str().or(args["port"].as_str()).unwrap_or("").to_string()
 }
 
+/// Chip tint under the pointer and while pressed (at rest: `BADGE_TINT`).
+const CHIP_TINT_HOVER: f32 = 0.28;
+const CHIP_TINT_DOWN: f32 = 0.38;
+
 /// A clickable pill (rotary and agent chips): tinted fill, tone edge, and
 /// the label in `text` – like `ui_kit::badge`, the tone-coloured label is
-/// below 4.5:1 on its own tint.
+/// below 4.5:1 on its own tint. The tint deepens on hover and press, like
+/// every other button (VD L-2).
 fn chip_btn(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).text_style(egui::TextStyle::Small).strong().color(T.text))
-        .fill(color.gamma_multiply(ui_kit::BADGE_TINT))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(ui_kit::BADGE_EDGE)))
-        .corner_radius(radius::PILL)
-        .min_size(vec2(0.0, metrics::current().small_h));
-    ui.add(b)
+    let rich = RichText::new(text).text_style(egui::TextStyle::Small).family(ty::semibold()).color(T.text);
+    let galley = egui::WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small);
+    let size = vec2(galley.size().x + 2.0 * ui.spacing().button_padding.x, metrics::current().small_h.max(galley.size().y));
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let tint = if r.is_pointer_button_down_on() {
+            CHIP_TINT_DOWN
+        } else if r.hovered() {
+            CHIP_TINT_HOVER
+        } else {
+            ui_kit::BADGE_TINT
+        };
+        let p = ui.painter();
+        p.rect(rect, radius::PILL, color.gamma_multiply(tint), Stroke::new(1.0, color.gamma_multiply(ui_kit::BADGE_EDGE)), egui::StrokeKind::Inside);
+        p.galley(rect.center() - galley.size() / 2.0, galley, T.text);
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    r
 }
 
 /// Width of the safety cluster with buttons of `size`: three slots (Stop
@@ -100,7 +119,7 @@ fn text_w(ui: &egui::Ui, text: RichText, style: egui::TextStyle) -> f32 {
 
 /// Width of a `chip_btn`.
 fn chip_w(ui: &egui::Ui, text: &str) -> f32 {
-    text_w(ui, RichText::new(text).text_style(egui::TextStyle::Small).strong(), egui::TextStyle::Small) + 2.0 * ui.spacing().button_padding.x
+    text_w(ui, RichText::new(text).text_style(egui::TextStyle::Small).family(ty::semibold()), egui::TextStyle::Small) + 2.0 * ui.spacing().button_padding.x
 }
 
 /// A warning chip in the top bar and the page it opens.
@@ -340,7 +359,7 @@ impl App {
     }
 
     /// The warning chips; each opens the page that changes it. Folded,
-    /// one "N warnings" chip lists them in its menu.
+    /// one "N modes on" chip lists them in its menu.
     fn chips(&mut self, ui: &mut egui::Ui, chips: Vec<Chip>, fold: bool) {
         if !fold {
             for c in &chips {
@@ -354,7 +373,7 @@ impl App {
         let r = ui_kit::tip(chip_btn(ui, &fold_text(chips.len()), T.warn), format!("{}\nOpen for the pages that change them", names.join("\n")));
         egui::Popup::menu(&r).show(|ui| {
             for c in &chips {
-                if ui_kit::tip(chip_btn(ui, &c.text, T.warn), c.tip).clicked() {
+                if ui_kit::tip(ui_kit::menu_item(ui, c.text.as_str(), true), c.tip).clicked() {
                     self.open_chip_page(c.opens);
                     ui.close();
                 }

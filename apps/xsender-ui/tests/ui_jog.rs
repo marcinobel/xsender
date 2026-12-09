@@ -6,7 +6,7 @@ use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use std::time::Duration;
-use xsender_core::state::{ConnState, JobState, MachineState};
+use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState};
 use xsender_ui::app::Tab;
 
 type H = egui_kittest::Harness<'static, xsender_ui::app::App>;
@@ -340,7 +340,8 @@ fn every_motion_key_and_button_works_on_a_free_machine() {
     }
 }
 
-/// Busy machines: (name, machine). Every one locks all motion.
+/// Busy machines: (name, machine). Every one locks all motion – except
+/// homing in Alarm, which is how an alarm is cleared (checked in the test).
 fn busy_machines() -> Vec<(&'static str, MachineState)> {
     let mut running = with_a("Run");
     running.job.state = JobState::Running;
@@ -352,11 +353,37 @@ fn busy_machines() -> Vec<(&'static str, MachineState)> {
 }
 
 #[test]
+fn home_all_is_the_way_out_of_an_alarm_homing_clears() {
+    // Home all follows the same rule as the top bar's Home and the alarm
+    // banner (`gate::can_home`, code L-4); every other motion stays off.
+    let mut m = with_a("Alarm");
+    m.alarm = Some(AlarmInfo { code: 11, title: "Homing required".into(), help: String::new() });
+    let mut h = harness(Tab::Control, status(&m));
+    h.run_steps(2);
+    for b in MOTION_BUTTONS.iter().filter(|b| **b != "Home all") {
+        if let Some(n) = h.query_by_label(b) {
+            assert!(n.accesskit_node().is_disabled(), "alarm 11: {b} is off");
+        }
+    }
+    // The reason line names only what is off.
+    h.get_by_label_contains("Home X, Y, Z are off");
+    assert!(h.query_by_label_contains("Home, jogging").is_none(), "the line does not say Home all is off");
+    h.get_by_label("Home all").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "home"), vec![json!({})], "Home all homes every axis");
+}
+
+#[test]
 fn jog_pad_hold_to_jog_and_motion_keys_are_locked_while_the_machine_is_busy() {
     for (name, m) in busy_machines() {
         let mut h = harness(Tab::Control, status(&m));
-        // Buttons: shown off, and a click does nothing.
+        // Buttons: shown off, and a click does nothing. Home all in Alarm
+        // follows the home key and the top bar's Home (code L-4, see
+        // `home_all_is_the_way_out_of_an_alarm_homing_clears`).
         for b in MOTION_BUTTONS {
+            if name == "Alarm" && b == "Home all" {
+                continue;
+            }
             let Some(n) = h.query_by_label(b) else { continue };
             assert!(n.accesskit_node().is_disabled(), "{name}: {b} is off");
             n.click();

@@ -23,30 +23,30 @@ Button "mm" [616 370 672 398] on
 Button "in" [674 370 700 398] not on
 Button "Big DRO" [712 370 776 398] not on
 ComboBox "Work offset" [26 406 104 434]
-Button "X work position 0.000 mm. Activate to type a new value" [62 468 262 500]
-Button "Set 0 X" [344 468 408 500]
-Button "Y work position 0.000 mm. Activate to type a new value" [62 508 262 540]
-Button "Set 0 Y" [344 508 408 540]
-Button "Z work position 0.000 mm. Activate to type a new value" [62 548 262 580]
-Button "Set 0 Z" [344 548 408 580]
+Button "X work position 0.000 mm. Activate to type a new value" [62 468 220 500]
+Button "Set 0 X" [302 468 366 500]
+Button "Y work position 0.000 mm. Activate to type a new value" [62 508 220 540]
+Button "Set 0 Y" [302 508 366 540]
+Button "Z work position 0.000 mm. Activate to type a new value" [62 548 220 580]
+Button "Set 0 Z" [302 548 366 580]
 Button "Zero all" [26 594 122 626]
 Button "Rapid" [582 634 632 662] not on
 Button "Normal" [634 634 710 662] on
 Button "Precise" [712 634 772 662] not on
-Button "XY step 0.01 mm" [58 668 110 696] not on
-Button "XY step 0.1 mm" [118 668 162 696] not on
-Button "XY step 0.5 mm" [170 668 214 696] not on
-Button "XY step 1 mm" [222 668 254 696] not on
-Button "XY step 5 mm" [262 668 294 696] on
-Button "XY step 10 mm" [306 668 346 696] not on
-Button "XY step 50 mm" [354 668 394 696] not on
-Button "Z step 0.01 mm" [58 700 110 728] not on
-Button "Z step 0.1 mm" [118 700 162 728] not on
-Button "Z step 0.5 mm" [170 700 214 728] not on
-Button "Z step 1 mm" [222 700 254 728] not on
-Button "Z step 5 mm" [262 700 294 728] not on
-Button "Z step 10 mm" [306 700 346 728] not on
-Button "Z step 50 mm" [354 700 394 728] not on
+Button "XY step 0.01 mm" [54 668 94 696] not on
+Button "XY step 0.1 mm" [98 668 130 696] not on
+Button "XY step 0.5 mm" [134 668 166 696] not on
+Button "XY step 1 mm" [170 668 202 696] not on
+Button "XY step 5 mm" [206 668 238 696] on
+Button "XY step 10 mm" [250 668 282 696] not on
+Button "XY step 50 mm" [286 668 318 696] not on
+Button "Z step 0.01 mm" [54 700 94 728] not on
+Button "Z step 0.1 mm" [98 700 130 728] not on
+Button "Z step 0.5 mm" [134 700 166 728] not on
+Button "Z step 1 mm" [170 700 202 728] not on
+Button "Z step 5 mm" [206 700 238 728] not on
+Button "Z step 10 mm" [250 700 282 728] not on
+Button "Z step 50 mm" [286 700 318 728] not on
 Button "Jog X minus, Y plus" [26 732 78 776]
 Button "Jog Y plus" [90 732 142 776]
 Button "Jog X plus, Y plus" [154 732 206 776]

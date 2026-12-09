@@ -260,7 +260,11 @@ fn running_job_keeps_the_overrides_in_view_and_shop_floor_the_jog_pad() {
 
 #[test]
 fn jog_steps_and_set_zero_are_touch_sized() {
-    for (density, step_w, set0_h) in [("comfortable", 32.0, 32.0), ("shop_floor", 44.0, 44.0)] {
+    // Shop floor keeps `space::S` between steps (a gloved finger must not
+    // pick 50 for 5); at the desk the gap is `space::XS`, so each ladder
+    // fits one row in the side panel (VD M-3).
+    use xsender_ui::theme::space;
+    for (density, step_w, set0_h, gap) in [("comfortable", 32.0, 32.0, space::XS), ("shop_floor", 44.0, 44.0, space::S)] {
         let mut h = harness_sized(Tab::Control, status(&machine("Idle")), 1600.0, 1000.0);
         patch_config(&mut h, serde_json::json!({ "ui_density": density }));
         h.run_steps(4);
@@ -272,8 +276,13 @@ fn jog_steps_and_set_zero_are_touch_sized() {
         for pair in steps.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if (a.center().y - b.center().y).abs() < 1.0 {
-                assert!(b.min.x - a.max.x >= xsender_ui::theme::space::S - 0.5, "{density}: steps {a:?} and {b:?} closer than space::S");
+                assert!(b.min.x - a.max.x >= gap - 0.5, "{density}: steps {a:?} and {b:?} closer than {gap}");
             }
+        }
+        if density == "comfortable" {
+            let ladder: Vec<egui::Rect> = h.query_all_by_label_contains("XY step").filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).map(|n| n.rect()).collect();
+            let row = ladder[0].center().y;
+            assert!(ladder.len() >= 7 && ladder.iter().all(|r| (r.center().y - row).abs() < 1.0), "comfortable: the XY ladder is one row: {ladder:?}");
         }
         for ax in ["X", "Y", "Z"] {
             let r = rect_of(&h, &format!("Set 0 {ax}"));

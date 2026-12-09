@@ -195,9 +195,11 @@ pub fn homing_enabled(m: &MachineState) -> bool {
 }
 
 /// Home may run now: a free machine, or an alarm that homing clears (see
-/// `home_clears`) while no job is being sent. Every Home button and the
-/// Home key ask here, so the next step after an alarm is the same
-/// everywhere.
+/// `home_clears`) while no job is being sent. Every full Home (the top
+/// bar, the alarm banner, the program card, Home all on Control and the
+/// Home key) asks here, so the next step after an alarm is the same
+/// everywhere. Homing one axis (Home X, Y, Z and the DRO menu) keeps the
+/// free-machine rule: it is not the way out of an alarm.
 pub fn can_home(m: &MachineState) -> Gate {
     if connected(m) && m.status.state.starts_with("Alarm") {
         if job_active(m) {

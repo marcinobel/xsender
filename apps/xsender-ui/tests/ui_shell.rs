@@ -147,15 +147,17 @@ fn stop_now_stays_in_the_window_at_mid_widths_with_every_chip_on() {
             let mut h = harness_with_config(Tab::Control, st, w, hh, cfg);
             h.run_steps(2);
             for chip in ["Rotary on", "Agents may move"] {
-                assert!(h.query_by_label_contains(chip).is_some() || h.query_by_label_contains("warnings").is_some(), "{w}, {name}: the {chip} chip (or the folded chip) shows");
+                assert!(h.query_by_label_contains(chip).is_some() || h.query_by_label_contains("modes on").is_some(), "{w}, {name}: the {chip} chip (or the folded chip) shows");
             }
             live_button(&h, "Top bar", "Stop now");
-            // Every top-bar button is inside the window and on its own:
-            // nothing is drawn over the safety buttons, or under them.
+            // Every top-bar button and the state pill (a status, UX N-L3)
+            // is inside the window and on its own: nothing is drawn over
+            // the safety buttons, or under them.
             let window = h.ctx.content_rect();
             let bar = rect_of(&h, "Top bar").expand(0.5);
             let buttons: Vec<(String, egui::Rect)> = h
                 .query_all_by_role(Role::Button)
+                .chain(h.query_all_by_role(Role::Status))
                 .map(|n| (n.accesskit_node().label().unwrap_or_default().to_string(), n.rect()))
                 .filter(|(_, r)| bar.contains_rect(*r) || (r.intersects(bar) && r.height() < 60.0))
                 .collect();

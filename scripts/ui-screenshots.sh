@@ -52,6 +52,17 @@ wait_settled() {
   done
   echo "machine did not settle" >&2; return 1
 }
+# Waits up to 60 s until the tool-change helper is active: the daemon starts
+# it only once the machine has stopped at the M6, which the simulator can
+# take seconds to report. A shot taken earlier shows the card still checking.
+wait_tc_active() {
+  i=0
+  while [ $i -lt 120 ]; do
+    "$bin/xsender" --compact toolchange_status | grep -q '"active":true' && return 0
+    sleep 0.5; i=$((i + 1))
+  done
+  echo "tool change did not become active" >&2; return 1
+}
 # Waits up to 30 s for alarm `$1`.
 wait_alarm() {
   i=0
@@ -117,7 +128,7 @@ printf 'G21 G90\nG0 Z5\nG0 X5 Y5\nT2 M6\nG0 X10\nM30\n' >"$work/tc.nc"
 x file_load path="$work/tc.nc"
 wait_idle
 x job_run
-sleep 4
+wait_tc_active
 shot 10-tool-change control 3
 x job_stop
 x config_set patch.toolchange.strategy=pause

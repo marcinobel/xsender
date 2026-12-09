@@ -378,7 +378,7 @@ fn kit_bypass(line: &str) -> Option<&'static str> {
     if raw_button && ["T.err", "T.warn", "T.ok"].iter().any(|t| code.contains(&format!(".color({t})"))) {
         return Some("tone-coloured text on a neutral button: use ui_kit::tone_btn");
     }
-    if code.contains(".monospace().small()") || code.contains(".monospace().text_style(egui::TextStyle::Small)") {
+    if code.contains(".monospace().small()") || code.contains(".small().monospace()") || code.contains(".monospace().text_style(egui::TextStyle::Small)") {
         return Some("small monospace ends up in the sans font: use .text_style(ty::mono_small())");
     }
     None
@@ -394,6 +394,7 @@ fn the_kit_scan_finds_what_it_should() {
         "let r = ui.add_enabled(ok, egui::Button::new(\"Save\"));",
         "if ui.button(RichText::new(\"Delete…\").color(T.err)).clicked() {",
         "RichText::new(t).monospace().small()",
+        "RichText::new(v).small().monospace()",
     ] {
         assert!(kit_bypass(bad).is_some(), "{bad}");
     }

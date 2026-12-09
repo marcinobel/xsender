@@ -175,6 +175,9 @@ pub struct App {
     tool_page: &'static str,
     /// "Skip the steps…" was clicked for this tool change (tool, line).
     tc_force_ask: Option<(u32, usize)>,
+    /// "Z is unchanged…" was clicked at this tool change (tool, line): with
+    /// Pause or Run code, the second step that goes on without setting Z.
+    tc_z_ask: Option<(u32, usize)>,
     tc_code: std::collections::HashMap<String, String>,
     notices_open: bool,
     notices_tab: &'static str,
@@ -341,6 +344,9 @@ pub struct App {
     /// Until when a text box counts as just used: plain and Shift letter
     /// shortcuts wait until then (see `keys.rs`).
     typed_until: Option<Instant>,
+    /// The cooldown (its `typed_until`) for which a skipped shortcut was
+    /// already mentioned, so the note comes once per cooldown.
+    typed_told: Option<Instant>,
     /// "Start without testing…" was clicked in the probe confirm step.
     probe_untested_ask: bool,
     /// "Stop spindle" during a running job waits for its confirm.
@@ -425,6 +431,7 @@ impl App {
             panel_hidden: false,
             tool_page: "Surfacing",
             tc_force_ask: None,
+            tc_z_ask: None,
             tc_code: Default::default(),
             notices_open: false,
             notices_tab: "All",
@@ -536,6 +543,7 @@ impl App {
             set_pos_pending: None,
             frame_cfg: Arc::new(Value::Null),
             typed_until: None,
+            typed_told: None,
             probe_untested_ask: false,
             spindle_stop_ask: false,
             run_from_text: None,
@@ -1116,11 +1124,21 @@ impl App {
             let path = s.path.clone();
             let done = s.done.clone();
             let c2 = ctx.clone();
+            // Save at one pixel per point, so a Retina display gives the same size as any other.
+            let ppp = ctx.pixels_per_point();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.size;
                 let bytes: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
                 let r = image::RgbaImage::from_raw(w as u32, h as u32, bytes)
                     .ok_or_else(|| "bad image".to_string())
+                    .map(|i| {
+                        if ppp > 1.0 {
+                            let (nw, nh) = ((w as f32 / ppp).round() as u32, (h as f32 / ppp).round() as u32);
+                            image::imageops::resize(&i, nw, nh, image::imageops::FilterType::Lanczos3)
+                        } else {
+                            i
+                        }
+                    })
                     .and_then(|i| i.save(&path).map_err(|e| e.to_string()));
                 *done.lock().unwrap() = Some(r);
                 c2.request_repaint();

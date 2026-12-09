@@ -74,9 +74,9 @@ fn short(v: f64) -> String {
 }
 
 /// The fixed width of the step button for `v`: its label with room for the
-/// check mark, and never under the density's step width.
+/// corner check badge, and never under the density's step width.
 fn step_chip_w(ui: &Ui, v: f64) -> f32 {
-    ui_kit::choice_min_w(ui, &short(v), &egui::TextStyle::Button).max(metrics::current().step_w).ceil()
+    ui_kit::step_min_w(ui, &short(v), &egui::TextStyle::Button).max(metrics::current().step_w).ceil()
 }
 
 /// A pad key for a rotary on the Y port: the Y part turns A instead (the
@@ -187,7 +187,7 @@ impl App {
             }
             if has_a {
                 ui.label(RichText::new("A").text_style(egui::TextStyle::Small).color(T.dim));
-                let r = ui.add(egui::DragValue::new(&mut self.step_a).range(0.01..=360.0).speed(0.0).suffix("°"));
+                let r = ui.add(egui::DragValue::new(&mut self.step_a).range(0.01..=360.0).speed(0.0).max_decimals(2).suffix("°"));
                 let a = self.step_a;
                 r.widget_info(|| egui::WidgetInfo::slider(true, a, "A step"));
             }
@@ -200,13 +200,13 @@ impl App {
     /// with the check mark, so nothing moves when the selection changes, and
     /// the XY and Z ladders (the same values) line up by column. One width
     /// for all, sized for "0.01", left no room for the short row in the
-    /// fixed-width card. `space::S` between steps, so
-    /// a gloved finger cannot pick 50 for 5. The long steps move to a second
-    /// row, under the short ones, when the row has no room for them; a row
-    /// that still does not fit wraps at the ladder's indent.
+    /// fixed-width card. The density's step gap between steps (Shop floor:
+    /// wide, so a gloved finger cannot pick 50 for 5). The long steps move
+    /// to a second row, under the short ones, when the row has no room for
+    /// them; a row that still does not fit wraps at the ladder's indent.
     fn step_ladder(&mut self, ui: &mut Ui, label: &str, is_z: bool, ladder: &[f64], unit: f64, u: &str) {
         let h = metrics::current().small_h;
-        let gap = space::S;
+        let gap = metrics::current().step_gap;
         let (short_steps, long_steps): (Vec<f64>, Vec<f64>) = ladder.iter().partition(|v| **v * unit < BIG_STEP_MM);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = gap;

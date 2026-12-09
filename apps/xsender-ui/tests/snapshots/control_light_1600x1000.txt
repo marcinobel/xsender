@@ -52,55 +52,55 @@ Button "Home all" [1406 560 1456 592]
 Button "Rapid" [1382 600 1432 628] not on
 Button "Normal" [1434 600 1510 628] on
 Button "Precise" [1512 600 1572 628] not on
-Button "XY step 0.01 mm" [1290 634 1342 662] not on
-Button "XY step 0.1 mm" [1350 634 1394 662] not on
-Button "XY step 0.5 mm" [1402 634 1446 662] not on
-Button "XY step 1 mm" [1454 634 1486 662] not on
-Button "XY step 5 mm" [1494 634 1526 662] on
-Button "XY step 10 mm" [1290 666 1330 694] not on
-Button "XY step 50 mm" [1338 666 1378 694] not on
-Button "Z step 0.01 mm" [1290 698 1342 726] not on
-Button "Z step 0.1 mm" [1350 698 1394 726] not on
-Button "Z step 0.5 mm" [1402 698 1446 726] not on
-Button "Z step 1 mm" [1454 698 1486 726] not on
-Button "Z step 5 mm" [1494 698 1526 726] not on
-Button "Z step 10 mm" [1290 730 1330 758] not on
-Button "Z step 50 mm" [1338 730 1378 758] not on
-Button "Jog X minus, Y plus" [1258 762 1310 806]
-Button "Jog Y plus" [1322 762 1374 806]
-Button "Jog X plus, Y plus" [1386 762 1438 806]
-Button "Jog X minus" [1258 818 1310 862]
-Button "Stop jog" [1322 818 1374 862] off
-Button "Jog X plus" [1386 818 1438 862]
-Button "Jog X minus, Y minus" [1258 874 1310 918]
-Button "Jog Y minus" [1322 874 1374 918]
-Button "Jog X plus, Y minus" [1386 874 1438 918]
-Button "Jog Z plus" [1454 762 1506 806]
-Button "Jog Z minus" [1454 810 1506 854]
-Slider "Custom XY step" [1318 922 1394 950] value=5
-Slider "Custom Z step" [1402 922 1478 950] value=2
-Slider "Jog feed" [1318 954 1418 982] value=3000
-Button "Fine" [1534 986 1576 1014] not on
-Slider "Feed override" [1378 1020 1568 1048] value=100
-Button "Feed −10 %" [1318 1054 1358 1082]
-Button "Feed back to 100 %" [1370 1054 1426 1082]
-Button "Feed +10 %" [1438 1054 1478 1082]
-Slider "Spindle override" [1378 1088 1568 1116] value=100
-Button "Spindle −10 %" [1318 1120 1358 1148]
-Button "Spindle back to 100 %" [1370 1120 1426 1148]
-Button "Spindle +10 %" [1438 1120 1478 1148]
-Button "25" [1380 1156 1412 1184] not on
-Button "50" [1414 1156 1446 1184] not on
-Button "100" [1448 1156 1502 1184] on
-Button "Spindle" [1332 1194 1410 1222] on
-Button "Laser" [1412 1194 1460 1222] not on
-SpinButton "Speed" [1300 1228 1382 1256] value=12000
-Button "CW" [1258 1260 1292 1288] not on
-Button "CCW" [1300 1260 1344 1288] not on
-Button "Stop spindle" [1356 1260 1468 1288]
-Button "Mist" [1258 1348 1298 1376] not on
-Button "Flood" [1306 1348 1354 1376] not on
-Button "Coolant off" [1362 1348 1442 1376]
+Button "XY step 0.01 mm" [1286 634 1326 662] not on
+Button "XY step 0.1 mm" [1330 634 1362 662] not on
+Button "XY step 0.5 mm" [1366 634 1398 662] not on
+Button "XY step 1 mm" [1402 634 1434 662] not on
+Button "XY step 5 mm" [1438 634 1470 662] on
+Button "XY step 10 mm" [1482 634 1514 662] not on
+Button "XY step 50 mm" [1518 634 1550 662] not on
+Button "Z step 0.01 mm" [1286 666 1326 694] not on
+Button "Z step 0.1 mm" [1330 666 1362 694] not on
+Button "Z step 0.5 mm" [1366 666 1398 694] not on
+Button "Z step 1 mm" [1402 666 1434 694] not on
+Button "Z step 5 mm" [1438 666 1470 694] not on
+Button "Z step 10 mm" [1482 666 1514 694] not on
+Button "Z step 50 mm" [1518 666 1550 694] not on
+Button "Jog X minus, Y plus" [1258 698 1310 742]
+Button "Jog Y plus" [1322 698 1374 742]
+Button "Jog X plus, Y plus" [1386 698 1438 742]
+Button "Jog X minus" [1258 754 1310 798]
+Button "Stop jog" [1322 754 1374 798] off
+Button "Jog X plus" [1386 754 1438 798]
+Button "Jog X minus, Y minus" [1258 810 1310 854]
+Button "Jog Y minus" [1322 810 1374 854]
+Button "Jog X plus, Y minus" [1386 810 1438 854]
+Button "Jog Z plus" [1454 698 1506 742]
+Button "Jog Z minus" [1454 746 1506 790]
+Slider "Custom XY step" [1318 858 1394 886] value=5
+Slider "Custom Z step" [1402 858 1478 886] value=2
+Slider "Jog feed" [1318 890 1418 918] value=3000
+Button "Fine" [1534 922 1576 950] not on
+Slider "Feed override" [1378 956 1568 984] value=100
+Button "Feed −10 %" [1318 990 1358 1018]
+Button "Feed back to 100 %" [1370 990 1426 1018]
+Button "Feed +10 %" [1438 990 1478 1018]
+Slider "Spindle override" [1378 1024 1568 1052] value=100
+Button "Spindle −10 %" [1318 1056 1358 1084]
+Button "Spindle back to 100 %" [1370 1056 1426 1084]
+Button "Spindle +10 %" [1438 1056 1478 1084]
+Button "25" [1380 1092 1412 1120] not on
+Button "50" [1414 1092 1446 1120] not on
+Button "100" [1448 1092 1502 1120] on
+Button "Spindle" [1332 1130 1410 1158] on
+Button "Laser" [1412 1130 1460 1158] not on
+SpinButton "Speed" [1300 1164 1382 1192] value=12000
+Button "CW" [1258 1196 1292 1224] not on
+Button "CCW" [1300 1196 1344 1224] not on
+Button "Stop spindle" [1356 1196 1468 1224]
+Button "Mist" [1258 1284 1298 1312] not on
+Button "Flood" [1306 1284 1354 1312] not on
+Button "Coolant off" [1362 1284 1442 1312]
 Button "Console" [358 780 422 808]
 Button "Pop out" [1050 780 1112 808]
 Button "Copy" [1120 780 1164 808]

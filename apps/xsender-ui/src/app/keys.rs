@@ -39,10 +39,15 @@ const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 pub const ESCAPE_AGAIN_TEXT: &str = "Press Escape again to stop the job";
 /// The key hint for a bare Escape on Stop job: it needs two presses.
 pub const ESCAPE_TWICE_HINT: &str = "Esc ×2";
+/// Why cycle start does nothing on a paused job while something moves.
+const WAIT_FOR_STOP: &str = "Wait until the machine stops, then resume";
+/// Said once per cooldown when it held a shortcut back.
+pub const TYPED_SKIPPED: &str = "Shortcut skipped – you were just typing. Press it again in a moment.";
 /// How long after a text box had the keyboard typed-looking chords wait.
 pub const TYPED_GRACE: Duration = Duration::from_millis(1500);
 
 /// Where the keyboard is this frame, for deciding which shortcuts may run.
+#[derive(Clone, Copy)]
 struct KeyContext {
     /// A text box has (or just had) the keyboard.
     typing: bool,
@@ -140,6 +145,19 @@ impl App {
             if let Some(action) = hits.first().map(|a| a.to_string()) {
                 consume(ctx, key, mods);
                 self.run_action(&action, m, Some(key));
+            } else if kc.typed_recently && self.typed_told != self.typed_until {
+                // A shortcut the typing cooldown held back says so once per
+                // cooldown, so a deliberate Shift+letter is not silently lost.
+                let after = KeyContext { typed_recently: false, ..kc };
+                let held = map.iter().any(|(action, chord)| {
+                    let Some((want, k)) = keymap::parse_chord(chord) else { return false };
+                    let off = disabled.contains(action) && action.as_str() != "shortcuts_toggle";
+                    k == key && keymap::matches(want, mods) && !off && Self::key_allowed(action, want, key, loaded, enabled, &after)
+                });
+                if held {
+                    self.typed_told = self.typed_until;
+                    self.be.shared.lock().unwrap().toast(TYPED_SKIPPED, false);
+                }
             }
         }
     }
@@ -356,15 +374,7 @@ impl App {
             "soft_reset" => call(self, "soft_reset", json!({})),
             "status_report" => self.be.fetch("status_full", "status_full", json!({})),
             "feed_hold" => self.hold(),
-            "cycle_start" => {
-                // A paused job, a tool change or a rejected line goes on only
-                // through the one resume function and its checks; cycle start
-                // is sent only when nothing is paused.
-                match m.as_ref() {
-                    Some(m) if self.toggle_resumes(m) => self.resume_key(m),
-                    _ => call(self, "cycle_start", json!({})),
-                }
-            }
+            "cycle_start" => self.cycle_start_key(m.as_ref()),
             "job_run" => {
                 if let Some(m) = m.as_ref()
                     && self.gated(self.run_gate(m))
@@ -467,6 +477,28 @@ impl App {
     /// (a jog at a tool change).
     pub(super) fn toggle_resumes(&self, m: &MachineState) -> bool {
         !gate::moving(m) && !matches!(self.go_on(m), GoOn::Nothing)
+    }
+
+    /// A bound cycle start key. A paused or stopping job goes on only
+    /// through the one resume function and its checks – never by a raw
+    /// cycle start, which the daemon turns into a resume. That holds while
+    /// the controller still reads Run or Jog too: the moves queued before a
+    /// rejected line keep running, and the snapshot can read Jog for a
+    /// moment after a jog ends. A raw cycle start goes out only when the
+    /// snapshot is known and nothing is paused (a plain feed hold is
+    /// resumed through the resume function as well).
+    fn cycle_start_key(&mut self, m: Option<&MachineState>) {
+        let Some(m) = m else {
+            self.refuse("Connect a machine first");
+            return;
+        };
+        match m.job.state {
+            JobState::Stopping => self.refuse("The job is stopping"),
+            JobState::Paused if gate::moving(m) => self.refuse(WAIT_FOR_STOP),
+            JobState::Paused => self.resume_key(m),
+            _ if self.toggle_resumes(m) => self.resume_key(m),
+            _ => self.be.call("cycle_start", json!({})),
+        }
     }
 
     /// Resumes from the keyboard through the one resume function; when it

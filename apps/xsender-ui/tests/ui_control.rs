@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_ui::app::Tab;
 
@@ -39,9 +39,18 @@ fn set_zero_and_go_to_zero_are_separate_actions() {
 fn one_reason_line_when_every_group_is_off_for_the_same_reason() {
     // Alarm: Set 0, Go to, Home, jogging and the spindle are all off for one
     // reason, said once at the top of the tab, not under each group (UX-L7).
-    let h = harness(Tab::Control, status(&machine("Alarm")));
+    // A limit alarm: homing does not clear it, so Home is off too.
+    let mut m = machine("Alarm");
+    m.alarm = Some(xsender_core::state::AlarmInfo { code: 2, title: "Soft limit".into(), help: String::new() });
+    let h = harness(Tab::Control, status(&m));
     assert_eq!(h.query_all_by_label_contains("are off").count() + h.query_all_by_label_contains("is off").count(), 1, "one reason line");
     h.get_by_label("Set 0, Go to, Home, jogging and the spindle are off: the machine is in alarm – see the alarm banner");
+    // An alarm homing clears: Home all stays on (`can_home`, code L-4),
+    // and the one line names only what is off.
+    let h = harness(Tab::Control, status(&machine("Alarm")));
+    assert_eq!(h.query_all_by_label_contains("are off").count() + h.query_all_by_label_contains("is off").count(), 1, "one reason line");
+    h.get_by_label("Set 0, Go to, jogging, the spindle and Home X, Y, Z are off: the machine is in alarm – see the alarm banner");
+    assert!(!h.get_by_label("Home all").accesskit_node().is_disabled());
     // Disconnected: the Connect card says it, so no group repeats it.
     let mut m = machine("Idle");
     m.connection.state = xsender_core::state::ConnState::Disconnected;

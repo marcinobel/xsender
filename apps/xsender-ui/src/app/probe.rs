@@ -102,6 +102,8 @@ fn probed_axes(kind: &str) -> &'static [usize] {
 
 /// Why probing waits for the second step without a circuit test.
 pub(super) const UNTESTED: &str = "Test the circuit first, or use \"Start without testing…\"";
+/// At a tool change: a probe here sets Z but does not tick the card's step.
+pub(super) const TC_PROBE_HINT: &str = "At a tool change, use \"Probe the work surface\" in the tool-change card instead: a probe from this tab sets Z, but the card does not count it and Continue stays off.";
 /// Thickest plate or puck the window takes (mm).
 const PLATE_MAX: f64 = 50.0;
 
@@ -117,13 +119,17 @@ pub(super) struct ProbeUndo {
 
 impl App {
     /// Whether probing may start now: a free machine, or a tool-change
-    /// pause with the controller idle – there only the Z routine (only Z
-    /// may change), and with Pause or Run code only for a job in mm (see
-    /// `toolchange::INCH_PROBE`).
+    /// pause with the controller idle and no helper step still being sent
+    /// – there only the Z routine (only Z may change), and with Pause or
+    /// Run code only for a job in mm (see `toolchange::INCH_PROBE`).
     pub(super) fn probe_gate(&self, m: &MachineState) -> gate::Gate {
         let g = gate::can_probe(m);
         if !g.allowed() || !gate::tool_change_pause(m) {
             return g;
+        }
+        let busy = self.tc_probe_or_zero_gate(m);
+        if !busy.allowed() {
+            return busy;
         }
         if self.probe_kind != "z" {
             return gate::Gate::closed(format!("{} – choose the Z routine", gate::ONLY_Z_AT_TOOL_CHANGE));
@@ -186,7 +192,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let l = ui.label("Tip diameter");
                     let mut t = pc["tip_diameter"].as_f64().unwrap_or(2.0);
-                    if ui.add(egui::DragValue::new(&mut t).range(0.1..=20.0).speed(0.0).suffix(" mm")).labelled_by(l.id).changed() {
+                    if ui.add(egui::DragValue::new(&mut t).range(0.1..=20.0).speed(0.0).max_decimals(3).suffix(" mm")).labelled_by(l.id).changed() {
                         self.cfg_set(json!({ "probe": { "tip_diameter": t } }));
                     }
                 });
@@ -198,7 +204,7 @@ impl App {
                             self.probe_bit = *d;
                         }
                     }
-                    ui.add(egui::DragValue::new(&mut self.probe_bit).range(0.1..=50.0).speed(0.0).suffix(" mm")).labelled_by(l.id);
+                    ui.add(egui::DragValue::new(&mut self.probe_bit).range(0.1..=50.0).speed(0.0).max_decimals(3).suffix(" mm")).labelled_by(l.id);
                 });
             }
         }
@@ -284,6 +290,10 @@ impl App {
             }
             if !free.allowed() && connected {
                 ui_kit::off_line(ui, "Probing is off", free.reason());
+            }
+            // The helper sees only its own Set Z buttons (UX N-M2).
+            if gate::tool_change_pause(m) {
+                ui_kit::help(ui, TC_PROBE_HINT);
             }
         } else {
             self.probe_confirm_panel(ui, m, &free, passed);

@@ -504,11 +504,19 @@ fn only_z_changes_at_a_tool_change() {
     h.get_by_label("Set work zero for Z here?");
     h.get_by_label("Yes, set zero").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "zero"), vec![json!({ "axes": "Z" })]);
+    // Through the helper (the same G10 L20 P0 Z0), so the tool-change card
+    // ticks its Set Z step (UX N-M2).
+    assert_eq!(calls(&h, "toolchange_step"), vec![json!({ "step": "zero_here" })]);
+    assert!(calls(&h, "zero").is_empty(), "not a plain zero");
+    // Set 0 Z goes the same way.
+    clear(&h);
+    h.get_by_label("Set 0 Z").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "toolchange_step"), vec![json!({ "step": "zero_here" })]);
     // The X and Y keys are refused, with the reason.
     clear(&h);
     chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Q);
-    assert!(calls(&h, "zero").is_empty());
+    assert!(calls(&h, "zero").is_empty() && calls(&h, "toolchange_step").is_empty());
     h.get_by_label_contains("Only Z can change at a tool change");
     // A typed X value is refused too; a typed Z value goes through.
     double_click(&mut h, "work position -12.400");

@@ -116,7 +116,7 @@ impl App {
         if laser {
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Power").small().color(T.dim));
-                ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(1.0)).labelled_by(l.id);
+                ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(0.0).max_decimals(0)).labelled_by(l.id);
                 let r = ui_kit::choice_btn(ui, a.spindle_cw, "Laser on", free.allowed(), vec2(0.0, metrics::current().control_h));
                 if free.explain(r).clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.laser_power }));

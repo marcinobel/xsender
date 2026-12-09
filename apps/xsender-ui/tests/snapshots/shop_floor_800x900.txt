@@ -31,9 +31,9 @@ Button "mm" [620 382 674 422] on
 Button "in" [676 382 702 422] not on
 Button "Big DRO" [712 382 776 422] not on
 ComboBox "Work offset" [26 430 104 470] off
-Button "Set 0 X" [344 508 416 552] off
-Button "Set 0 Y" [344 556 416 600] off
-Button "Set 0 Z" [344 604 416 648] off
+Button "Set 0 X" [302 508 374 552] off
+Button "Set 0 Y" [302 556 374 600] off
+Button "Set 0 Z" [302 604 374 648] off
 Button "Zero all" [26 660 122 704] off
 Button "Rapid" [586 732 634 772] not on
 Button "Normal" [636 732 712 772] on

@@ -203,8 +203,11 @@ impl App {
                 }
                 ui.separator();
                 // A danger outline: red text on a neutral fill is below
-                // 4.5:1 at rest and on hover (VD-02).
-                if ui_kit::tone_btn(ui, "Delete…", Tone::DangerOutline, true).clicked() {
+                // 4.5:1 at rest and on hover (VD-02). As wide as the menu,
+                // after the separator, so it reads as the menu's last item
+                // rather than a stray button (VD L-4).
+                let size = vec2(ui.available_width(), layout::current().small_h);
+                if ui_kit::tone_btn_styled(ui, "Delete…", Tone::DangerOutline, true, size, egui::TextStyle::Button).clicked() {
                     self.confirm_macro_delete = Some(name.clone());
                 }
             });

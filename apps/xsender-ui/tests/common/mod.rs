@@ -133,6 +133,21 @@ pub fn chord(h: &mut Harness<'static, App>, mods: egui::Modifiers, key: egui::Ke
     h.run_steps(3);
 }
 
+/// Drags the number field `label` (a `SpinButton`) 120 points to the
+/// right with the mouse, as a stray drag would.
+pub fn drag_field(h: &mut Harness<'static, App>, label: &str) {
+    use egui::{Event, Modifiers, PointerButton};
+    let r = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).rect();
+    let (from, to) = (r.center(), r.center() + egui::vec2(120.0, 0.0));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
 /// Screen rect of the node with this exact accessible name.
 pub fn rect_of(h: &Harness<'static, App>, label: &str) -> egui::Rect {
     h.get_by_label(label).rect()

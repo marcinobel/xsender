@@ -374,7 +374,7 @@ impl App {
                 // Undo waits while zero may not change on its axes, and
                 // says why.
                 let g = match m.as_ref() {
-                    Some(m) => super::control::zero_gate(m, &self.undo[i].zero.axis_letters()),
+                    Some(m) => self.zero_gate_now(m, &self.undo[i].zero.axis_letters()),
                     None => gate::Gate::closed("Connect a machine first"),
                 };
                 match ui_kit::undo_toast(ui, &self.undo[i].toast, width - 2.0 * space::M, &g) {

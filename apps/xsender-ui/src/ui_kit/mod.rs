@@ -21,8 +21,19 @@ const INSET_BAR_W: f32 = 3.0;
 const CHECK_SIZE: f32 = 12.0;
 const CHECK_GAP: f32 = 4.0;
 /// Dashes of a disabled control's edge.
-const DASH: f32 = 4.0;
+const DASH: f32 = 2.0;
 const DASH_GAP: f32 = 3.0;
+/// Where a disabled control's edge sits between `border` (0) and `dim` (1).
+const DISABLED_EDGE_MIX: f32 = 0.5;
+/// The selected jog step's corner badge: radius, how far its centre sits
+/// inside the corner, the check's share of its diameter, and the extra
+/// width a step keeps so the badge clears the label.
+const STEP_MARK_R: f32 = 5.0;
+const STEP_MARK_INSET: f32 = 3.0;
+const STEP_MARK_CHECK: f32 = 0.75;
+const STEP_MARK_ROOM: f32 = 4.0;
+/// Points per rounded corner of a disabled control's edge.
+const CORNER_STEPS: usize = 4;
 /// Height of the countdown bar along the bottom of an undo toast.
 const UNDO_BAR_H: f32 = 2.0;
 /// Narrowest tone button, so short labels ("Run") still make a solid target.
@@ -107,15 +118,43 @@ fn add_unfaded(ui: &mut Ui, b: egui::Button, enabled: bool) -> Response {
     r
 }
 
-/// The edge of a disabled control: dashed, in `control_border` (3:1 on
-/// the panels and the bar), so an unavailable control is told apart from an
-/// available one by its edge as well as its text – also in the light theme,
-/// where a neutral fill is barely darker than the bar (UX-L5).
+/// The edge of a disabled control: dashed, so an unavailable control is
+/// told apart from an available one by its edge as well as its text – also
+/// in the light theme, where a neutral fill is barely darker than the bar
+/// (UX-L5). Short 1 px dashes halfway between `border` and `dim`, in every
+/// density, so a screen of unavailable controls stays quieter than the
+/// available ones (VD M-1; WCAG's 3:1 for controls does not apply to
+/// disabled ones). The dashes follow the buttons' rounded corners, so a
+/// button keeps its shape when it turns off (VD L-1).
 pub fn disabled_edge(p: &egui::Painter, rect: egui::Rect) {
-    let w = layout::current().control_stroke;
-    let r = rect.shrink(w / 2.0);
-    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(egui::Shape::dashed_line(&pts, Stroke::new(w, T.control_border), DASH, DASH_GAP));
+    let pts = rounded_outline(rect.shrink(0.5), f32::from(radius::SM));
+    let color = T.border.lerp_to_gamma(T.dim, DISABLED_EDGE_MIX);
+    p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, color), DASH, DASH_GAP));
+}
+
+/// The closed outline of `r` with corners of radius `rad`, as points.
+fn rounded_outline(r: egui::Rect, rad: f32) -> Vec<egui::Pos2> {
+    use std::f32::consts::FRAC_PI_2;
+    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    // Corner centres, each with the angle its quarter arc starts at (y
+    // points down): top left, top right, bottom right, bottom left.
+    let corners = [
+        (egui::pos2(r.min.x + rad, r.min.y + rad), 2.0 * FRAC_PI_2),
+        (egui::pos2(r.max.x - rad, r.min.y + rad), 3.0 * FRAC_PI_2),
+        (egui::pos2(r.max.x - rad, r.max.y - rad), 0.0),
+        (egui::pos2(r.min.x + rad, r.max.y - rad), FRAC_PI_2),
+    ];
+    let mut pts: Vec<egui::Pos2> = corners
+        .iter()
+        .flat_map(|&(c, start)| {
+            (0..=CORNER_STEPS).map(move |k| {
+                let a = start + FRAC_PI_2 * k as f32 / CORNER_STEPS as f32;
+                c + rad * vec2(a.cos(), a.sin())
+            })
+        })
+        .collect();
+    pts.push(pts[0]);
+    pts
 }
 
 /// Fill, text colour and edge of a tone button in its current state.
@@ -133,11 +172,11 @@ fn tone_look(tone: Tone, enabled: bool, hovered: bool, down: bool) -> (Color32, 
     (fill, fg, stroke)
 }
 
-/// (fill, text, edge) of every disabled button: a quiet outline – no fill,
-/// full `dim` text and a `control_border` edge, both at least 3:1 on the
-/// panels – so it can still be found and never looks like an available,
-/// filled control. The edge is drawn dashed (`disabled_edge`); the stroke
-/// here gives its colour.
+/// (fill, text, edge) of every disabled button: a quiet outline – no fill
+/// and full `dim` text (at least 3:1 on the panels) – so it can still be
+/// found and never looks like an available, filled control. The kit draws
+/// the edge itself, dashed (`disabled_edge`); the stroke here is for egui
+/// widgets that take one.
 pub fn disabled_look() -> (Color32, Color32, Stroke) {
     (Color32::TRANSPARENT, T.dim, Stroke::new(1.0, T.control_border))
 }
@@ -345,16 +384,6 @@ fn check_selectable(ui: &mut Ui, on: bool, text: RichText, rest: Color32, min: e
     r
 }
 
-/// The least width of a `choice`-style item showing `text` in `style`, with
-/// room for the check mark – the same whether it is selected or not, so a
-/// row of fixed-width items never moves when the selection changes.
-pub fn choice_min_w(ui: &Ui, text: &str, style: &egui::TextStyle) -> f32 {
-    let size = style.resolve(ui.style()).size;
-    let font = egui::FontId::new(size, ty::semibold());
-    let w = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER).size().x;
-    w + CHECK_SIZE + CHECK_GAP + 2.0 * ui.spacing().button_padding.x
-}
-
 /// A row of mutually exclusive options on a shared track. Each option is a
 /// selectable button, so AccessKit reports which one is on; the selected one
 /// carries a check glyph. Returns true when the value changed.
@@ -467,10 +496,37 @@ pub fn choice_btn(ui: &mut Ui, selected: bool, text: impl Into<RichText>, enable
     check_selectable(ui, selected, text.into(), T.dim, min, true, enabled)
 }
 
-/// A jog step: a `choice` whose label keeps `color` (the warn colour marks
-/// the long steps) selected or not, so the tone survives the selection.
+/// A jog step: a framed option whose label keeps `color` (the warn colour
+/// marks the long steps) selected or not, so the tone survives the
+/// selection. Selected, it has the accent fill and edge, semibold text and
+/// a small check badge on its top-right corner – the check mark of every
+/// selected item, drawn where it needs no room of its own, so each step
+/// ladder fits one row in the side panel (VD M-3). Size it with
+/// `step_min_w`.
 pub fn step_choice(ui: &mut Ui, selected: bool, text: &str, color: Color32, min: egui::Vec2) -> Response {
-    check_selectable(ui, selected, RichText::new(text), color, min, true, true)
+    let color = if color == T.dim && (selected || next_hovered(ui)) { T.text } else { color };
+    let text = RichText::new(text).color(color);
+    let text = if selected { text.family(ty::semibold()) } else { text };
+    let b = egui::Button::selectable(selected, centred(text)).gap(0.0).frame_when_inactive(true).min_size(min).wrap_mode(egui::TextWrapMode::Extend);
+    let r = ui.add(b);
+    if selected {
+        let c = r.rect.right_top() + vec2(-STEP_MARK_INSET, STEP_MARK_INSET);
+        let (fill, fg, _) = theme::solid(Tone::Primary);
+        let p = ui.painter();
+        p.circle_filled(c, STEP_MARK_R, fill);
+        let side = 2.0 * STEP_MARK_R * STEP_MARK_CHECK;
+        icons::paint(p, egui::Rect::from_center_size(c, vec2(side, side)), Icon::Check, fg);
+    }
+    r
+}
+
+/// The least width of a `step_choice` showing `text` in `style`: the
+/// semibold label, the padding and room for the corner badge to clear it.
+pub fn step_min_w(ui: &Ui, text: &str, style: &egui::TextStyle) -> f32 {
+    let size = style.resolve(ui.style()).size;
+    let font = egui::FontId::new(size, ty::semibold());
+    let w = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER).size().x;
+    w + 2.0 * ui.spacing().button_padding.x + STEP_MARK_ROOM
 }
 
 /// One option in a drop-down list: frameless and left-aligned, with the
