@@ -398,3 +398,169 @@ No finding is dropped entirely. These parts are out of scope under the constrain
 | ux-flows-UX-045, shop-floor-UX-021 | Full modal-state replay of skipped lines | Only what `xsender-gcode` already exposes is shown; deeper analysis needs core work | P4 |
 | visual-craft-VD-028 | Adding the `egui-phosphor` icon font | Avoids a new dependency and licence review; painter-drawn icons give the same consistency | P2 |
 | visual-craft-VD-040 | Translucent card fills | Lowers text contrast over busy toolpaths; the state rail and instrument DRO carry the signature instead | P3, P5 |
+
+## Appendix – status of every finding
+
+Applied means the package that lists the finding shipped it; a "partly declined" part was not done, for the reason given (core or default-key changes are out of scope). Package open points are in the package Status lines and in the owner queue.
+
+| Finding | Package | Status | Declined part and reason |
+|---|---|---|---|
+| accessibility-A11Y-01 | P2 | applied | – |
+| accessibility-A11Y-02 | P2 | applied | – |
+| accessibility-A11Y-03 | P4 | applied | – |
+| accessibility-A11Y-04 | P4 | applied, partly declined | Partly declined: moving job_stop off Escape is a default-binding change. The UI skips Escape actions while a popup, modal or focus is open (P4). |
+| accessibility-A11Y-05 | P3 | applied | – |
+| accessibility-A11Y-06 | P2 | applied | – |
+| accessibility-A11Y-07 | P2 | applied | – |
+| accessibility-A11Y-08 | P3 | applied | – |
+| accessibility-A11Y-09 | P5 | applied | – |
+| accessibility-A11Y-10 | P5 | applied | – |
+| accessibility-A11Y-11 | P5 | applied | – |
+| accessibility-A11Y-12 | P3 | applied | – |
+| accessibility-A11Y-13 | P3 | applied | – |
+| accessibility-A11Y-14 | P1 | applied | – |
+| accessibility-A11Y-15 | P1 | applied | – |
+| accessibility-A11Y-16 | P1 | applied | – |
+| accessibility-A11Y-17 | P1 | applied | – |
+| accessibility-A11Y-18 | P2 | applied | – |
+| accessibility-A11Y-19 | P3 | applied | – |
+| accessibility-A11Y-20 | P3 | applied | – |
+| accessibility-A11Y-21 | P4 | applied, partly declined | Partly declined: giving feed_hold a default key (F9) is a default-binding change. Safety keys working while typing and before config loads are in P4. |
+| accessibility-A11Y-22 | P2 | applied | – |
+| accessibility-A11Y-23 | P5 | applied | – |
+| accessibility-A11Y-24 | P5 | applied | – |
+| accessibility-A11Y-25 | P1 | applied | – |
+| accessibility-A11Y-26 | P1 | applied | – |
+| accessibility-A11Y-27 | P3 | applied | – |
+| accessibility-A11Y-28 | P3 | applied | – |
+| accessibility-A11Y-29 | P5 | applied | – |
+| accessibility-A11Y-30 | P2 | applied | – |
+| accessibility-A11Y-31 | P5 | applied | – |
+| accessibility-A11Y-32 | P4 | applied, partly declined | Partly declined: changing the confirm_zero default lives in core config. P4 makes Zero all always confirm and adds undo to every zero. |
+| accessibility-A11Y-33 | P3 | applied | – |
+| accessibility-A11Y-34 | P5 | applied | – |
+| accessibility-A11Y-35 | P3 | applied | – |
+| shop-floor-UX-001 | P4 | applied, partly declined | Partly declined: the service.rs guard and the change to the confirm_zero default need core changes. Instead, P4 makes Zero all always confirm and adds undo to every zero. |
+| shop-floor-UX-002 | P4 | applied, partly declined | Partly declined: the wcs_select daemon guard is core. The UI gating is in P4. |
+| shop-floor-UX-003 | P4 | applied, partly declined | Partly declined: the job_resume daemon guard is core. The UI tool-change gating is in P4. |
+| shop-floor-UX-004 | P4 | applied, partly declined | Partly declined: a new feed_hold default key is a default-binding change. The always-active safety list is in P4. |
+| shop-floor-UX-005 | P3 | applied | – |
+| shop-floor-UX-006 | P4 | applied, partly declined | Partly declined: the file_unload and disconnect daemon guards are core. The UI gating and disconnect confirm are in P3 and P4. |
+| shop-floor-UX-007 | P1 | applied | – |
+| shop-floor-UX-008 | P3 | applied | – |
+| shop-floor-UX-009 | P3 | applied | – |
+| shop-floor-UX-010 | P5 | applied | – |
+| shop-floor-UX-011 | P5 | applied | – |
+| shop-floor-UX-012 | P4 | applied, partly declined | Partly declined: splitting the hold/resume keys and moving job_stop are default-binding changes. Key consumption, focus guards and single-branch resume are in P4. |
+| shop-floor-UX-013 | P3 | applied | – |
+| shop-floor-UX-014 | P2 | applied | – |
+| shop-floor-UX-015 | P3 | applied | – |
+| shop-floor-UX-016 | P5 | applied | – |
+| shop-floor-UX-017 | P5 | applied | – |
+| shop-floor-UX-018 | P5 | applied, partly declined | Partly declined: raising the jog_hold_ms default is a core config default. The P5 Touch preset sets the user's own value, and continuous jog is made safer. |
+| shop-floor-UX-019 | P5 | applied | – |
+| shop-floor-UX-020 | P4 | applied | – |
+| shop-floor-UX-021 | P4 | applied, partly declined | Partly declined: the same modal-state replay limit as UX-045. The start-line confirm and pre-flight chips are in P4. |
+| shop-floor-UX-022 | P4 | applied | – |
+| shop-floor-UX-023 | P4 | applied | – |
+| shop-floor-UX-024 | P5 | applied | – |
+| shop-floor-UX-025 | P5 | applied | – |
+| shop-floor-UX-026 | P3 | applied | – |
+| shop-floor-UX-027 | P2 | applied | – |
+| shop-floor-UX-028 | P4 | applied | – |
+| shop-floor-UX-029 | P4 | applied | – |
+| shop-floor-UX-030 | P3 | applied | – |
+| shop-floor-UX-031 | P3 | applied | – |
+| shop-floor-UX-032 | P5 | applied | – |
+| shop-floor-UX-033 | P5 | applied | – |
+| shop-floor-UX-034 | P3 | applied | – |
+| ux-flows-UX-001 | P4 | applied, partly declined | Partly declined: the daemon guards it asks for in crates/xsender-core service.rs (zero, set_position) are out of scope because core must not change. The UI gating and undo are in P4. |
+| ux-flows-UX-002 | P4 | applied | – |
+| ux-flows-UX-003 | P4 | applied, partly declined | Partly declined: rebinding the Escape and Space defaults belongs to the separate parity plan. The UI guards (skip when a popup, modal or focus is open; consume keys) are in P4. |
+| ux-flows-UX-004 | P4 | applied | – |
+| ux-flows-UX-005 | P4 | applied, partly declined | Partly declined: making the default zero shortcuts two-modifier changes default bindings (parity plan). Undo, row flash and the modal confirm are in P4. |
+| ux-flows-UX-006 | P3 | applied | – |
+| ux-flows-UX-007 | P5 | applied | – |
+| ux-flows-UX-008 | P3 | applied | – |
+| ux-flows-UX-009 | P3 | applied | – |
+| ux-flows-UX-010 | P2 | applied | – |
+| ux-flows-UX-011 | P1 | applied | – |
+| ux-flows-UX-012 | P4 | applied | – |
+| ux-flows-UX-013 | P5 | applied | – |
+| ux-flows-UX-014 | P4 | applied | – |
+| ux-flows-UX-015 | P3 | applied | – |
+| ux-flows-UX-016 | P4 | applied | – |
+| ux-flows-UX-017 | P3 | applied | – |
+| ux-flows-UX-018 | P3 | applied | – |
+| ux-flows-UX-019 | P3 | applied, partly declined | Partly declined: a daemon-sent readable summary is core. P3 formats the args into a readable summary in the UI. |
+| ux-flows-UX-020 | P3 | applied | – |
+| ux-flows-UX-021 | P3 | applied | – |
+| ux-flows-UX-022 | P5 | applied | – |
+| ux-flows-UX-023 | P5 | applied | – |
+| ux-flows-UX-024 | P5 | applied | – |
+| ux-flows-UX-025 | P5 | applied | – |
+| ux-flows-UX-026 | P4 | applied | – |
+| ux-flows-UX-027 | P5 | applied | – |
+| ux-flows-UX-028 | P5 | applied | – |
+| ux-flows-UX-029 | P5 | applied | – |
+| ux-flows-UX-030 | P3 | applied | – |
+| ux-flows-UX-031 | P6 | applied | – |
+| ux-flows-UX-032 | P6 | applied | – |
+| ux-flows-UX-033 | P2 | applied | – |
+| ux-flows-UX-034 | P5 | applied | – |
+| ux-flows-UX-035 | P5 | applied | – |
+| ux-flows-UX-036 | P5 | applied | – |
+| ux-flows-UX-037 | P5 | applied | – |
+| ux-flows-UX-038 | P4 | applied | – |
+| ux-flows-UX-039 | P6 | applied | – |
+| ux-flows-UX-040 | P3 | applied | – |
+| ux-flows-UX-041 | P3 | applied | – |
+| ux-flows-UX-042 | P3 | applied | – |
+| ux-flows-UX-043 | P3 | applied | – |
+| ux-flows-UX-044 | P6 | applied | – |
+| ux-flows-UX-045 | P4 | applied, partly declined | Partly declined: a full modal-state replay of skipped lines needs core or gcode work. P4 shows what the existing analysis exposes and asks for a confirm. |
+| ux-flows-UX-046 | P1 | applied | – |
+| ux-flows-UX-047 | P3 | applied | – |
+| ux-flows-UX-048 | P4 | applied | – |
+| visual-craft-VD-001 | P2 | applied | – |
+| visual-craft-VD-002 | P1 | applied | – |
+| visual-craft-VD-003 | P3 | applied | – |
+| visual-craft-VD-004 | P2 | applied | – |
+| visual-craft-VD-005 | P3 | applied | – |
+| visual-craft-VD-006 | P2 | applied | – |
+| visual-craft-VD-007 | P3 | applied | – |
+| visual-craft-VD-008 | P1 | applied | – |
+| visual-craft-VD-009 | P1 | applied | – |
+| visual-craft-VD-010 | P5 | applied | – |
+| visual-craft-VD-011 | P2 | applied | – |
+| visual-craft-VD-012 | P2 | applied | – |
+| visual-craft-VD-013 | P1 | applied | – |
+| visual-craft-VD-014 | P1 | applied | – |
+| visual-craft-VD-015 | P1 | applied | – |
+| visual-craft-VD-016 | P5 | applied | – |
+| visual-craft-VD-017 | P5 | applied | – |
+| visual-craft-VD-018 | P5 | applied | – |
+| visual-craft-VD-019 | P5 | applied | – |
+| visual-craft-VD-020 | P5 | applied | – |
+| visual-craft-VD-021 | P3 | applied | – |
+| visual-craft-VD-022 | P6 | applied | – |
+| visual-craft-VD-023 | P2 | applied | – |
+| visual-craft-VD-024 | P1 | applied | – |
+| visual-craft-VD-025 | P1 | applied | – |
+| visual-craft-VD-026 | P3 | applied | – |
+| visual-craft-VD-027 | P5 | applied | – |
+| visual-craft-VD-028 | P2 | applied, partly declined | Partly declined: no egui-phosphor dependency (avoids a new dependency and a licence review). P2 adds a painter-drawn icon set instead. |
+| visual-craft-VD-029 | P1 | applied | – |
+| visual-craft-VD-030 | P1 | applied | – |
+| visual-craft-VD-031 | P5 | applied | – |
+| visual-craft-VD-032 | P5 | applied | – |
+| visual-craft-VD-033 | P3 | applied | – |
+| visual-craft-VD-034 | P3 | applied | – |
+| visual-craft-VD-035 | P6 | applied | – |
+| visual-craft-VD-036 | P3 | applied | – |
+| visual-craft-VD-037 | P5 | applied | – |
+| visual-craft-VD-038 | P1 | applied | – |
+| visual-craft-VD-039 | P1 | applied | – |
+| visual-craft-VD-040 | P3 | applied, partly declined | Partly declined: translucent card fills would lower text contrast over busy toolpaths. The state-rail signature and the instrument DRO are adopted in P3 and P5. |
+| visual-craft-VD-041 | P6 | applied | – |
+| visual-craft-VD-042 | P3 | applied | – |
