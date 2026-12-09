@@ -149,6 +149,8 @@ pub(super) const SET_POS_REPLACED: &str = "The earlier position change was not s
 /// Why a typed A value is refused: the daemon's `set_position` knows only
 /// X, Y and Z.
 pub(super) const TYPED_A_OFF: &str = "A cannot be set to a typed value yet – use Set 0 for A";
+/// Why Z cannot be typed at a tool change.
+pub(super) const TYPED_Z_AT_TOOL_CHANGE: &str = "A typed Z does not count at a tool change – use Set 0 Z or the tool-change card";
 
 /// What a waiting `set_position` sets.
 pub(super) enum SetPos {
@@ -208,15 +210,31 @@ pub(super) fn zero_gate(m: &MachineState, axes: &str) -> Gate {
 }
 
 impl App {
-    /// `zero_gate`, and at a tool change no helper step still being sent:
-    /// its commands could mix with the zero's (M-1). Every zero, typed
-    /// value and undo asks here.
+    /// `zero_gate`, and at a tool change no helper step still being sent
+    /// (its commands could mix with the zero's, M-1) and Z only once the
+    /// tool was changed (`tc_z_gate`, code H1). Every zero, typed value and
+    /// undo asks here.
     pub(super) fn zero_gate_now(&self, m: &MachineState, axes: &str) -> Gate {
         let g = zero_gate(m, axes);
         if !g.allowed() {
             return g;
         }
-        self.tc_probe_or_zero_gate(m)
+        let g = self.tc_probe_or_zero_gate(m);
+        if !g.allowed() || !(axes.is_empty() || axes.contains('Z')) {
+            return g;
+        }
+        self.tc_z_gate(m)
+    }
+
+    /// Whether a typed value may be set on `axis`: as `zero_gate_now`, but
+    /// never Z at a tool change – the helper cannot count a typed Z as Set
+    /// Z for the new tool (code M2, UX L-1).
+    fn typed_gate(&self, m: &MachineState, axis: &str) -> Gate {
+        let g = self.zero_gate_now(m, axis);
+        if g.allowed() && axis == "Z" && gate::tool_change_pause(m) {
+            return Gate::closed(TYPED_Z_AT_TOOL_CHANGE);
+        }
+        g
     }
 }
 
@@ -617,7 +635,9 @@ impl App {
     /// Sends `zero` for `axes` ("" = X, Y and Z, as the daemon reads it),
     /// offers to undo it and flashes the changed rows. At a tool change Z
     /// is zeroed through the helper (`zero_here`, the same `G10 L20 P0 Z0`),
-    /// so the card ticks its Set Z step (UX N-M2).
+    /// so the card ticks its Set Z step (UX N-M2) – with no Undo, which
+    /// would bring the old tool's Z back while the step stays ticked (code
+    /// H2).
     fn apply_zero(&mut self, m: &MachineState, axes: &str) {
         if !self.zero_gate_now(m, axes).allowed() {
             return;
@@ -626,10 +646,11 @@ impl App {
         let rows: Vec<(usize, f64)> = self.dro_values(m).into_iter().filter(|(i, _)| if axes.is_empty() { *i < 3 } else { axes.contains(AXES[*i]) }).collect();
         if gate::tool_change_pause(m) && axes == "Z" {
             self.tc_zero_here();
-        } else {
-            self.offsets_changed_here();
-            self.be.call("zero", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
+            self.flash_rows(vec![2]);
+            return;
         }
+        self.offsets_changed_here();
+        self.be.call("zero", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
         let was: Vec<(usize, f64)> = rows.iter().copied().filter(|(i, _)| *i < 3).collect();
         // Zeroing makes the work position 0 here: the new offset is the
         // machine position.
@@ -792,15 +813,24 @@ impl App {
     /// the keyboard. Zero is checked again when the person agrees.
     pub(super) fn zero_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
         let Some(axes) = self.confirm_zero.clone() else { return };
-        let Some(m) = m.as_ref().filter(|m| self.zero_gate_now(m, &axes).allowed()) else {
-            // The machine moved on (a job started, an alarm): drop the question.
+        let g = m.as_ref().map_or_else(|| Gate::closed("Connect a machine first"), |m| self.zero_gate_now(m, &axes));
+        let Some(m) = m.as_ref().filter(|_| g.allowed()) else {
+            // The machine moved on (a job started, an alarm, a tool-change
+            // step began): drop the question and say why (code L2).
             self.confirm_zero = None;
+            self.be.shared.lock().unwrap().toast(g.reason(), true);
             return;
         };
         // Without axes the daemon zeroes X, Y and Z (never A).
         let what = if axes.is_empty() { (if Self::has_a(m) { "X, Y and Z" } else { "all axes" }).to_string() } else { axes.clone() };
         let title = format!("Set work zero for {what} here?");
-        let body = format!("The current position becomes 0 for {what}. You can undo it for {} seconds.", ui_kit::UNDO_SECS as u32);
+        // At a tool change the zero sets Z for the new tool and has no Undo
+        // (see `apply_zero`).
+        let body = if gate::tool_change_pause(m) {
+            format!("The current position becomes 0 for {what}. This sets Z for the new tool; it cannot be undone here.")
+        } else {
+            format!("The current position becomes 0 for {what}. You can undo it for {} seconds.", ui_kit::UNDO_SECS as u32)
+        };
         let c = Confirm { id: "zero", title: &title, body: &body, safe: "Cancel", risky: "Yes, set zero", risky_tone: Tone::Primary };
         match ui_kit::confirm_modal(ctx, &c) {
             Choice::Open => {}
@@ -815,7 +845,9 @@ impl App {
     /// Sets a typed DRO value (mm, degrees for A) through `set_position`
     /// once the controller's units are known (see `PendingSetPos`).
     fn set_position_from_dro(&mut self, m: &MachineState, row: usize, value_mm: f64) {
-        if !self.zero_gate_now(m, AXES[row]).allowed() {
+        let g = self.typed_gate(m, AXES[row]);
+        if !g.allowed() {
+            self.be.shared.lock().unwrap().toast(g.reason(), true);
             return;
         }
         if row == 3 {
@@ -829,7 +861,7 @@ impl App {
     /// offer – checked again, as the machine may have changed while the
     /// units were asked for.
     fn send_typed_position(&mut self, m: &MachineState, row: usize, value_mm: f64, inch: bool) {
-        let g = self.zero_gate_now(m, AXES[row]);
+        let g = self.typed_gate(m, AXES[row]);
         if !g.allowed() {
             self.be.shared.lock().unwrap().toast(g.reason(), true);
             return;
@@ -1029,6 +1061,7 @@ impl App {
         let cfg = self.cfg();
         let ax = AXES[i];
         let zero = self.zero_gate_now(m, ax);
+        let typed = self.typed_gate(m, ax);
         let unit = self.unit();
         let name = self.axis_label(m, i);
         let (w, mp, scale, sfx) = if i == 3 {
@@ -1044,7 +1077,7 @@ impl App {
         let flash_at = ui.painter().add(egui::Shape::Noop);
         let level = self.flash_level(ui, i);
         // Editing stops if zero may no longer change (a job started).
-        if !zero.allowed() && self.dro_edit.as_ref().is_some_and(|e| e.row == i) {
+        if !typed.allowed() && self.dro_edit.as_ref().is_some_and(|e| e.row == i) {
             self.dro_edit = None;
         }
         let editing = self.dro_edit.as_ref().is_some_and(|e| e.row == i);
@@ -1063,7 +1096,7 @@ impl App {
                 } else {
                     dro_value_w(ui.available_width(), ui.spacing().item_spacing.x, self.dro_value_cap(ui, dec))
                 };
-                self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &zero, stale);
+                self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &typed, stale);
                 if !self.big_dro {
                     self.machine_value(ui, name, mp / scale, dec, sfx, stale);
                     self.set0_btn(ui, m, ax, name, &zero);
@@ -1149,7 +1182,7 @@ impl App {
         };
         let role = if zero.allowed() { egui::Role::Button } else { egui::Role::Label };
         r.widget_info(|| egui::WidgetInfo::labeled(role, true, &name));
-        let hint = if zero.allowed() { format!("Double-click to type a new {ax} position") } else { format!("{ax} cannot be changed now: {}", zero.reason()) };
+        let hint = if zero.allowed() { format!("Double-click to type a new {ax} position") } else { format!("{ax} cannot be typed now: {}", zero.reason()) };
         let r = ui_kit::tip(r, hint);
         // A pointer needs a double-click; a keyboard or screen-reader
         // activation has no pointer click and opens at once.
@@ -1219,8 +1252,10 @@ impl App {
     /// At a tool change only Z may change, so Zero all is "Zero Z" there.
     fn coordinate_row(&mut self, ui: &mut Ui, m: &MachineState) {
         let tool_change = gate::tool_change_pause(m);
-        // As every zero: at a tool change it also waits for a running step.
+        // As every zero: at a tool change it also waits for a running step
+        // and for the tool to be changed.
         let zero = match gate::can_set_zero(m) {
+            g if g.allowed() && tool_change => self.zero_gate_now(m, "Z"),
             g if g.allowed() => self.tc_probe_or_zero_gate(m),
             g => g,
         };
@@ -1239,7 +1274,8 @@ impl App {
         });
         // The reason, readable without hover (touch, gloves).
         if !zero.allowed() {
-            self.off_line_once(ui, "Set 0 and Zero all are off", zero.reason());
+            let what = if tool_change { "Set 0 and Zero Z are off" } else { "Set 0 and Zero all are off" };
+            self.off_line_once(ui, what, zero.reason());
         } else if tool_change {
             ui_kit::off_line(ui, "Set 0 for X and Y is off", gate::ONLY_Z_AT_TOOL_CHANGE);
         }

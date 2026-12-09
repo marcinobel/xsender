@@ -102,8 +102,12 @@ fn probed_axes(kind: &str) -> &'static [usize] {
 
 /// Why probing waits for the second step without a circuit test.
 pub(super) const UNTESTED: &str = "Test the circuit first, or use \"Start without testing…\"";
-/// At a tool change: a probe here sets Z but does not tick the card's step.
-pub(super) const TC_PROBE_HINT: &str = "At a tool change, use \"Probe the work surface\" in the tool-change card instead: a probe from this tab sets Z, but the card does not count it and Continue stays off.";
+/// At a tool change the Z routine goes through the helper (see
+/// `App::start_probe`), so it counts for Continue.
+pub(super) const TC_PROBE_HINT: &str = "At a tool change the Z probe goes through the tool-change helper, with the touch plate's thickness, and counts as Set Z for the new tool. It has no Undo there.";
+/// Why a 3D probe waits at a tool change: the helper sets Z with the touch
+/// plate's thickness, not the probe's tip offset.
+pub(super) const TC_PROBE_3D: &str = "At a tool change Z is set with the touch plate's thickness – use the plate, or zero Z by hand";
 /// Thickest plate or puck the window takes (mm).
 const PLATE_MAX: f64 = 50.0;
 
@@ -133,6 +137,13 @@ impl App {
         }
         if self.probe_kind != "z" {
             return gate::Gate::closed(format!("{} – choose the Z routine", gate::ONLY_Z_AT_TOOL_CHANGE));
+        }
+        let z = self.tc_z_gate(m);
+        if !z.allowed() {
+            return z;
+        }
+        if self.cfg()["probe"]["plate"].as_str() == Some("probe3d") {
+            return gate::Gate::closed(TC_PROBE_3D);
         }
         self.tc_plate_gate(m)
     }
@@ -276,9 +287,11 @@ impl App {
                 self.be.fetch("probe_test", "probe_test", json!({}));
             }
             if let Some(t) = &tested {
-                let ok = t["triggered"].as_bool().unwrap_or(false);
-                let text = if ok { "✓ Circuit closed – the plate works" } else { "Circuit open – touch the plate to the bit to test" };
-                ui.label(RichText::new(text).text_style(egui::TextStyle::Small).color(if ok { T.ok } else { T.warn }));
+                if t["triggered"].as_bool().unwrap_or(false) {
+                    ui_kit::done_line(ui, "Circuit closed – the plate works", egui::TextStyle::Small);
+                } else {
+                    ui.label(RichText::new("Circuit open – touch the plate to the bit to test").text_style(egui::TextStyle::Small).color(T.warn));
+                }
             }
         });
         if !self.probe_confirm {
@@ -291,7 +304,7 @@ impl App {
             if !free.allowed() && connected {
                 ui_kit::off_line(ui, "Probing is off", free.reason());
             }
-            // The helper sees only its own Set Z buttons (UX N-M2).
+            // Where a probe here goes at a tool change (code M2).
             if gate::tool_change_pause(m) {
                 ui_kit::help(ui, TC_PROBE_HINT);
             }
@@ -343,7 +356,7 @@ impl App {
                 ui.label(RichText::new(format!("• {line}")).text_style(egui::TextStyle::Small));
             }
             if passed {
-                ui.label(RichText::new("✓ Circuit tested").text_style(egui::TextStyle::Small).color(T.ok));
+                ui_kit::done_line(ui, "Circuit tested", egui::TextStyle::Small);
             } else {
                 ui.label(RichText::new("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.").text_style(egui::TextStyle::Small).color(T.warn));
             }
@@ -381,7 +394,16 @@ impl App {
 
     /// Runs the probe and keeps the work position from before it, so the
     /// result card can offer Undo.
+    /// At a tool change only the Z routine may run (see `probe_gate`): it
+    /// goes through the helper, so the card counts it as Set Z for the new
+    /// tool, and it offers no Undo – an undo would leave the step ticked
+    /// (code M2, H2).
     pub(super) fn start_probe(&mut self, m: &MachineState) {
+        if gate::tool_change_pause(m) {
+            self.probe_before = None;
+            self.tc_probe_plate(true);
+            return;
+        }
         self.offsets_changed_here();
         let axes = probed_axes(&self.probe_kind).to_vec();
         // The probe moves and retracts: its position is taken once it ends.

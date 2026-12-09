@@ -610,6 +610,8 @@ fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
 
         // Zero all, at a tool change: only Z may change there (UX-H3).
         let mut h = harness_sized(Tab::Control, with_file(&tool_change_paused()), w, hh);
+        // After the change, where Z may be set.
+        tc(&mut h, json!(["change"]), json!(["change"]));
         h.state_mut().run_action("zero_all", &Some(tool_change_paused()), None);
         h.run_steps(2);
         stops_work_over(&mut h, bar, "Set work zero for Z here?", true);
@@ -823,6 +825,34 @@ fn a_bound_cycle_start_key_resumes_through_the_same_checks() {
     patch_config(&mut h, bind);
     chord(&mut h, Modifiers::NONE, Key::F5);
     assert_eq!(calls(&h, "cycle_start"), vec![json!({})]);
+}
+
+#[test]
+fn a_bound_cycle_start_key_refuses_without_a_connection() {
+    // A last snapshot that reads Disconnected is no machine to start:
+    // the key says so instead of sending cycle_start (code L4, H35).
+    let mut m = machine("Idle");
+    m.connection.state = xsender_core::state::ConnState::Disconnected;
+    let mut h = harness(Tab::Control, status(&m));
+    patch_config(&mut h, json!({ "shortcuts": { "cycle_start": "F5" } }));
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    assert!(calls(&h, "cycle_start").is_empty(), "disconnected: no cycle_start");
+    h.get_by_label_contains("Connect a machine first");
+}
+
+#[test]
+fn a_zero_question_that_closes_by_itself_says_why() {
+    // The machine starts moving while "Set work zero…?" is open: the
+    // question goes, with the reason, not silently (code L2).
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.get_by_label("Zero all").click();
+    h.run_steps(2);
+    h.get_by_label("Set work zero for all axes here?");
+    set_status(&mut h, status(&machine("Jog")));
+    h.run_steps(2);
+    assert!(h.query_by_label("Set work zero for all axes here?").is_none());
+    h.get_by_label_contains("Wait until the machine stops moving");
+    assert!(calls(&h, "zero").is_empty());
 }
 
 #[test]

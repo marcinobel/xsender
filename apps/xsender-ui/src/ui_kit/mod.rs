@@ -25,11 +25,10 @@ const DASH: f32 = 2.0;
 const DASH_GAP: f32 = 3.0;
 /// Where a disabled control's edge sits between `border` (0) and `dim` (1).
 const DISABLED_EDGE_MIX: f32 = 0.5;
-/// The selected jog step's corner badge: radius, how far its centre sits
-/// inside the corner, the check's share of its diameter, and the extra
-/// width a step keeps so the badge clears the label.
-const STEP_MARK_R: f32 = 5.0;
-const STEP_MARK_INSET: f32 = 3.0;
+/// The selected jog step's corner badge: the check's share of its diameter
+/// and the extra width a step keeps so the badge clears the label. Its
+/// radius is a density metric (`step_mark_r`); its centre sits one radius
+/// inside the corner, so it stays inside the step (VD N-L1).
 const STEP_MARK_CHECK: f32 = 0.75;
 const STEP_MARK_ROOM: f32 = 4.0;
 /// Points per rounded corner of a disabled control's edge.
@@ -467,6 +466,19 @@ pub fn help(ui: &mut Ui, text: &str) -> Response {
     ui.label(RichText::new(text).text_style(egui::TextStyle::Small).color(T.dim))
 }
 
+/// Something done: the check icon, then `text` in `style`, both in the ok
+/// colour – the one look for every "done" line (VD N-L3). Returns the
+/// text's response, named by `text` alone.
+pub fn done_line(ui: &mut Ui, text: &str, style: egui::TextStyle) -> Response {
+    ui.horizontal(|ui| {
+        let size = style.resolve(ui.style()).size;
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+        icons::paint(ui.painter(), rect, Icon::Check, T.ok);
+        ui.label(RichText::new(text).text_style(style).color(T.ok))
+    })
+    .inner
+}
+
 /// An inline field problem: "! text" in the error colour, announced at once.
 pub fn field_error(ui: &mut Ui, text: &str) -> Response {
     let r = ui.label(RichText::new(format!("! {text}")).text_style(egui::TextStyle::Small).color(T.err));
@@ -510,11 +522,12 @@ pub fn step_choice(ui: &mut Ui, selected: bool, text: &str, color: Color32, min:
     let b = egui::Button::selectable(selected, centred(text)).gap(0.0).frame_when_inactive(true).min_size(min).wrap_mode(egui::TextWrapMode::Extend);
     let r = ui.add(b);
     if selected {
-        let c = r.rect.right_top() + vec2(-STEP_MARK_INSET, STEP_MARK_INSET);
+        let mark_r = layout::current().step_mark_r;
+        let c = r.rect.right_top() + vec2(-mark_r, mark_r);
         let (fill, fg, _) = theme::solid(Tone::Primary);
         let p = ui.painter();
-        p.circle_filled(c, STEP_MARK_R, fill);
-        let side = 2.0 * STEP_MARK_R * STEP_MARK_CHECK;
+        p.circle_filled(c, mark_r, fill);
+        let side = 2.0 * mark_r * STEP_MARK_CHECK;
         icons::paint(p, egui::Rect::from_center_size(c, vec2(side, side)), Icon::Check, fg);
     }
     r

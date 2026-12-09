@@ -349,7 +349,11 @@ fn busy_machines() -> Vec<(&'static str, MachineState)> {
     running.job.current_line = 3;
     let mut off = with_a("Idle");
     off.connection.state = ConnState::Disconnected;
-    vec![("a running job", running), ("Alarm", with_a("Alarm")), ("Door", with_a("Door")), ("Hold", with_a("Hold:0")), ("disconnected", off)]
+    // An alarm with no code on a machine without homing ($22=0): Home all
+    // is no way out there, so it stays off like every other motion.
+    let mut no_homing = with_a("Alarm");
+    no_homing.settings.insert(22, "0".into());
+    vec![("a running job", running), ("Alarm", with_a("Alarm")), ("Alarm, homing off", no_homing), ("Door", with_a("Door")), ("Hold", with_a("Hold:0")), ("disconnected", off)]
 }
 
 #[test]
@@ -381,7 +385,10 @@ fn jog_pad_hold_to_jog_and_motion_keys_are_locked_while_the_machine_is_busy() {
         // follows the home key and the top bar's Home (code L-4, see
         // `home_all_is_the_way_out_of_an_alarm_homing_clears`).
         for b in MOTION_BUTTONS {
-            if name == "Alarm" && b == "Home all" {
+            // Only while Home is really the way out (`gate::can_home`, the
+            // test's own oracle): an alarm with no code and homing off
+            // ($22) keeps Home all off as well (code L5).
+            if name == "Alarm" && b == "Home all" && xsender_ui::app::gate::can_home(&m).allowed() {
                 continue;
             }
             let Some(n) = h.query_by_label(b) else { continue };

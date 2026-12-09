@@ -393,9 +393,9 @@ fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
 
 #[test]
 fn zero_undo_waits_while_zero_may_not_change() {
-    let mut m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
-    m.job.state = xsender_core::state::JobState::Paused;
-    m.job.pause_reason = Some(xsender_core::state::PauseReason::ToolChange { tool: 2, line: 9 });
+    // A zero on a free machine (a zero at a tool change has no Undo, see
+    // `ui_toolchange::a_zero_at_a_tool_change_offers_no_undo`).
+    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
     let mut h = harness(Tab::Control, status(&m));
     h.get_by_label("Set 0 Z").click();
     h.run_steps(2);
@@ -492,6 +492,14 @@ fn only_z_changes_at_a_tool_change() {
     let mut st = status(&m);
     st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
     let mut h = harness(Tab::Control, st);
+    // The tool is changed: Z may be set (see
+    // `ui_toolchange::z_set_before_the_change_never_counts_for_the_new_tool`).
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        let t = json!({ "active": true, "tool": 2, "line": 9, "count": 1, "strategy": "pause", "steps": ["change"], "done": ["change"] });
+        s.slots.insert("canned:toolchange_status".into(), t.clone());
+        s.slots.insert("tc".into(), t);
+    }
     h.run_steps(2);
     for b in ["Set 0 X", "Set 0 Y"] {
         assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is off at a tool change");
@@ -518,12 +526,15 @@ fn only_z_changes_at_a_tool_change() {
     chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Q);
     assert!(calls(&h, "zero").is_empty() && calls(&h, "toolchange_step").is_empty());
     h.get_by_label_contains("Only Z can change at a tool change");
-    // A typed X value is refused too; a typed Z value goes through.
+    // A typed X value is refused too, and so is a typed Z: the helper
+    // could not count it as Set Z for the new tool (code M2, UX L-1).
     double_click(&mut h, "work position -12.400");
     h.run_steps(2);
     assert!(h.query_all_by_value("-12.400").next().is_none(), "the X editor does not open");
-    type_into_dro(&mut h, "1.500", "4");
-    assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
+    double_click(&mut h, "Z work position 1.500");
+    h.run_steps(2);
+    assert!(h.query_all_by_value("1.500").next().is_none(), "the Z editor does not open");
+    assert!(calls(&h, "set_position").is_empty());
 }
 
 #[test]

@@ -510,6 +510,9 @@ pub mod layout {
         /// cannot pick 50 for 5; tight at the desk, so each ladder fits one
         /// row in the side panel (VD M-3).
         pub step_gap: f32,
+        /// Radius of the selected jog step's check badge: larger in Shop
+        /// floor, where everything else grows too (VD N-L2).
+        pub step_mark_r: f32,
     }
 
     pub const COMFORTABLE: Metrics = Metrics {
@@ -533,6 +536,7 @@ pub mod layout {
         set0: Vec2::new(64.0, 32.0),
         step_w: 32.0,
         step_gap: super::space::XS,
+        step_mark_r: 5.0,
     };
 
     pub const SHOP_FLOOR: Metrics = Metrics {
@@ -556,6 +560,7 @@ pub mod layout {
         set0: Vec2::new(72.0, 44.0),
         step_w: 44.0,
         step_gap: super::space::S,
+        step_mark_r: 7.0,
     };
 
     pub fn of(d: Density) -> &'static Metrics {

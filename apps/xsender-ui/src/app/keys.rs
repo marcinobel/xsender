@@ -486,9 +486,10 @@ impl App {
     /// rejected line keep running, and the snapshot can read Jog for a
     /// moment after a jog ends. A raw cycle start goes out only when the
     /// snapshot is known and nothing is paused (a plain feed hold is
-    /// resumed through the resume function as well).
+    /// resumed through the resume function as well). Without a connected
+    /// machine it refuses (code L4).
     fn cycle_start_key(&mut self, m: Option<&MachineState>) {
-        let Some(m) = m else {
+        let Some(m) = m.filter(|m| m.connection.state == xsender_core::state::ConnState::Connected) else {
             self.refuse("Connect a machine first");
             return;
         };

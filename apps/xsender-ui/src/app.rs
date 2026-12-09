@@ -178,6 +178,13 @@ pub struct App {
     /// "Z is unchanged…" was clicked at this tool change (tool, line): with
     /// Pause or Run code, the second step that goes on without setting Z.
     tc_z_ask: Option<(u32, usize)>,
+    /// One of the two questions above was just opened: its Cancel takes
+    /// the keyboard focus on the next frame (the clicked button is gone).
+    tc_ask_focus: bool,
+    /// The controller has reported its accessories (`A:` with S, C, F or M)
+    /// since it connected, so an empty `A:` means the spindle is off (see
+    /// `toolchange::App::spindle_on`).
+    accessories_seen: bool,
     tc_code: std::collections::HashMap<String, String>,
     notices_open: bool,
     notices_tab: &'static str,
@@ -432,6 +439,8 @@ impl App {
             tool_page: "Surfacing",
             tc_force_ask: None,
             tc_z_ask: None,
+            tc_ask_focus: false,
+            accessories_seen: false,
             tc_code: Default::default(),
             notices_open: false,
             notices_tab: "All",
@@ -692,6 +701,7 @@ impl eframe::App for App {
         self.frame_cfg = Arc::new(self.be.shared.lock().unwrap().slots.get("config").cloned().unwrap_or(Value::Null));
         self.sync_program(&status);
         self.sync_config();
+        self.track_accessories(&machine);
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
         self.track_set_position(&ctx, &machine);
@@ -1124,8 +1134,11 @@ impl App {
             let path = s.path.clone();
             let done = s.done.clone();
             let c2 = ctx.clone();
-            // Save at one pixel per point, so a Retina display gives the same size as any other.
-            let ppp = ctx.pixels_per_point();
+            // Save at one pixel per point of the display, so a Retina
+            // display gives the same size as any other. The native scale,
+            // not `pixels_per_point`: that includes the UI scale, and a shot
+            // at 125% would shrink to 80% of the window (code L1).
+            let ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.size;
                 let bytes: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();

@@ -816,6 +816,15 @@ impl App {
                         if ui_kit::btn_sm(ui, "Show steps", true).clicked() {
                             self.tc_small = false;
                         }
+                        // Continue here and in the top bar says why only on
+                        // hover; folded, the card cannot (UX L-3).
+                        let g = match self.go_on(m) {
+                            GoOn::ToolChange(g) => g,
+                            _ => Gate::closed("No tool change is waiting"),
+                        };
+                        if !g.allowed() {
+                            ui_kit::off_line(ui, "Continue is off", g.reason());
+                        }
                     } else {
                         ui.label(RichText::new("Follow the steps in the tool-change card.").text_style(egui::TextStyle::Small).color(T.dim));
                     }

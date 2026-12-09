@@ -169,11 +169,11 @@ Shop floor (high-visibility) overrides: `control_border` = `text` at 1.5 px, foc
 | Hover | `hover` fill, border unchanged (no accent on hover) | fill lightened 8 % (dark) / darkened 8 % (light) | `hover` fill | border `text` |
 | Focus (keyboard) | global 2 px `accent` ring, 2 px outside, `R_SM+2` – shown only after Tab/arrow input ("focus-visible") | same ring, sits on the panel, not on the fill | same | ring plus 1.5 px accent border while editing |
 | Pressed | `pressed` fill, label offset 1 px down | fill darkened 12 % | `pressed` | – |
-| Selected | – | – | `accent_soft` fill + 1.5 px `accent` stroke + semibold + leading check glyph (jog steps: a small accent check badge on the top-right corner instead, so each step ladder fits one row; VD M-3); AccessKit `selected`/`toggled` | – |
+| Selected | – | – | `accent_soft` fill + 1.5 px `accent` stroke + semibold + leading check glyph (jog steps: a small accent check badge in the top-right corner instead, so each step ladder fits one row; VD M-3. The badge sits one radius inside the corner, so it stays inside the step, and its radius is the density metric `step_mark_r`: 5 px at the desk, 7 px in Shop floor; VD N-L1, N-L2); AccessKit `selected`/`toggled` | – |
 | Disabled | transparent fill, a dashed edge (so it differs from an enabled button by its edge, not only its text): 1 px in every density, 2/3 px dashes, halfway between `border` and `dim`, following the `radius::SM` corners – quieter than an enabled control's solid edge (VD M-1, L-1), text `dim` (at least 3:1; egui's own widgets fade to `DISABLED_ALPHA` 0.6, also at least 3:1); reason via `on_disabled_hover_text` (and on focus), plus one visible reason line per disabled group for touch (`ui_kit::off_line`; Run shows its first reason) | same as neutral disabled (never a grey filled box that looks available) | items `dim` 70 % | `field`, 1 px `border`, `dim` |
 | Error | – | – | – | 1.5 px `err` stroke + message line below in `err` with "!" glyph, AccessKit live assertive |
 | Loading | – | label replaced by spinner + verb ("Probing…") | – | – |
-| Success | inline "✓" + `ok` text for 2 s, or toast | | | |
+| Success | inline check icon + `ok` text (`ui_kit::done_line`, the one look for every "done" line; VD N-L3), or toast | | | |
 
 Sizes (Comfortable / Shop floor): control height 28 / 40, small control 24 / 32 (floor for any action that moves the machine or changes zero: 32 / 44), jog key 52×44 / 64×56, safety cluster 112×40 / 128×52, override step 40×28 / 48×36. Gap between adjacent destructive and non-destructive controls is at least `space::M`.
 

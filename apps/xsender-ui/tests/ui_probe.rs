@@ -144,15 +144,15 @@ fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("✓ Circuit closed – the plate works");
+    h.get_by_label("Circuit closed – the plate works");
     h.get_by_label("Probe…").click_accesskit();
     h.run_steps(2);
     // A fresh test for each probe: the old result is gone, and Start warns.
-    assert!(h.query_by_label("✓ Circuit closed – the plate works").is_none());
+    assert!(h.query_by_label("Circuit closed – the plate works").is_none());
     h.get_by_label("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.");
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("✓ Circuit tested");
+    h.get_by_label("Circuit tested");
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
     h.get_by_label("Start probing").click_accesskit();
     h.run_steps(2);
@@ -217,7 +217,7 @@ fn circuit_test_reports_and_pin_state_shows() {
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("✓ Circuit closed – the plate works");
+    h.get_by_label("Circuit closed – the plate works");
     let mut m = machine("Idle");
     m.status.pins = "P".into();
     set_status(&mut h, status(&m));
