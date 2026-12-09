@@ -240,11 +240,15 @@ impl App {
     /// separate A column.
     fn jog_pad(&mut self, ui: &mut Ui, m: &MachineState, can_jog: bool, has_a: bool, y_port: bool) {
         let size = metrics::current().jog_key;
+        // At least `space::M` around Stop jog (in the middle of the X/Y
+        // keys): missing it by a few pixels must not start another jog
+        // (UX-M8). The Z and A columns keep the tight gap.
+        let pad_gap = space::M;
         let gap = space::XS;
         // Stop jog works while a jog runs, from here or from anywhere else.
         let jogging = m.connection.state == ConnState::Connected && (m.status.state == "Jog" || self.jog_hold.is_some());
         ui.horizontal(|ui| {
-            egui::Grid::new("jogpad").spacing(vec2(gap, gap)).show(ui, |ui| {
+            egui::Grid::new("jogpad").spacing(vec2(pad_gap, pad_gap)).show(ui, |ui| {
                 for row in &PAD {
                     for key in row {
                         match key {

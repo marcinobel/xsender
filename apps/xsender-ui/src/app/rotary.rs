@@ -150,7 +150,7 @@ impl App {
         let four = info["y_used"].as_bool().unwrap_or(false);
         // Where the rotary would sit with rotary mode on.
         let y_port = m.is_some_and(|m| {
-            let mut c = cfg.clone();
+            let mut c = (*cfg).clone();
             c["rotary"]["enabled"] = json!(true);
             y_port_active(&c, m)
         });
@@ -269,9 +269,13 @@ impl App {
     fn rotary_setup(&mut self, ui: &mut egui::Ui, m: &MachineState, cfg: &Value) {
         let r = &cfg["rotary"];
         let on = r["enabled"].as_bool().unwrap_or(false);
-        let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
         let port = r["port"].as_str().unwrap_or("auto").to_string();
         let y_port = rotary_on_y_port(cfg, m);
+        // Saving writes steps per degree to the board ($101 or $103) except
+        // for a Y-port rotary with rotary mode off, which only keeps them
+        // for later: a write needs a quiet machine (no paused job either).
+        let writes = on || !y_port;
+        let save = if writes { super::gate::machine_quiet(m) } else { super::gate::Gate::open() };
 
         section(ui, "Wiring");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
@@ -320,7 +324,7 @@ impl App {
             });
             let unsaved = (res - saved_res).abs() > SAME || (max - saved_max).abs() > SAME;
             ui.horizontal(|ui| {
-                if btn(ui, "Save rotary settings", idle || !(on || !y_port)) {
+                if save.explain(ui_kit::btn_h(ui, "Save rotary settings", save.allowed(), crate::theme::layout::current().control_h)).clicked() {
                     let (r2, m2) = (res, max);
                     self.be.call_then("rotary_settings", json!({ "resolution": r2, "max_rate": m2 }), None, Some(move |s: &mut crate::backend::Shared, _: &Value| {
                         // The saved values are the new baseline for the Unsaved chip.
@@ -341,6 +345,9 @@ impl App {
                 }
             });
         });
+        if !save.allowed() {
+            ui_kit::off_line(ui, "Saving is off", save.reason());
+        }
         // Only edits are kept, so a late config load or a save moves the baseline.
         self.rot.resolution = ((res - saved_res).abs() > SAME).then_some(res);
         self.rot.max_rate = ((max - saved_max).abs() > SAME).then_some(max);

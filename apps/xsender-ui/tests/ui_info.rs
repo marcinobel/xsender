@@ -47,7 +47,8 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     m.alarm = Some(AlarmInfo { code: 2, title: "Soft limit".into(), help: "Target is outside travel.".into() });
     let mut h = harness(Tab::Info, status(&m));
     h.get_by_label("Alarm 2 · Soft limit");
-    h.get_by_label("Target is outside travel.");
+    // The controller's text, in the Info tab and in the alarm banner.
+    assert_eq!(h.query_all_by_label("Target is outside travel.").count(), 2);
     // A limit alarm: the banner's one next step unlocks and slows jogging.
     h.get_by_label("Unlock and jog away").click();
     h.run_steps(2);

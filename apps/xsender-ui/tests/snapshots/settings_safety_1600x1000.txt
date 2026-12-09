@@ -2,7 +2,7 @@ rail #46_C0_8A_FF
 Button "tcp://127.0.0.1:23" [126 12 366 40]
 Button "Home" [390 10 462 42]
 Button "Notifications, none unread" [1564 14 1588 38]
-Button "Hold" [1308 6 1420 46]
+Button "Hold" [1184 6 1296 46]
 Button "Stop now" [1436 6 1548 46]
 Button "Got it" [566 184 614 212]
 Button "Open…" [232 82 288 110]

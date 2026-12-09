@@ -14,6 +14,8 @@ use xsender_core::state::{JobState, MachineState, PauseReason};
 const TC_CARD_W: f32 = 420.0;
 /// Height of the step's main button.
 const TC_MAIN_H: f32 = 40.0;
+/// Width of the card's Stop spindle button.
+const TC_STOP_SPINDLE_W: f32 = 140.0;
 /// Step dot diameter.
 const TC_DOT: f32 = 12.0;
 /// Typical card height, for centring it in the view. A fixed guess, not the
@@ -46,6 +48,14 @@ pub(super) enum GoOn {
 }
 
 impl GoOn {
+    /// Keeps a `Skip` only when the skip question was asked for its line.
+    pub(super) fn filter_skip(self, asked: Option<usize>) -> GoOn {
+        match self {
+            GoOn::Skip { line, .. } if asked != Some(line) => GoOn::Nothing,
+            go => go,
+        }
+    }
+
     /// The gate of the case; `None` when nothing is paused.
     pub(super) fn gate(&self) -> Option<&Gate> {
         match self {
@@ -72,7 +82,7 @@ fn step_text(step: &str, tool: u32) -> (&'static str, String, &'static str) {
         "choose" => ("First tool", "No length is known yet. Measure the old tool and the new one, or only the new one?".into(), ""),
         "probe_initial" => ("Measure the old tool", "The tool still in the spindle is measured first. Put the plate or clip in place.".into(), "Measure the old tool"),
         "manual_location" => ("Go to the change spot", "Moves to the place set for tool changes.".into(), "Go to the change spot"),
-        "change" => ("Change the tool", format!("Put in tool T{tool}. Keep hands clear while the machine moves."), "I changed the tool"),
+        "change" => ("Change the tool", format!("The spindle is off. Put in tool T{tool}, then press I changed the tool."), "I changed the tool"),
         "probe_new" => ("Measure the new tool", "Z is set so the new tool cuts at the same depth.".into(), "Measure the new tool"),
         "probe_length" => ("Measure the tool length", "The length becomes the reference for the next changes.".into(), "Measure the tool length"),
         "set_z" => ("Set Z for the new tool", "Put the touch plate on the work and probe, or zero Z by hand.".into(), "Probe the work surface"),
@@ -83,6 +93,29 @@ fn step_text(step: &str, tool: u32) -> (&'static str, String, &'static str) {
 /// The helper operation for a step ("set_z" probes the plate).
 fn step_op(step: &str) -> &str {
     if step == "set_z" { "probe_plate" } else { step }
+}
+
+/// The re-zero strategies: on Continue the daemon lifts, goes back to
+/// where the job stopped, restarts the spindle and puts the units back.
+/// Pause and Run code go on from where the tool is, as the program left
+/// the spindle and the units.
+pub(super) fn goes_back(strategy: &str) -> bool {
+    matches!(strategy, "standard" | "flexible" | "fixed_sensor")
+}
+
+/// Why the plate cannot be used at this tool change: the job works in
+/// inches, probing switches the controller to mm, and with Pause or Run
+/// code nothing puts inches back before the job goes on.
+pub(super) const INCH_PROBE: &str = "This job works in inches and probing switches the controller to mm, which Pause and Run code do not undo. Zero Z by hand instead";
+/// The same for a job in relative mode (G91): probing ends in G90.
+pub(super) const RELATIVE_PROBE: &str = "This job moves in relative mode (G91) and probing ends in absolute mode (G90), which Pause and Run code do not undo. Zero Z by hand instead";
+/// Why "I changed the tool" waits.
+pub(super) const SPINDLE_ON: &str = "Stop the spindle first";
+
+/// The spindle (or laser) is on, as the controller reports it.
+pub(super) fn spindle_on(m: &MachineState) -> bool {
+    let a = &m.status.accessories;
+    a.spindle_cw || a.spindle_ccw || m.status.spindle_rpm > 0.0
 }
 
 fn refresh(s: &mut Shared, _: &Value) {
@@ -102,6 +135,10 @@ impl App {
         if key != self.tc_key {
             self.tc_key = key;
             self.tc_fetched = None;
+            // A new tool change opens with its steps shown and without an
+            // earlier change's "Skip the steps…" answer.
+            self.tc_small = false;
+            self.tc_force_ask = None;
             self.be.shared.lock().unwrap().slots.remove("tc");
         }
         let Some((tool, line)) = key else { return };
@@ -134,6 +171,60 @@ impl App {
             Some(t) => gate::tc_ready(&t),
             None => Gate::closed("Checking the tool-change steps…"),
         }
+    }
+
+    /// The strategy of the current tool change: the helper's own answer,
+    /// else a measuring strategy when its steps measure, else the setting.
+    pub(super) fn tc_strategy(&self, t: &Value) -> String {
+        if let Some(s) = t["strategy"].as_str() {
+            return s.to_string();
+        }
+        let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
+        if steps.iter().any(|s| s != "change") {
+            return "standard".into();
+        }
+        self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string()
+    }
+
+    /// Why the probe's own modes (it leaves G21 and G90 behind) would
+    /// change the job at its tool change: the program set G20 or G91 before
+    /// the M6 line, or (when it sets none) the controller's last parser
+    /// state says so. `None` while the program is being read.
+    fn tc_probe_changes_job(&self, m: &MachineState) -> Option<Option<&'static str>> {
+        let Some(PauseReason::ToolChange { line, .. }) = m.job.pause_reason else { return Some(None) };
+        let prog = self.program.lock().unwrap();
+        let p = prog.as_ref()?;
+        let (modal, _) = xsender_gcode::state_before_line(&p.lines, line + 1);
+        let said = |word: &str| m.modal.as_deref().is_some_and(|g| g.split_whitespace().any(|w| w == word));
+        Some(if modal.units == xsender_gcode::Units::Inch || said("G20") {
+            Some(INCH_PROBE)
+        } else if !modal.absolute || said("G91") {
+            Some(RELATIVE_PROBE)
+        } else {
+            None
+        })
+    }
+
+    /// Whether the touch plate may set Z at this tool change: always with
+    /// a re-zero strategy (it puts the modes back), and with Pause or Run
+    /// code only for a job in mm and absolute mode (see `INCH_PROBE`).
+    pub(super) fn tc_plate_gate(&self, m: &MachineState) -> Gate {
+        let t = self.tc_status(m).unwrap_or(json!({}));
+        if goes_back(&self.tc_strategy(&t)) {
+            return Gate::open();
+        }
+        match self.tc_probe_changes_job(m) {
+            None => Gate::closed("Reading the program…"),
+            Some(Some(why)) => Gate::closed(why),
+            Some(None) => Gate::open(),
+        }
+    }
+
+    /// What the Hold slot offers: Hold whenever something moves (a jog at
+    /// a tool change or program pause still needs its feed hold, UX-M3),
+    /// else what resuming means now.
+    pub(super) fn go_on_shown(&self, m: &MachineState) -> GoOn {
+        if gate::moving(m) { GoOn::Nothing } else { self.go_on(m) }
     }
 
     /// What resuming means now (see `GoOn`).
@@ -172,8 +263,8 @@ impl App {
     /// the two steps), and says where it is when it was opened from
     /// elsewhere.
     pub(super) fn ask_skip(&mut self, line: usize) {
-        if !self.skip_ask {
-            self.skip_ask = true;
+        if self.skip_ask != Some(line) {
+            self.skip_ask = Some(line);
             self.be.shared.lock().unwrap().toast(format!("Line {line} was rejected. To leave it out, answer \"Yes, skip it\" in the program card."), false);
         }
     }
@@ -181,8 +272,12 @@ impl App {
     /// The second step of skipping a rejected line: resumes without it,
     /// if the job is still paused on that error and may go on.
     pub(super) fn skip_line(&mut self, m: &MachineState) {
-        self.skip_ask = false;
-        if let GoOn::Skip { gate, .. } = self.go_on(m) {
+        let asked = self.skip_ask.take();
+        if let GoOn::Skip { gate, line } = self.go_on(m) {
+            if asked != Some(line) {
+                // The answer was for another rejected line.
+                return;
+            }
             if gate.allowed() {
                 self.be.call("job_resume", json!({}));
             } else {
@@ -206,7 +301,7 @@ impl App {
     /// stack clear of it.
     pub(super) fn toolchange_card(&mut self, ctx: &egui::Context, m: &MachineState) {
         let Some(PauseReason::ToolChange { tool, line }) = m.job.pause_reason.clone().filter(|_| gate::tool_change_pause(m)) else {
-            self.tc_force_ask = false;
+            self.tc_force_ask = None;
             return;
         };
         if self.tc_small {
@@ -290,13 +385,22 @@ impl App {
         if !steps.is_empty() {
             self.step_dots(ui, steps.len(), &steps, &done, next);
         }
+        // Hands go into the machine at the change: never while the spindle
+        // turns (Pause and Run code do not stop it themselves).
+        let spinning = spindle_on(m);
         if let Some(k) = next {
             let s = steps[k].clone();
             let (title, detail, button) = step_text(&s, tool);
             ui.add_space(space::S);
             let h = ui.label(RichText::new(format!("Step {} of {}: {title}", k + 1, steps.len())).text_style(ty::title()));
             ui_kit::a11y::live(&h, false);
-            ui.label(detail);
+            let hands_in = s == "change" && spinning;
+            if hands_in {
+                let r = ui.label(RichText::new(format!("! The spindle is on. Stop it before you put in tool T{tool}.")).color(T.err));
+                ui_kit::a11y::live(&r, true);
+            } else {
+                ui.label(detail);
+            }
             ui.add_space(space::XS);
             let size = vec2(0.0, TC_MAIN_H);
             ui.horizontal_wrapped(|ui| {
@@ -307,9 +411,14 @@ impl App {
                         }
                     }
                 } else {
-                    if step_gate.explain(ui_kit::tone_btn_sized(ui, button, Tone::Primary, can_step, size)).clicked() {
+                    let main = if hands_in { Gate::closed(SPINDLE_ON) } else if s == "set_z" { self.tc_plate_gate(m) } else { Gate::open() };
+                    let main = if can_step { main } else { step_gate.clone() };
+                    if main.explain(ui_kit::tone_btn_sized(ui, button, Tone::Primary, main.allowed(), size)).clicked() {
                         self.offsets_changed_here();
                         self.be.call_then("toolchange_step", json!({ "step": step_op(&s) }), None, Some(refresh));
+                    }
+                    if hands_in {
+                        self.tc_stop_spindle(ui, m);
                     }
                     if s == "set_z" && step_gate.explain(ui_kit::btn_sm(ui, "Zero Z here (paper method)", can_step)).clicked() {
                         self.offsets_changed_here();
@@ -320,6 +429,9 @@ impl App {
         } else if !steps.is_empty() {
             ui.add_space(space::S);
             ui.label(RichText::new("All steps done.").color(T.ok));
+            if !goes_back(&self.tc_strategy(&t)) {
+                self.tc_set_z_block(ui, m, &t, &step_gate);
+            }
         }
         // Do the step before again (a measurement that went wrong).
         let prev = match next {
@@ -338,6 +450,45 @@ impl App {
         self.tc_mini_jog(ui, m);
     }
 
+    /// Stop spindle (M5) in the card, for the change step.
+    fn tc_stop_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        let connected = m.connection.state == xsender_core::state::ConnState::Connected;
+        let size = vec2(TC_STOP_SPINDLE_W, TC_MAIN_H);
+        let r = super::control::outline_btn(ui, Some(crate::ui_kit::icons::Icon::Stop), "Stop spindle", "Stop spindle", T.err, size, connected);
+        if ui_kit::tip(r, "Spindle off (M5)").clicked() {
+            self.be.call("spindle", json!({ "state": "off" }));
+        }
+    }
+
+    /// Pause and Run code do not set Z for the new tool: after the change
+    /// the card offers the plate (when it is safe, see `tc_plate_gate`) and
+    /// a zero by hand. Both set only Z.
+    fn tc_set_z_block(&mut self, ui: &mut egui::Ui, m: &MachineState, t: &Value, step_gate: &Gate) {
+        let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
+        ui.add_space(space::S);
+        let h = ui.label(RichText::new("Set Z for the new tool").text_style(ty::title()));
+        ui_kit::a11y::heading_named(&h, 3, "Set Z for the new tool");
+        if done.iter().any(|d| d == "set_z") {
+            ui.label(RichText::new("✓ Z is set for the new tool.").color(T.ok));
+        } else {
+            ui.label("The job does not do this for you. Put the touch plate on the work and probe, or zero Z by hand. The Probe tab works here too (Z only).");
+        }
+        let plate = if step_gate.allowed() { self.tc_plate_gate(m) } else { step_gate.clone() };
+        ui.horizontal_wrapped(|ui| {
+            if plate.explain(ui_kit::tone_btn_sized(ui, "Probe the work surface", Tone::Primary, plate.allowed(), vec2(0.0, TC_MAIN_H))).clicked() {
+                self.offsets_changed_here();
+                self.be.call_then("toolchange_step", json!({ "step": "probe_plate" }), None, Some(refresh));
+            }
+            if step_gate.explain(ui_kit::btn_sm(ui, "Zero Z here (paper method)", step_gate.allowed())).clicked() {
+                self.offsets_changed_here();
+                self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
+            }
+        });
+        if step_gate.allowed() && !plate.allowed() {
+            ui_kit::off_line(ui, "The plate is off", plate.reason());
+        }
+    }
+
     /// Continue job, the skip question and Stop job.
     fn toolchange_foot(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let t = self.tc_status(m).unwrap_or(json!({}));
@@ -351,27 +502,34 @@ impl App {
         };
         ui.separator();
         let ready = gate::tc_ready(&t).allowed();
-        if !steps.is_empty() && !ready {
-            ui.label(RichText::new("Finish the steps above before the job goes on.").text_style(egui::TextStyle::Small).color(T.dim));
-        } else {
-            ui.label(RichText::new("The job goes back to where it stopped and goes on.").text_style(egui::TextStyle::Small).color(T.dim));
-        }
+        // What Continue really does, per strategy (see `goes_back`).
+        let next = match self.tc_strategy(&t).as_str() {
+            _ if !steps.is_empty() && !ready => "Finish the steps above before the job goes on.",
+            s if goes_back(s) => "The job goes back to where it stopped and goes on.",
+            "code" => "Your after-change code runs, then the job goes on from where the tool is then, with the spindle as it is. Set Z for the new tool first.",
+            _ => "The job goes on from where the tool is now, with the spindle as it is now. Set Z for the new tool first.",
+        };
+        ui.label(RichText::new(next).text_style(egui::TextStyle::Small).color(T.dim));
         ui.horizontal_wrapped(|ui| {
             let r = ui_kit::tone_btn(ui, "Continue job", Tone::Ok, go.allowed());
             if go.explain(r).clicked() {
                 self.continue_job();
             }
+            let key = match m.job.pause_reason {
+                Some(PauseReason::ToolChange { tool, line }) => Some((tool, line)),
+                _ => None,
+            };
             if !ready {
-                if self.tc_force_ask {
+                if self.tc_force_ask.is_some() && self.tc_force_ask == key {
                     ui.label(RichText::new("Z may be wrong for the new tool.").text_style(egui::TextStyle::Small).color(T.err));
                     // Not while a step still runs: a forced continue would
                     // move off while a probe is moving.
                     if step_gate.explain(ui_kit::btn_sm(ui, "Go on anyway", can_step)).clicked() {
-                        self.tc_force_ask = false;
+                        self.tc_force_ask = None;
                         self.be.call_then("toolchange_continue", json!({ "force": true }), None, Some(refresh));
                     }
                 } else if ui_kit::btn_sm(ui, "Skip the steps…", true).clicked() {
-                    self.tc_force_ask = true;
+                    self.tc_force_ask = key;
                 }
             }
             ui.add_space(space::M);

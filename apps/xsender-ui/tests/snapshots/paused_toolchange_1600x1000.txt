@@ -18,8 +18,8 @@ CheckBox "Follow" [266 450 320 478] on
 Button "Hide steps" [904 350 984 378]
 Button "Raise Z 2 mm" [622 382 654 414] off
 Button "Lower Z 2 mm" [662 382 694 414] off
-Button "Continue job" [594 448 684 480] off
-Button "Stop job" [704 448 776 480]
+Button "Continue job" [594 464 684 496] off
+Button "Stop job" [704 464 776 496]
 Button "3D" [592 74 640 102] on
 Button "Top" [642 74 680 102] not on
 Button "Front" [682 74 730 102] not on
@@ -43,7 +43,7 @@ ComboBox "Work offset" [1258 162 1336 190] off
 Button "Set X zero" [1504 224 1568 256] off
 Button "Set Y zero" [1504 264 1568 296] off
 Button "Set Z zero" [1504 304 1568 336] off
-Button "Zero all" [1258 350 1354 382] off
+Button "Zero Z" [1258 350 1354 382] off
 Button "Fine" [1534 422 1576 450] not on
 Slider "Feed override" [1378 456 1568 484] value=100
 Button "Feed −10 %" [1318 490 1358 518]
@@ -88,28 +88,28 @@ Button "Z step 5 mm" [1466 904 1498 932] not on
 Button "Z step 10 mm" [1510 904 1542 932] not on
 Button "Z step 50 mm" [1550 904 1582 932] not on
 Button "Jog X minus, Y plus" [1258 956 1310 1000] off
-Button "Jog Y plus" [1314 956 1366 1000] off
-Button "Jog X plus, Y plus" [1370 956 1422 1000] off
-Button "Jog X minus" [1258 1004 1310 1048] off
-Button "Stop jog" [1314 1004 1366 1048] off
-Button "Jog X plus" [1370 1004 1422 1048] off
-Button "Jog X minus, Y minus" [1258 1052 1310 1096] off
-Button "Jog Y minus" [1314 1052 1366 1096] off
-Button "Jog X plus, Y minus" [1370 1052 1422 1096] off
-Button "Jog Z plus" [1438 956 1490 1000] off
-Button "Jog Z minus" [1438 1004 1490 1048] off
-Slider "Custom XY step" [1318 1100 1394 1128] value=5
-Slider "Custom Z step" [1402 1100 1478 1128] value=2
-Slider "Jog feed" [1318 1132 1418 1160] value=3000
-Button "Spindle" [1332 1166 1408 1194] off on
-Button "Laser" [1410 1166 1458 1194] off not on
-SpinButton "Speed" [1300 1222 1382 1250] value=12000
-Button "CW" [1258 1254 1292 1282] off not on
-Button "CCW" [1300 1254 1344 1282] off not on
-Button "Stop spindle" [1356 1254 1468 1282]
-Button "Mist" [1258 1340 1298 1368] not on
-Button "Flood" [1306 1340 1354 1368] not on
-Button "Coolant off" [1362 1340 1442 1368]
+Button "Jog Y plus" [1322 956 1374 1000] off
+Button "Jog X plus, Y plus" [1386 956 1438 1000] off
+Button "Jog X minus" [1258 1012 1310 1056] off
+Button "Stop jog" [1322 1012 1374 1056] off
+Button "Jog X plus" [1386 1012 1438 1056] off
+Button "Jog X minus, Y minus" [1258 1068 1310 1112] off
+Button "Jog Y minus" [1322 1068 1374 1112] off
+Button "Jog X plus, Y minus" [1386 1068 1438 1112] off
+Button "Jog Z plus" [1454 956 1506 1000] off
+Button "Jog Z minus" [1454 1004 1506 1048] off
+Slider "Custom XY step" [1318 1116 1394 1144] value=5
+Slider "Custom Z step" [1402 1116 1478 1144] value=2
+Slider "Jog feed" [1318 1148 1418 1176] value=3000
+Button "Spindle" [1332 1182 1408 1210] off on
+Button "Laser" [1410 1182 1458 1210] off not on
+SpinButton "Speed" [1300 1238 1382 1266] value=12000
+Button "CW" [1258 1270 1292 1298] off not on
+Button "CCW" [1300 1270 1344 1298] off not on
+Button "Stop spindle" [1356 1270 1468 1298]
+Button "Mist" [1258 1356 1298 1384] not on
+Button "Flood" [1306 1356 1354 1384] not on
+Button "Coolant off" [1362 1356 1442 1384]
 Button "Console" [358 780 422 808]
 Button "Pop out" [1050 780 1112 808]
 Button "Copy" [1120 780 1164 808]

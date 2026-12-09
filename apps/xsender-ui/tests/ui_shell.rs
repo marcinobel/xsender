@@ -124,6 +124,87 @@ fn every_machine_state() -> Vec<(String, MachineState)> {
     out
 }
 
+/// Every chip the top bar can show on: rotary mode, "Agents may move" and
+/// the spindle badge.
+fn with_every_chip(m: &MachineState) -> (Value, xsender_core::config::Config) {
+    let mut m = m.clone();
+    m.status.accessories.spindle_cw = true;
+    m.status.spindle_rpm = 18000.0;
+    let mut st = status(&m);
+    st["policy"]["agent_confirm_motion"] = json!(false);
+    let mut cfg = test_config();
+    cfg.rotary.enabled = true;
+    (st, cfg)
+}
+
+#[test]
+fn stop_now_stays_in_the_window_at_mid_widths_with_every_chip_on() {
+    // The wide layout starts at 900 px; the right group (state pill,
+    // safety cluster, bell) gets its room first, the rest gives way.
+    for (w, hh) in [(900.0, 768.0), (1024.0, 768.0), (1180.0, 800.0), (1280.0, 800.0)] {
+        for (name, m) in every_machine_state() {
+            let (st, cfg) = with_every_chip(&m);
+            let mut h = harness_with_config(Tab::Control, st, w, hh, cfg);
+            h.run_steps(2);
+            for chip in ["Rotary on", "Agents may move"] {
+                assert!(h.query_by_label_contains(chip).is_some() || h.query_by_label_contains("warnings").is_some(), "{w}, {name}: the {chip} chip (or the folded chip) shows");
+            }
+            live_button(&h, "Top bar", "Stop now");
+            // Every top-bar button is inside the window and on its own:
+            // nothing is drawn over the safety buttons, or under them.
+            let window = h.ctx.content_rect();
+            let bar = rect_of(&h, "Top bar").expand(0.5);
+            let buttons: Vec<(String, egui::Rect)> = h
+                .query_all_by_role(Role::Button)
+                .map(|n| (n.accesskit_node().label().unwrap_or_default().to_string(), n.rect()))
+                .filter(|(_, r)| bar.contains_rect(*r) || (r.intersects(bar) && r.height() < 60.0))
+                .collect();
+            h.get_by_label_contains("Notifications");
+            for (label, r) in &buttons {
+                assert!(window.contains_rect(*r), "{w}, {name}: {label} {r:?} is inside the window");
+                for (other, o) in &buttons {
+                    if label != other {
+                        assert!(!r.intersect(*o).is_positive(), "{w}, {name}: {label} {r:?} overlaps {other} {o:?}");
+                    }
+                }
+            }
+            get_within(&h, "Top bar", "Stop now").click();
+            h.run_steps(2);
+            assert_eq!(calls(&h, "soft_reset"), vec![json!({})], "{w}, {name}: Stop now works");
+        }
+    }
+}
+
+#[test]
+fn hold_keeps_its_slot_in_every_state() {
+    // Hold (or Resume / Continue job) and Stop now never move, and Stop
+    // job always has its own slot: reaching for Hold by habit never lands
+    // on Stop job when a job starts (UX-M1).
+    for (w, hh, bar) in [(1600.0, 1000.0, "Top bar"), (1024.0, 768.0, "Top bar"), (800.0, 900.0, "Safety actions")] {
+        let mut first: Option<egui::Rect> = None;
+        let mut stop_job: Option<egui::Rect> = None;
+        let mut stop_now: Option<egui::Rect> = None;
+        for (name, m) in every_machine_state() {
+            let (st, cfg) = with_every_chip(&m);
+            let mut h = harness_with_config(Tab::Control, st, w, hh, cfg);
+            h.run_steps(2);
+            let lead = ["Hold", "Resume", "Continue job"]
+                .iter()
+                .find_map(|l| h.query_all_by_label(l).find(|n| rect_of(&h, bar).contains_rect(n.rect())).map(|n| n.rect()))
+                .unwrap_or_else(|| panic!("{w}, {name}: no Hold, Resume or Continue job in {bar}"));
+            let now = get_within(&h, bar, "Stop now").rect();
+            assert_eq!(*first.get_or_insert(lead), lead, "{w}, {name}: the first slot moved");
+            assert_eq!(*stop_now.get_or_insert(now), now, "{w}, {name}: Stop now moved");
+            if let Some(job) = h.query_all_by_label("Stop job").find(|n| rect_of(&h, bar).contains_rect(n.rect())).map(|n| n.rect()) {
+                assert_eq!(*stop_job.get_or_insert(job), job, "{w}, {name}: Stop job moved");
+                assert!(!job.intersects(lead), "{w}, {name}: Stop job sits on the first slot");
+            }
+        }
+        let (lead, job) = (first.unwrap(), stop_job.expect("a job state shows Stop job"));
+        assert!(job.min.x - lead.max.x >= 12.0 - 0.5, "{w}: 12 px between the first slot and Stop job");
+    }
+}
+
 #[test]
 fn stop_now_is_a_live_button_in_every_machine_state() {
     for (w, hh, bar) in [(1600.0, 1000.0, "Top bar"), (800.0, 900.0, "Safety actions")] {
@@ -211,9 +292,10 @@ fn alarm_banner_offers_the_one_right_action() {
     h.get_by_label("Home now").click();
     h.run_steps(2);
     assert!(calls(&h, "home").is_empty(), "no Home now during a job");
-    // Any other alarm: Unlock.
-    m.alarm = Some(AlarmInfo { code: 9, title: "Homing fail".into(), help: String::new() });
+    // An alarm homing does not clear: Unlock.
+    m.alarm = Some(AlarmInfo { code: 5, title: "Probe fail: no contact".into(), help: String::new() });
     set_status(&mut h, status(&m));
+    assert!(h.query_by_label("Home now").is_none());
     h.get_by_label("Unlock").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "unlock"), vec![json!({})]);
@@ -221,6 +303,47 @@ fn alarm_banner_offers_the_one_right_action() {
     h.get_by_label("Details").click();
     h.run_steps(2);
     assert_eq!(h.state().tab(), Tab::Info);
+}
+
+#[test]
+fn a_reset_in_motion_says_to_home_and_keeps_saying_it() {
+    // Stop now during a move gives alarm 3: the position may be lost. The
+    // banner shows the controller's text and offers Home, not a bare
+    // Unlock (UX-M4); the top bar's Home agrees (L-8).
+    let mut m = machine("Alarm");
+    m.alarm = Some(AlarmInfo { code: 3, title: "Reset while in motion".into(), help: "The controller was reset during a move, so position may be lost. Re-home to be safe.".into() });
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_role_and_label(Role::Alert, "Alarm 3 – Reset while in motion");
+    h.get_by_label("The controller was reset during a move, so position may be lost. Re-home to be safe.");
+    assert!(h.query_by_label("Unlock").is_none(), "Unlock is not the one next step");
+    h.get_by_label("Home now").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "home"), vec![json!({})]);
+    assert!(!get_within(&h, "Top bar", "Home").accesskit_node().is_disabled());
+    // Unlocked another way (console $X): the follow-up stays until it homes.
+    let mut idle = machine("Idle");
+    idle.status.homed = false;
+    set_status(&mut h, status(&idle));
+    h.get_by_role_and_label(Role::Alert, "After alarm 3");
+    h.get_by_label("The reset stopped a move, so the position may be lost. Home before running.");
+    set_status(&mut h, status(&machine("Home")));
+    set_status(&mut h, status(&machine("Idle")));
+    assert!(h.query_by_label("After alarm 3").is_none(), "homing ends the follow-up");
+
+    // A hard limit: the top bar's Home and the Home key wait for Unlock.
+    let mut m = machine("Alarm");
+    m.alarm = Some(AlarmInfo { code: 1, title: "Hard limit triggered".into(), help: String::new() });
+    let mut h = harness(Tab::Control, status(&m));
+    assert!(get_within(&h, "Top bar", "Home").accesskit_node().is_disabled(), "Home does not clear a hard limit");
+    chord(&mut h, egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::H);
+    assert!(calls(&h, "home").is_empty());
+    // Homing switched off ($22=0): homing cannot clear alarm 3 either.
+    let mut m = machine("Alarm");
+    m.settings.insert(22, "0".into());
+    m.alarm = Some(AlarmInfo { code: 3, title: "Reset while in motion".into(), help: String::new() });
+    let h = harness(Tab::Control, status(&m));
+    h.get_by_label("Unlock");
+    assert!(h.query_by_label("Home now").is_none());
 }
 
 #[test]
@@ -471,7 +594,8 @@ fn shop_floor_shows_the_key_under_each_safety_label() {
     patch_config(&mut h, json!({ "ui_density": "shop_floor" }));
     h.run_steps(2);
     assert_eq!(shortcut(&h, "Hold").as_deref(), Some("Ctrl+8"));
-    assert_eq!(shortcut(&h, "Stop job").as_deref(), Some("Escape"));
+    // A bare Escape stops the job only when pressed twice (UX-M2).
+    assert_eq!(shortcut(&h, "Stop job").as_deref(), Some("Esc ×2"));
     assert_eq!(shortcut(&h, "Stop now").as_deref(), Some("Ctrl+X"));
     // The buttons still work and keep their plain names.
     h.get_by_role_and_label(Role::Button, "Stop now").click();
@@ -666,3 +790,4 @@ fn narrow_view_toolbar_keeps_zoom_and_fit_together() {
     // The five views are one picker here.
     h.get_by_role_and_label(Role::ComboBox, "View: 3D");
 }
+

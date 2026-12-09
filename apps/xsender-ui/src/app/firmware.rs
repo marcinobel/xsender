@@ -167,10 +167,21 @@ impl App {
         let Some(next) = self.leave_to else { return };
         let n = self.settings_pending.len();
         let write = self.frame_machine.as_ref().map(gate::machine_quiet).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
-        egui::Modal::new(egui::Id::unique("unsaved_settings")).show(ctx, |ui| {
+        // On a scrim, with Stay first and focused (Escape or a click outside
+        // stays too), so Enter never throws the changes away (UX-M12).
+        let id = egui::Id::unique("unsaved_settings");
+        let resp = egui::Modal::new(id).backdrop_color(crate::theme::elevation::scrim()).show(ctx, |ui| {
             ui.label(RichText::new(format!("{n} setting changes are not applied")).strong());
             ui.label("Apply them to the machine, or throw them away?");
             ui.horizontal(|ui| {
+                let stay = ui_kit::btn_sm(ui, "Stay", true);
+                if ui_kit::newly_open(ui.ctx(), id) {
+                    stay.request_focus();
+                }
+                if stay.clicked() {
+                    self.leave_to = None;
+                }
+                ui.add_space(space::L);
                 if gated_btn(ui, "Apply and leave", &write).clicked() {
                     self.apply_pending();
                     self.go(next);
@@ -179,11 +190,11 @@ impl App {
                     self.settings_pending.clear();
                     self.go(next);
                 }
-                if btn(ui, "Stay", true) {
-                    self.leave_to = None;
-                }
             });
         });
+        if resp.should_close() && self.leave_to.is_some() {
+            self.leave_to = None;
+        }
     }
 
     fn go(&mut self, to: (Tab, Option<&'static str>)) {

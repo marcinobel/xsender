@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_ui::app::Tab;
@@ -18,6 +18,13 @@ fn probe_tab() -> egui_kittest::Harness<'static, xsender_ui::app::App> {
     }
     h.run_steps(2);
     h
+}
+
+/// Presses Test circuit with the plate touching the bit (a passed test).
+fn test_circuit(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>) {
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
+    h.get_by_label("Test circuit").click_accesskit();
+    h.run_steps(2);
 }
 
 #[test]
@@ -38,6 +45,7 @@ fn routines_corners_and_bits_go_into_the_probe_call() {
     h.run_steps(2);
     assert!(calls(&h, "probe").is_empty());
     h.get_by_label_contains("Place the plate on the back right corner of the stock.");
+    test_circuit(&mut h);
     h.get_by_label("Start probing").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "probe"), json!({ "kind": "xyz", "corner": "back_right", "bit_diameter": 12.7 }));
@@ -178,6 +186,7 @@ fn probe_undo_goes_once_the_machine_moves_and_the_key_start_has_an_undo() {
     // result card and its Undo belong to this probe.
     patch_config(&mut h, json!({ "shortcuts": { "probe_start": "Ctrl+P", "probe_confirm": "Ctrl+Enter" } }));
     chord(&mut h, Modifiers::CTRL, Key::P);
+    test_circuit(&mut h);
     chord(&mut h, Modifiers::CTRL, Key::Enter);
     assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
     let mut after = m.clone();
@@ -221,9 +230,68 @@ fn probe_shortcuts_open_and_start() {
     patch_config(&mut h, json!({ "shortcuts": { "probe_start": "Ctrl+P", "probe_confirm": "Ctrl+Enter" } }));
     chord(&mut h, Modifiers::CTRL, Key::P);
     assert_eq!(h.state().tab(), Tab::Probe);
+    // Untested, the start key refuses and says why (UX-M7).
+    chord(&mut h, Modifiers::CTRL, Key::Enter);
+    assert!(calls(&h, "probe").is_empty(), "no probe on an untested circuit");
+    h.get_by_label_contains("Test the circuit first");
+    test_circuit(&mut h);
     h.get_by_label("Start probing");
     chord(&mut h, Modifiers::CTRL, Key::Enter);
     assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
+}
+
+#[test]
+fn an_untested_circuit_takes_a_second_step_to_start() {
+    let mut h = probe_tab();
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(4);
+    // No one-click start while the circuit is untested (UX-M7).
+    assert!(h.query_by_label("Start probing").is_none());
+    h.get_by_label("Start without testing…").click();
+    h.run_steps(4);
+    assert!(calls(&h, "probe").is_empty(), "the first step only asks");
+    h.get_by_label_contains("Start without a tested circuit?");
+    h.get_by_label("Yes, start probing").click();
+    h.run_steps(4);
+    assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
+    // A failed test (no touch) is no pass: the two steps again.
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(4);
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": false, "pins": "" }));
+    h.get_by_label("Test circuit").click_accesskit();
+    h.run_steps(2);
+    assert!(h.query_by_label("Start probing").is_none());
+    h.get_by_label("Start without testing…");
+}
+
+#[test]
+fn plate_sizes_are_typed_with_sane_ranges_and_a_changed_badge() {
+    let mut h = probe_tab();
+    // Dragging a plate size never changes it (UX-M6).
+    let r = h.get_by_label("Z thickness").rect();
+    let (from, to) = (r.center(), r.center() + egui::vec2(120.0, 0.0));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(calls(&h, "config_set").is_empty(), "a drag saves nothing: {:?}", calls(&h, "config_set"));
+    // A negative thickness is refused; the value stops at 0.
+    h.get_by_label("Z thickness").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label("Z thickness").type_text("-5");
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "probe": { "z_thickness": 0.0 } } }));
+    patch_config(&mut h, json!({ "probe": { "z_thickness": 12.0 } }));
+    h.get_by_label("changed");
+    patch_config(&mut h, json!({ "probe": { "z_thickness": 15.0 } }));
+    assert!(h.query_by_label("changed").is_none(), "the default needs no badge");
 }
 
 #[test]
@@ -292,4 +360,42 @@ fn z_only_preview_spreads_its_moves_in_order() {
     xs.sort_by(f32::total_cmp);
     assert!(xs.windows(2).all(|w| w[1] - w[0] >= 18.0), "numbers spread left to right: {xs:?}");
     assert!(h.query_by_label_contains("Not numbered").is_none());
+}
+
+#[test]
+fn probe_undo_goes_when_another_zero_follows() {
+    // After the probe someone else sets zero (the CLI, an agent, a console
+    // G10) without moving: Undo must not wipe that newer zero (M-2).
+    let mut m = machine("Idle");
+    m.status.wpos = [0.0, 0.0, 12.5];
+    m.status.mpos = [0.0, 0.0, -20.0];
+    m.status.wco = [0.0, 0.0, -32.5];
+    m.status.seq = 1;
+    let mut h = harness(Tab::Probe, status(&m));
+    test_circuit(&mut h);
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(2);
+    test_circuit(&mut h);
+    h.get_by_label("Start probing").click_accesskit();
+    h.run_steps(2);
+    let mut after = m.clone();
+    after.status.mpos = [0.0, 0.0, -27.0];
+    after.status.wco = [0.0, 0.0, -30.0];
+    after.status.wpos = [0.0, 0.0, 3.0];
+    after.status.seq = 5;
+    set_status(&mut h, status(&after));
+    h.get_by_label("Zero set: Z 3.000");
+    assert!(!h.get_by_label("Undo the probe zero").accesskit_node().is_disabled());
+    // Zero again from elsewhere, at the same spot.
+    let mut rezeroed = after.clone();
+    rezeroed.status.wco = [0.0, 0.0, -27.0];
+    rezeroed.status.wpos = [0.0, 0.0, 0.0];
+    rezeroed.status.seq = 7;
+    set_status(&mut h, status(&rezeroed));
+    assert!(h.get_by_label("Undo the probe zero").accesskit_node().is_disabled(), "a newer zero drops the probe undo");
+    clear(&h);
+    h.get_by_label("Undo the probe zero").click();
+    h.run_steps(2);
+    assert!(calls(&h, "set_position").is_empty());
 }

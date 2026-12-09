@@ -58,11 +58,28 @@ pub fn harness_with_config(tab: Tab, status: Value, w: f32, h: f32, cfg: xsender
             s.status = Some(status);
             s.slots.insert("config".into(), cfg.clone());
             s.slots.insert("canned:config_get".into(), cfg);
+            // The controller answers `$G` in mm, as after a reset.
+            s.slots.insert("canned:console_send".into(), parser_state("G21"));
         }
         App::with_backend(&cc.egui_ctx, be, tab, None)
     });
     h.run_steps(3);
     h
+}
+
+/// The controller's answer to `$G` with these units ("G20" or "G21").
+pub fn parser_state(units: &str) -> Value {
+    json!({ "reply": [format!("[GC:G0 G54 G17 {units} G90 G94 M5 M9 T0 F0 S0]"), "ok"] })
+}
+
+/// From now on the controller answers `$G` with these units (`None`: no
+/// answer, as from a link that dropped).
+pub fn controller_units(h: &Harness<'static, App>, units: Option<&str>) {
+    let mut s = h.state().be.shared.lock().unwrap();
+    match units {
+        Some(u) => s.slots.insert("canned:console_send".into(), parser_state(u)),
+        None => s.slots.remove("canned:console_send"),
+    };
 }
 
 pub fn set_status(h: &mut Harness<'static, App>, status: Value) {

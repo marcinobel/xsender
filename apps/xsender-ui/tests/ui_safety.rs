@@ -292,12 +292,25 @@ fn everyday_shortcuts_wait_while_typing() {
     everyday_keys(&mut h);
     everyday_keys_did_nothing(&h, "typing");
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Console command").value().as_deref(), Some("G0"), "the line is kept");
-    // Positive control: out of the text box, the same keys run.
+    // Just out of the text box, the machine keys still wait: text typed on
+    // after the box let go ("G0 F500") is not a shortcut (UX-M10).
     h.key_press(Key::Escape);
     h.run_steps(3);
+    for key in [Key::Q, Key::A] {
+        chord(&mut h, Modifiers::SHIFT, key);
+    }
+    for op in ["zero", "goto_zero"] {
+        assert!(calls(&h, op).is_empty(), "just after typing: no {op}");
+    }
+    clear(&h);
+    // Positive control: a moment later the same keys run.
+    std::thread::sleep(TYPED_GRACE_PAST);
     everyday_keys(&mut h);
     everyday_keys_ran(&h);
 }
+
+/// A little longer than the wait after typing (`keys::TYPED_GRACE`, 1.5 s).
+const TYPED_GRACE_PAST: std::time::Duration = std::time::Duration::from_millis(1600);
 
 #[test]
 fn safety_keys_work_before_the_settings_load() {
@@ -586,11 +599,11 @@ fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
         let mut h = harness_sized(Tab::Control, st, w, hh);
         stops_work_over(&mut h, bar, "Agent wants to move the machine", true);
 
-        // Zero all, at a tool change.
+        // Zero all, at a tool change: only Z may change there (UX-H3).
         let mut h = harness_sized(Tab::Control, with_file(&tool_change_paused()), w, hh);
         h.state_mut().run_action("zero_all", &Some(tool_change_paused()), None);
         h.run_steps(2);
-        stops_work_over(&mut h, bar, "Set work zero for all axes here?", true);
+        stops_work_over(&mut h, bar, "Set work zero for Z here?", true);
 
         // Disconnect during a job.
         let mut h = harness_sized(Tab::Control, with_file(&running()), w, hh);
@@ -732,4 +745,166 @@ fn a_stopped_job_is_a_plain_end_not_a_pause() {
     // No time left and no Big progress after the end.
     assert!(h.query_all_by_label_contains(" · left ").next().is_none(), "no stale time left");
     assert!(h.query_by_label("Big progress").is_none(), "no dead control");
+}
+
+#[test]
+fn a_bound_cycle_start_key_resumes_through_the_same_checks() {
+    // `cycle_start` has no key by default, but one can be bound. On a
+    // paused job it would resume the daemon past every check (H-2): it now
+    // goes through the same resume as Ctrl+8 and the Resume button.
+    let bind = json!({ "shortcuts": { "cycle_start": "F5" } });
+    // A rejected line: the key asks before skipping, it does not resume.
+    let m = paused(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() });
+    let mut h = loaded(Tab::Control, &m, fits());
+    patch_config(&mut h, bind.clone());
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    for op in ["cycle_start", "job_resume"] {
+        assert!(calls(&h, op).is_empty(), "error pause: no {op}");
+    }
+    h.get_by_label_contains("Skip line 4?");
+    // A tool change with a step left: Continue stays shut.
+    let mut h = loaded(Tab::Control, &tool_change_paused(), fits());
+    patch_config(&mut h, bind.clone());
+    tc(&mut h, json!(["change", "set_z"]), json!(["change"]));
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    for op in ["cycle_start", "job_resume", "toolchange_continue"] {
+        assert!(calls(&h, op).is_empty(), "tool change: no {op}");
+    }
+    // A feed hold with no job: the key is a plain cycle start.
+    let mut h = harness(Tab::Control, status(&machine("Hold:0")));
+    patch_config(&mut h, bind);
+    chord(&mut h, Modifiers::NONE, Key::F5);
+    assert_eq!(calls(&h, "cycle_start"), vec![json!({})]);
+}
+
+#[test]
+fn firmware_writes_wait_for_a_paused_job() {
+    // A paused job's controller reads Idle, but writing steps or rates
+    // would change every move left in the job (M-1).
+    let mut m = paused(PauseReason::User);
+    for (k, v) in [(130, "460"), (131, "460"), (132, "100")] {
+        m.settings.insert(k, v.into());
+    }
+    let mut h = harness(Tab::Settings, with_file(&m));
+    patch_config(&mut h, json!({ "machine_profile": "twotrees_ttc450_ultra" }));
+    settings_page(&mut h, "Machine");
+    h.run_steps(2);
+    assert!(disabled(&h, "Write these firmware values…"));
+    h.get_by_label("Write these firmware values…").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Write now").is_none());
+    h.get_by_label_contains("Writing firmware values is off");
+    // The rotary page's save writes steps per degree ($103).
+    let mut m = paused(PauseReason::User);
+    m.connection.axes = Some("XYZA".into());
+    m.status.a = Some(0.0);
+    let mut h = harness(Tab::Tools, with_file(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Setup").click();
+    h.run_steps(2);
+    assert!(disabled(&h, "Save rotary settings"));
+    h.get_by_label("Save rotary settings").click();
+    h.run_steps(2);
+    assert!(calls(&h, "rotary_settings").is_empty());
+}
+
+#[test]
+fn hold_is_there_while_jogging_at_a_tool_change() {
+    // A jog at a tool change (or an M0 pause) still needs its feed hold:
+    // the slot shows Hold while the controller moves, and Ctrl+8 holds
+    // (UX-M3).
+    let mut m = tool_change_paused();
+    m.status.state = "Jog".into();
+    let mut h = loaded(Tab::Control, &m, fits());
+    tc(&mut h, json!(["change"]), json!([]));
+    let bar = rect_of(&h, "Top bar");
+    assert!(h.query_all_by_label("Continue job").all(|n| !bar.contains_rect(n.rect())), "no Continue job in the top bar while it jogs");
+    get_within(&h, "Top bar", "Hold").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "feed_hold"), vec![json!({})]);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert_eq!(calls(&h, "feed_hold").len(), 2, "Ctrl+8 holds the jog");
+    assert!(calls(&h, "toolchange_continue").is_empty() && calls(&h, "cycle_start").is_empty());
+    // Stopped: Continue job is back in the same slot.
+    set_status(&mut h, with_file(&tool_change_paused()));
+    get_within(&h, "Top bar", "Continue job");
+}
+
+#[test]
+fn stop_spindle_during_a_running_job_asks_first() {
+    // M5 mid-cut with the feed still moving can break the bit (L-10).
+    let mut m = running();
+    m.status.accessories.spindle_cw = true;
+    m.status.spindle_rpm = 12000.0;
+    let mut h = loaded(Tab::Control, &m, fits());
+    reveal(&mut h, "Stop spindle");
+    h.get_by_label("Stop spindle").click();
+    h.run_steps(2);
+    assert!(calls(&h, "spindle").is_empty(), "asks first");
+    h.get_by_label("Stop the spindle while the job runs?");
+    assert!(h.get_by_label("Keep it on").is_focused(), "the safe choice has the focus");
+    // Stop job and Stop now still work over the question.
+    live_button(&h, "Top bar", "Stop now");
+    // The dialog's Stop spindle (the panel has one too).
+    let panel = rect_of(&h, "Machine panel");
+    let risky = h.query_all_by_role_and_label(Role::Button, "Stop spindle").find(|n| !panel.contains_rect(n.rect())).expect("the dialog's Stop spindle");
+    risky.click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "spindle"), vec![json!({ "state": "off" })]);
+    // Paused or idle: at once.
+    let mut h = loaded(Tab::Control, &paused(PauseReason::User), fits());
+    reveal(&mut h, "Stop spindle");
+    h.get_by_label("Stop spindle").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "spindle"), vec![json!({ "state": "off" })]);
+}
+
+#[test]
+fn the_distance_view_never_covers_the_tool_change_steps() {
+    let mut cfg = test_config();
+    cfg.big_progress = true;
+    let mut h = harness_with_config(Tab::Control, with_file(&running()), 1600.0, 1000.0, cfg);
+    h.run_steps(2);
+    rect_of(&h, "Distance view");
+    set_status(&mut h, with_file(&tool_change_paused()));
+    tc(&mut h, json!(["change"]), json!([]));
+    rect_of(&h, "Tool change card");
+    assert!(h.query_by_label("Distance view").is_none(), "the steps come first (UX-M9)");
+}
+
+#[test]
+fn the_console_keeps_the_keyboard_after_any_enter() {
+    let mut h = loaded(Tab::Control, &machine("Idle"), fits());
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    h.run_steps(2);
+    // An empty line: nothing is sent, and the line keeps the keyboard.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Console command").is_focused(), "Enter on an empty line keeps the focus (UX-M10)");
+    // So "G0 F500" typed next is text, not Shift+F (go to XY zero).
+    h.get_by_role_and_label(Role::TextInput, "Console command").type_text("G0 F500");
+    h.run_steps(2);
+    chord(&mut h, Modifiers::SHIFT, Key::F);
+    assert!(calls(&h, "goto_zero").is_empty());
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Console command").value().as_deref(), Some("G0 F500"));
+}
+
+#[test]
+fn a_dialog_dropped_by_its_gate_focuses_the_safe_button_next_time() {
+    // The zero question goes when the machine starts moving; asked again
+    // later, Cancel has the focus again (L-3).
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.get_by_label("Zero all").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Cancel").is_focused());
+    set_status(&mut h, status(&machine("Jog")));
+    assert!(h.query_by_label("Set work zero for all axes here?").is_none());
+    set_status(&mut h, status(&machine("Idle")));
+    h.get_by_label("Zero all").click();
+    h.run_steps(2);
+    h.get_by_label("Set work zero for all axes here?");
+    assert!(h.get_by_label("Cancel").is_focused(), "Enter must not set zero");
 }

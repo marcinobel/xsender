@@ -2,8 +2,9 @@
 //! ask before close, keep the screen awake, screen-reader announcements and
 //! the tips panel.
 
-use super::{btn, App};
-use crate::theme::{section, Density, T};
+use super::App;
+use crate::theme::{section, Density, Tone, T};
+use crate::ui_kit::{self, Choice, Confirm};
 use egui::RichText;
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, JobState, MachineState};
@@ -206,22 +207,23 @@ impl App {
             self.display.close_ask = true;
         }
         if self.display.close_ask {
-            egui::Modal::new(egui::Id::unique("close_ask")).show(ctx, |ui| {
-                ui.label(RichText::new("Close xsender?").text_style(crate::theme::ty::heading()));
-                if job_active(m) {
-                    ui.label("A job is running. The daemon keeps running it after the window closes; open xsender again to watch it.");
+            // "Keep open" first and focused, like every other confirm: the
+            // window's Stop buttons go when it closes (UX-M12).
+            let body = if job_active(m) {
+                "A job is running. The daemon keeps running it after the window closes, and this window's Stop buttons go with it. To stop the job without the window, run `xsender job_stop` in a terminal, or open xsender again."
+            } else {
+                "The daemon keeps the machine connection; open xsender again to come back."
+            };
+            let c = Confirm { id: "close_ask", title: "Close xsender?", body, safe: "Keep open", risky: "Yes, close", risky_tone: Tone::Neutral };
+            match ui_kit::confirm_modal(ctx, &c) {
+                Choice::Open => {}
+                Choice::Safe => self.display.close_ask = false,
+                Choice::Risky => {
+                    self.display.close_ask = false;
+                    self.display.close_ok = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ui.horizontal(|ui| {
-                    if btn(ui, "Yes, close", true) {
-                        self.display.close_ask = false;
-                        self.display.close_ok = true;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if btn(ui, "Keep open", true) {
-                        self.display.close_ask = false;
-                    }
-                });
-            });
+            }
         }
 
         // Screen reader: a polite live region with state and progress.

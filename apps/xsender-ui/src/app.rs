@@ -2,7 +2,7 @@
 
 use crate::backend::{Backend, Shared};
 use crate::theme::{self, card_frame, section, space, T};
-use crate::ui_kit::{self, btn, icons::Icon, UndoToast};
+use crate::ui_kit::{self, btn, icons::Icon};
 use control::PendingUndo;
 use crate::viewport::{Scene, View, Viewport};
 use egui::{Align2, Color32, Id, Order, Rect, RichText, Stroke};
@@ -173,7 +173,8 @@ pub struct App {
     profile_confirm: bool,
     panel_hidden: bool,
     tool_page: &'static str,
-    tc_force_ask: bool,
+    /// "Skip the steps…" was clicked for this tool change (tool, line).
+    tc_force_ask: Option<(u32, usize)>,
     tc_code: std::collections::HashMap<String, String>,
     notices_open: bool,
     notices_tab: &'static str,
@@ -306,8 +307,9 @@ pub struct App {
     dry_all: bool,
     /// A console line that waits for "Send anyway" while a job runs.
     console_confirm: Option<String>,
-    /// "Skip this line and continue" waits for its second click.
-    skip_ask: bool,
+    /// "Skip this line and continue" waits for its second click, for this
+    /// rejected line.
+    skip_ask: Option<usize>,
     /// Recent files were asked for once for the empty program card.
     recent_asked: bool,
     /// The last probe's routine and what its result card's Undo restores.
@@ -328,6 +330,20 @@ pub struct App {
     /// When the probe preview started its loop (window time), or `None` when
     /// it rests on the numbered steps.
     probe_play_from: Option<f64>,
+    /// A `set_position` waiting for the controller's units.
+    set_pos_pending: Option<control::PendingSetPos>,
+    /// This frame's xsender settings (see `cfg`).
+    frame_cfg: Arc<Value>,
+    /// Until when a text box counts as just used: plain and Shift letter
+    /// shortcuts wait until then (see `keys.rs`).
+    typed_until: Option<Instant>,
+    /// "Start without testing…" was clicked in the probe confirm step.
+    probe_untested_ask: bool,
+    /// "Stop spindle" during a running job waits for its confirm.
+    spindle_stop_ask: bool,
+    /// The "Run from line N?" summary, made once when it opens: (line,
+    /// program revision, text).
+    run_from_text: Option<(usize, u64, String)>,
 }
 
 impl App {
@@ -349,12 +365,6 @@ impl App {
     /// Where every card and bar went in the last frame.
     pub fn layout_rects(&self) -> layout::LayoutRects {
         self.rects
-    }
-
-    /// Offers to take a change back for a few seconds: the toast's Undo
-    /// button calls `op` with `args`.
-    pub fn offer_undo(&mut self, text: impl Into<String>, op: &'static str, args: Value) {
-        self.undo.push(PendingUndo { toast: UndoToast::new(text, op, args), zero: None });
     }
 
     /// Works out this frame's layout from the window rect.
@@ -410,7 +420,7 @@ impl App {
             profile_confirm: false,
             panel_hidden: false,
             tool_page: "Surfacing",
-            tc_force_ask: false,
+            tc_force_ask: None,
             tc_code: Default::default(),
             notices_open: false,
             notices_tab: "All",
@@ -508,7 +518,7 @@ impl App {
             run_from_confirm: false,
             dry_all: false,
             console_confirm: None,
-            skip_ask: false,
+            skip_ask: None,
             recent_asked: false,
             probe_before: None,
             tc_key: None,
@@ -518,6 +528,12 @@ impl App {
             frame_machine: None,
             probe_corner_synced: false,
             probe_play_from: Some(0.0),
+            set_pos_pending: None,
+            frame_cfg: Arc::new(Value::Null),
+            typed_until: None,
+            probe_untested_ask: false,
+            spindle_stop_ask: false,
+            run_from_text: None,
         }
     }
 
@@ -657,10 +673,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let (status, machine) = self.snapshot();
         self.frame_machine = machine.clone();
+        self.frame_cfg = Arc::new(self.be.shared.lock().unwrap().slots.get("config").cloned().unwrap_or(Value::Null));
         self.sync_program(&status);
         self.sync_config();
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
+        self.track_set_position(&ctx, &machine);
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);
@@ -721,6 +739,7 @@ impl eframe::App for App {
         self.action_bar(&ctx, &machine);
         // After the cards, so a Zero click opens the dialog in the same frame.
         self.zero_modal(&ctx, &machine);
+        self.spindle_stop_modal(&ctx, &machine);
         self.power_modal(&ctx, &machine);
         self.toasts(&ctx, &machine);
         self.status_bar(&ctx, &status, &machine);
@@ -738,6 +757,9 @@ impl eframe::App for App {
         // egui drops the focus on Escape before the next frame's shortcut
         // check runs.
         self.typing = ctx.text_edit_focused();
+        if self.typing {
+            self.typed_until = Some(Instant::now() + keys::TYPED_GRACE);
+        }
         self.focus_last = ctx.memory(|mem| mem.focused().is_some());
     }
 }

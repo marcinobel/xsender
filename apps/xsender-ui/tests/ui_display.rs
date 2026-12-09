@@ -69,6 +69,11 @@ fn closing_asks_first_and_warns_about_a_running_job() {
     assert!(cmds.contains(&egui::ViewportCommand::CancelClose), "{cmds:?}");
     h.get_by_label("Close xsender?");
     h.get_by_label_contains("The daemon keeps running it");
+    // How to stop the job without the window, and Keep open first and
+    // focused, so Enter never closes it (UX-M12).
+    h.get_by_label_contains("xsender job_stop");
+    assert!(h.get_by_label("Keep open").is_focused());
+    assert!(h.get_by_label("Keep open").rect().min.x < h.get_by_label("Yes, close").rect().min.x, "the safe choice comes first");
     h.get_by_label("Keep open").click();
     h.run_steps(2);
     assert!(h.query_by_label("Close xsender?").is_none());

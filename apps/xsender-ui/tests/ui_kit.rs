@@ -263,28 +263,35 @@ fn confirm_modal_risky_button_confirms() {
 
 #[test]
 fn undo_toast_calls_the_undo_op() {
-    let mut h = harness(Tab::Control, status(&machine("Idle")));
-    let args = json!({ "x": -12.4 });
-    h.state_mut().offer_undo("X zeroed (was −12.400)", "set_position", args.clone());
+    // X reads −12.4 at machine −150; Set X zero offers the undo.
+    let mut m = machine("Idle");
+    m.status.wpos = [-12.4, 3.0, 1.5];
+    m.status.mpos = [-150.0, -100.0, -10.0];
+    m.status.wco = [-137.6, -103.0, -11.5];
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Set X zero").click();
     h.run_steps(2);
     h.get_by_label("X zeroed (was −12.400)");
     clear(&h);
     h.get_by_label("Undo").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "set_position"), args);
+    assert_eq!(last(&h, "set_position"), json!({ "x": -12.4 }));
     assert!(h.query_by_label("Undo").is_none(), "the toast goes away after Undo");
 }
 
 #[test]
 fn undo_toast_can_be_dismissed_without_a_call() {
-    let mut h = harness(Tab::Control, status(&machine("Idle")));
-    h.state_mut().offer_undo("Y zeroed", "set_position", json!({ "y": 3.0 }));
+    let mut m = machine("Idle");
+    m.status.wpos = [0.0, 3.0, 0.0];
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Set Y zero").click();
     h.run_steps(2);
+    h.get_by_label("Y zeroed (was 3.000)");
     clear(&h);
     h.get_by_label("Dismiss notification").click();
     h.run_steps(2);
     assert!(calls(&h, "set_position").is_empty());
-    assert!(h.query_by_label("Y zeroed").is_none());
+    assert!(h.query_by_label("Y zeroed (was 3.000)").is_none());
 }
 
 #[test]

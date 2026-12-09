@@ -427,3 +427,104 @@ fn zero_controls_wait_while_a_job_runs() {
     assert_eq!(h.query_all_by_value("5.000").count(), 0, "no edit field opens");
     h.get_by_label("Jogging is off: wait until the machine stops moving");
 }
+
+/// mm in inches as the window sends them (6 decimals).
+fn inches(mm: f64) -> f64 {
+    (mm / 25.4 * 1e6).round() / 1e6
+}
+
+#[test]
+fn undo_and_typed_values_follow_the_controller_units() {
+    // An inch program left the controller in G20, while the last parser
+    // state the window saw still says G21: G10 L20 reads inches, so the
+    // window asks for the units first and sends inches (H-1).
+    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    let mut h = harness(Tab::Control, status(&m));
+    controller_units(&h, Some("G20"));
+    h.get_by_label("Set X zero").click();
+    h.run_steps(2);
+    h.get_by_label("X zeroed (was −12.400)");
+    clear(&h);
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    let sent = recorded(&h);
+    let asked = sent.iter().position(|(op, a)| op == "console_send" && *a == json!({ "line": "$G" })).expect("asks the units");
+    let set = sent.iter().position(|(op, _)| op == "set_position").expect("sends the position");
+    assert!(asked < set, "the units are asked first: {sent:?}");
+    assert_eq!(last(&h, "set_position"), json!({ "x": inches(-12.4) }), "−12.4 mm is −0.488189 in");
+
+    // A typed value (mm on screen) goes out in inches too.
+    clear(&h);
+    type_into_dro(&mut h, "1.500", "4");
+    assert_eq!(last(&h, "set_position"), json!({ "z": inches(4.0) }));
+    // Its undo as well.
+    clear(&h);
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "z": inches(1.5) }));
+
+    // Back in mm: the same values as before.
+    controller_units(&h, Some("G21"));
+    clear(&h);
+    type_into_dro(&mut h, "1.500", "4");
+    assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
+}
+
+#[test]
+fn no_units_from_the_controller_sends_nothing() {
+    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    let mut h = harness(Tab::Control, status(&m));
+    // The answer holds no parser state (an error, a dropped link).
+    h.state().be.shared.lock().unwrap().slots.insert("canned:console_send".into(), json!({ "reply": ["error:8"] }));
+    type_into_dro(&mut h, "1.500", "4");
+    assert!(calls(&h, "set_position").is_empty(), "a guess could be 25.4× off");
+    h.get_by_label_contains("did not report its units");
+}
+
+#[test]
+fn only_z_changes_at_a_tool_change() {
+    // At a tool change X and Y zero hold the job's position: only Z (the
+    // new tool's length) may change (UX-H3).
+    let mut m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    m.job.state = xsender_core::state::JobState::Paused;
+    m.job.total_lines = 20;
+    m.job.pause_reason = Some(xsender_core::state::PauseReason::ToolChange { tool: 2, line: 9 });
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
+    let mut h = harness(Tab::Control, st);
+    h.run_steps(2);
+    for b in ["Set X zero", "Set Y zero"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is off at a tool change");
+    }
+    assert!(!h.get_by_label("Set Z zero").accesskit_node().is_disabled());
+    // Zero all becomes Zero Z.
+    assert!(h.query_by_label("Zero all").is_none());
+    h.get_by_label("Zero Z").click();
+    h.run_steps(2);
+    h.get_by_label("Set work zero for Z here?");
+    h.get_by_label("Yes, set zero").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "zero"), vec![json!({ "axes": "Z" })]);
+    // The X and Y keys are refused, with the reason.
+    clear(&h);
+    chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Q);
+    assert!(calls(&h, "zero").is_empty());
+    h.get_by_label_contains("Only Z can change at a tool change");
+    // A typed X value is refused too; a typed Z value goes through.
+    double_click(&mut h, "work position -12.400");
+    h.run_steps(2);
+    assert!(h.query_all_by_value("-12.400").next().is_none(), "the X editor does not open");
+    type_into_dro(&mut h, "1.500", "4");
+    assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
+}
+
+#[test]
+fn park_waits_for_homing_like_the_corners() {
+    // Park drives to machine coordinates: unhomed, it could hit the frame
+    // (UX-M11).
+    let mut m = machine("Idle");
+    m.status.homed = false;
+    let h = harness(Tab::Control, status(&m));
+    assert!(h.get_by_label("Park").accesskit_node().is_disabled());
+    h.get_by_label_contains("Park and corners are off");
+}

@@ -9,7 +9,6 @@ use crate::theme::{self, elevation, layout, radius, space, ty, Tone, T};
 use egui::accesskit::Role;
 use egui::{vec2, Align, Color32, CornerRadius, Id, Layout, Margin, Response, RichText, Sense, Stroke, Ui, WidgetText};
 use icons::Icon;
-use serde_json::Value;
 use std::time::Instant;
 
 /// Width of the label column in `form_row`.
@@ -21,7 +20,7 @@ const INSET_BAR_W: f32 = 3.0;
 /// Check mark in front of a selected `choice`.
 const CHECK_SIZE: f32 = 12.0;
 /// Narrowest tone button, so short labels ("Run") still make a solid target.
-const TONE_MIN_W: f32 = 72.0;
+pub const TONE_MIN_W: f32 = 72.0;
 
 /// Text and edge colour of a tone used as text (not as a fill).
 pub fn tone_color(tone: Tone) -> Color32 {
@@ -571,12 +570,7 @@ pub fn confirm_modal(ctx: &egui::Context, c: &Confirm) -> Choice {
         ui.add_space(space::L);
         ui.horizontal(|ui| {
             let safe = tone_btn(ui, c.safe, Tone::Neutral, true);
-            let first = ui.ctx().data_mut(|d| {
-                let seen = d.get_temp::<bool>(id).unwrap_or(false);
-                d.insert_temp(id, true);
-                !seen
-            });
-            if first {
+            if newly_open(ui.ctx(), id) {
                 safe.request_focus();
             }
             ui.add_space(space::L);
@@ -592,24 +586,35 @@ pub fn confirm_modal(ctx: &egui::Context, c: &Confirm) -> Choice {
         choice = Choice::Safe;
     }
     if choice != Choice::Open {
-        ctx.data_mut(|d| d.remove::<bool>(id));
+        ctx.data_mut(|d| d.remove::<u64>(id));
     }
     choice
 }
 
-/// A change that can be taken back for a few seconds by calling `op` with
-/// `args` (for example the old work position through `set_position`).
+/// Whether the dialog `id` opens this pass: it was not shown in the pass
+/// before. Call once per pass while it shows. A caller that drops a dialog
+/// without a choice (its gate closed) still gets the focus on the safe
+/// button the next time it opens (L-3).
+pub fn newly_open(ctx: &egui::Context, id: Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let last = d.get_temp::<u64>(id);
+        d.insert_temp(id, pass);
+        last.is_none_or(|l| l + 1 < pass)
+    })
+}
+
+/// The toast of a change that can be taken back for a few seconds (what
+/// Undo does is kept by the caller).
 #[derive(Clone, Debug)]
 pub struct UndoToast {
     pub text: String,
-    pub op: &'static str,
-    pub args: Value,
     pub at: Instant,
 }
 
 impl UndoToast {
-    pub fn new(text: impl Into<String>, op: &'static str, args: Value) -> UndoToast {
-        UndoToast { text: text.into(), op, args, at: Instant::now() }
+    pub fn new(text: impl Into<String>) -> UndoToast {
+        UndoToast { text: text.into(), at: Instant::now() }
     }
 
     pub fn expired(&self, now: Instant) -> bool {

@@ -121,6 +121,9 @@ fn leaving_with_changes_asks_first() {
     // So does the page picker: leaving asks first.
     settings_page(&mut h, "General");
     h.get_by_label("1 setting changes are not applied");
+    // Stay comes first and has the focus: Enter keeps the changes (UX-M12).
+    assert!(h.get_by_label("Stay").is_focused());
+    assert!(h.get_by_label("Stay").rect().min.x < h.get_by_label("Discard and leave").rect().min.x);
     h.get_by_label("Stay").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Tab, "Control").click();

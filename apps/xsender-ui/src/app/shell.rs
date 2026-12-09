@@ -16,6 +16,12 @@ use xsender_core::state::{ConnState, JobState, MachineState};
 const COMPACT_BAR_W: f32 = 1300.0;
 /// Widest the connection pill's text gets before it is cut with "…".
 const PILL_TEXT_W: f32 = 240.0;
+/// The connection pill shrinks to this before the chips fold into one.
+const PILL_MIN_W: f32 = 120.0;
+/// Narrowest the connection pill gets (only "…"; the tooltip has it all).
+const PILL_FLOOR_W: f32 = 32.0;
+/// Room kept for the state pill before its width is measured.
+const STATE_PILL_MIN_W: f32 = 120.0;
 /// Narrow action bar: height of the safety buttons.
 const ACTION_BTN_H: f32 = 56.0;
 /// Distance mode: height of its Hold and Stop job buttons.
@@ -44,6 +50,17 @@ const STATUS_ICON: f32 = 14.0;
 /// Height of the "Drop to open" line on the drop overlay.
 const DROP_TEXT_H: f32 = 40.0;
 
+/// The folded chips' label.
+fn fold_text(n: usize) -> String {
+    format!("{n} warnings")
+}
+
+/// "Spindle 18000" or "Laser 800" for the top bar.
+fn spindle_badge_text(m: &MachineState) -> String {
+    let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
+    format!("{} {:.0}", if laser { "Laser" } else { "Spindle" }, m.status.spindle_rpm)
+}
+
 /// Connect arguments for a target, as `connect` takes them.
 pub(super) fn connect_args(t: &xsender_core::Target) -> Value {
     match t {
@@ -67,6 +84,43 @@ fn chip_btn(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
         .corner_radius(radius::PILL)
         .min_size(vec2(0.0, metrics::current().small_h));
     ui.add(b)
+}
+
+/// Width of the safety cluster with buttons of `size`: three slots (Stop
+/// job's is kept when no job runs), `space::M` after the first and
+/// `space::L` before Stop now.
+pub(super) fn cluster_w(size: egui::Vec2) -> f32 {
+    3.0 * size.x + space::M + space::L
+}
+
+/// Width of a text in a style, as a widget lays it out on one line.
+fn text_w(ui: &egui::Ui, text: RichText, style: egui::TextStyle) -> f32 {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x
+}
+
+/// Width of a `chip_btn`.
+fn chip_w(ui: &egui::Ui, text: &str) -> f32 {
+    text_w(ui, RichText::new(text).text_style(egui::TextStyle::Small).strong(), egui::TextStyle::Small) + 2.0 * ui.spacing().button_padding.x
+}
+
+/// A warning chip in the top bar and the page it opens.
+struct Chip {
+    text: String,
+    tip: &'static str,
+    opens: ChipPage,
+}
+
+#[derive(Clone, Copy)]
+enum ChipPage {
+    Rotary,
+    Safety,
+}
+
+/// What the left side of the top bar shows in the room it has.
+struct LeftFit {
+    pill_w: f32,
+    fold_chips: bool,
+    spindle_badge: bool,
 }
 
 /// Draws `add` at the right end of a horizontal row, left to right, so the
@@ -99,15 +153,32 @@ impl App {
                 ui.set_width(bar.width() - 2.0 * pad_x);
                 ui.set_height(bar.height() - 2.0 * pad_y);
                 ui.horizontal_centered(|ui| {
-                    self.brand(ui, compact);
-                    ui.add_space(space::S);
-                    self.connection_pill(ui, m);
-                    self.chips(ui, m, status);
-                    if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) {
-                        self.home_and_spindle(ui, m);
-                    }
-                    ui.add_space(space::L);
+                    // The right group (state pill, progress, safety cluster,
+                    // bell) gets its room first; the left side gives way:
+                    // the connection pill shrinks, the chips fold into one,
+                    // the spindle badge goes (UX-H4).
+                    let gap = ui.spacing().item_spacing.x;
+                    let row = ui.max_rect();
+                    let size = metrics::current().safety_btn;
+                    let bell = metrics::current().small_h;
+                    let cluster = if self.narrow { 0.0 } else { cluster_w(size) + space::S + gap };
+                    let right_w = self.bar_right_w.max(STATE_PILL_MIN_W + gap + cluster + space::S + bell);
+                    let left_w = (row.width() - right_w - space::L).max(0.0);
+                    ui.allocate_ui_with_layout(vec2(left_w, row.height()), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_max_width(left_w);
+                        self.brand(ui, compact);
+                        ui.add_space(space::S);
+                        let chips = self.chip_list(m, status);
+                        let fit = self.fit_left(ui, m, &chips);
+                        self.connection_pill(ui, m, fit.pill_w);
+                        self.chips(ui, chips, fit.fold_chips);
+                        if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) {
+                            self.home_and_spindle(ui, m, fit.spindle_badge);
+                        }
+                    });
                     let mut w = self.bar_right_w;
+                    // Stop now's right edge: the bell and its gap after it.
+                    let cluster_right = row.right() - bell - space::S - gap;
                     right_group(ui, &mut w, |ui| {
                         let (label, tone) = Self::shown_state(m);
                         // A continuous jog from this window names its direction.
@@ -118,8 +189,7 @@ impl App {
                         }
                         if !self.narrow {
                             ui.add_space(space::S);
-                            let size = metrics::current().safety_btn;
-                            self.safety_overlay(ctx, ui, "top_safety", m, size);
+                            self.safety_overlay(ctx, ui, "top_safety", m, size, cluster_right);
                         }
                         ui.add_space(space::S);
                         self.notice_button(ui);
@@ -144,9 +214,38 @@ impl App {
         }
     }
 
+    /// How the left side of the top bar fits in `ui`'s width: Home stays,
+    /// then the connection pill shrinks to `PILL_MIN_W`, then the chips
+    /// fold into one, then the spindle badge goes (the spindle panel shows
+    /// it too), then the pill shrinks to its floor.
+    fn fit_left(&self, ui: &egui::Ui, m: &Option<MachineState>, chips: &[Chip]) -> LeftFit {
+        let gap = ui.spacing().item_spacing.x;
+        let pad = 2.0 * ui.spacing().button_padding.x;
+        let avail = ui.available_width();
+        let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
+        let home = if connected.is_some() {
+            let label = text_w(ui, RichText::new("Home"), egui::TextStyle::Button) + pad;
+            space::L + label.max(ui_kit::TONE_MIN_W) + gap
+        } else {
+            0.0
+        };
+        let badge = connected.filter(|m| m.status.accessories.spindle_cw || m.status.accessories.spindle_ccw).map_or(0.0, |m| {
+            text_w(ui, RichText::new(spindle_badge_text(m)).small().strong(), egui::TextStyle::Small) + 2.0 * space::S + gap
+        });
+        let full: f32 = chips.iter().map(|c| chip_w(ui, &c.text) + gap).sum();
+        let folded = if chips.len() > 1 { chip_w(ui, &fold_text(chips.len())) + gap } else { full };
+        let rest = avail - (LINK_DOT + gap) - home - gap;
+        let fold_chips = chips.len() > 1 && rest - full < PILL_MIN_W;
+        let chips_w = if fold_chips { folded } else { full };
+        let spindle_badge = rest - chips_w - badge >= PILL_MIN_W;
+        let pill_w = (rest - chips_w - if spindle_badge { badge } else { 0.0 }).clamp(PILL_FLOOR_W, PILL_TEXT_W);
+        LeftFit { pill_w, fold_chips, spindle_badge }
+    }
+
     /// Status dot plus "target · firmware"; its menu holds Disconnect. When
     /// not connected it opens the machine panel, where the connect card is.
-    fn connection_pill(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>) {
+    /// `width` is the pill's width (see `fit_left`).
+    fn connection_pill(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>, width: f32) {
         let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
         let (r, _) = ui.allocate_exact_size(vec2(LINK_DOT, LINK_DOT), egui::Sense::hover());
         ui.painter().circle_filled(r.center(), LINK_DOT_R, if connected.is_some() { T.ok } else { T.dim });
@@ -162,11 +261,11 @@ impl App {
         let text = if fw.trim().is_empty() { target.clone() } else { format!("{target} · {}", fw.trim()) };
         let job_on = gate::job_active(m);
         ui.scope(|ui| {
-            ui.set_max_width(PILL_TEXT_W);
+            ui.set_max_width(width);
             // Always this wide, so the bar never shifts when the text
             // changes; a long target or firmware string ends in "…" and the
             // tooltip has it all.
-            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate().min_size(vec2(PILL_TEXT_W, 0.0));
+            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate().min_size(vec2(width, 0.0));
             let r = ui_kit::tip(ui.add(b), format!("{text}\nOpen for Disconnect"));
             egui::Popup::menu(&r).show(|ui| {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
@@ -215,23 +314,52 @@ impl App {
         }
     }
 
-    /// Rotary and agent warnings; each opens the page that changes it.
-    fn chips(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>, status: &Option<Value>) {
+    /// Rotary and agent warnings that are on now.
+    fn chip_list(&self, m: &Option<MachineState>, status: &Option<Value>) -> Vec<Chip> {
         let cfg = self.cfg();
+        let mut out = Vec::new();
         if let Some(m) = m.as_ref().filter(|_| cfg["rotary"]["enabled"].as_bool().unwrap_or(false)) {
             let port = if rotary::y_port_active(&cfg, m) { "Y port" } else { "A axis" };
-            let r = chip_btn(ui, &format!("Rotary on · {port}"), T.warn);
-            if ui_kit::tip(r, "Rotary mode is on. Open the Rotary page").clicked() {
-                self.panel_hidden = false;
-                self.switch_tab(Tab::Tools);
-                self.tool_page = "Rotary";
-            }
+            out.push(Chip { text: format!("Rotary on · {port}"), tip: "Rotary mode is on. Open the Rotary page", opens: ChipPage::Rotary });
         }
         let ask = status.as_ref().and_then(|s| s["policy"]["agent_confirm_motion"].as_bool()).unwrap_or(true);
         if !ask {
-            let r = chip_btn(ui, "Agents may move", T.warn);
-            if ui_kit::tip(r, "Agents can move the machine without asking. Open Settings › Safety").clicked() {
-                self.panel_hidden = false;
+            out.push(Chip { text: "Agents may move".into(), tip: "Agents can move the machine without asking. Open Settings › Safety", opens: ChipPage::Safety });
+        }
+        out
+    }
+
+    /// The warning chips; each opens the page that changes it. Folded,
+    /// one "N warnings" chip lists them in its menu.
+    fn chips(&mut self, ui: &mut egui::Ui, chips: Vec<Chip>, fold: bool) {
+        if !fold {
+            for c in &chips {
+                if ui_kit::tip(chip_btn(ui, &c.text, T.warn), c.tip).clicked() {
+                    self.open_chip_page(c.opens);
+                }
+            }
+            return;
+        }
+        let names: Vec<&str> = chips.iter().map(|c| c.text.as_str()).collect();
+        let r = ui_kit::tip(chip_btn(ui, &fold_text(chips.len()), T.warn), format!("{}\nOpen for the pages that change them", names.join("\n")));
+        egui::Popup::menu(&r).show(|ui| {
+            for c in &chips {
+                if ui_kit::tip(chip_btn(ui, &c.text, T.warn), c.tip).clicked() {
+                    self.open_chip_page(c.opens);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn open_chip_page(&mut self, page: ChipPage) {
+        self.panel_hidden = false;
+        match page {
+            ChipPage::Rotary => {
+                self.switch_tab(Tab::Tools);
+                self.tool_page = "Rotary";
+            }
+            ChipPage::Safety => {
                 self.switch_tab(Tab::Settings);
                 if self.tab == Tab::Settings {
                     self.settings_page = "Safety";
@@ -240,23 +368,20 @@ impl App {
         }
     }
 
-    fn home_and_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+    fn home_and_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState, spindle_badge: bool) {
         // Kept apart from the often-clicked connection pill: one click homes.
         ui.add_space(space::L);
-        // Homing is how an alarm 11 is cleared, so it stays allowed in alarm.
-        let alarm = m.status.state == "Alarm" && !gate::job_active(m);
-        let g = gate::machine_free(m);
-        let needs_home = alarm && m.alarm.as_ref().is_some_and(|a| a.code == 11);
-        let r = tone_btn(ui, "Home", if needs_home { Tone::Primary } else { Tone::Neutral }, g.allowed() || alarm);
-        let r = if alarm { r } else { g.explain(r) };
-        if r.clicked() {
+        // Homing clears the alarms it can clear (`gate::can_home`), so it
+        // stays allowed in those (L-8).
+        let g = gate::can_home(m);
+        let needs_home = m.status.state == "Alarm" && g.allowed();
+        let r = tone_btn(ui, "Home", if needs_home { Tone::Primary } else { Tone::Neutral }, g.allowed());
+        if g.explain(r).clicked() {
             self.be.call("home", json!({}));
         }
         let a = &m.status.accessories;
-        if a.spindle_cw || a.spindle_ccw {
-            let laser = m.settings.get(&32).is_some_and(|v| v == "1");
-            let what = if laser { "Laser" } else { "Spindle" };
-            ui_kit::badge(ui, &format!("{what} {:.0}", m.status.spindle_rpm), T.warn);
+        if spindle_badge && (a.spindle_cw || a.spindle_ccw) {
+            ui_kit::badge(ui, &spindle_badge_text(m), T.warn);
         }
     }
 
@@ -270,9 +395,12 @@ impl App {
     /// backdrop, where the cursor of `ui` is, and keeps its room in `ui`. A
     /// modal dialog blocks clicks to everything under it; Stop job and Stop
     /// now must never be under it.
-    fn safety_overlay(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, id: &str, m: &Option<MachineState>, size: egui::Vec2) {
+    ///
+    /// The cluster's right edge is at `right`, so its buttons sit in the
+    /// same place in every state, whatever the state pill says (UX-M1).
+    fn safety_overlay(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, id: &str, m: &Option<MachineState>, size: egui::Vec2, right: f32) {
         let row = ui.max_rect();
-        let at = egui::pos2(ui.cursor().min.x, row.center().y - size.y / 2.0);
+        let at = egui::pos2(right - cluster_w(size), row.center().y - size.y / 2.0);
         let spacing = ui.spacing().clone();
         let r = egui::Area::new(Id::unique(("safety_overlay", id)))
             .order(Order::Tooltip)
@@ -285,9 +413,10 @@ impl App {
         ui.allocate_exact_size(r.inner.size(), egui::Sense::hover());
     }
 
-    /// Hold ⇄ Resume, Stop job (only while a job is active), a 16 px gap,
-    /// then Stop now – the same order in every state and layout. In Shop
-    /// floor each label has its key chord under it.
+    /// Hold ⇄ Resume, Stop job (only while a job is active; its slot is
+    /// kept empty otherwise, so Hold never moves into it), a 16 px gap, then
+    /// Stop now – the same order and places in every state and layout. In
+    /// Shop floor each label has its key chord under it.
     pub(super) fn safety_cluster(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>, size: egui::Vec2) {
         let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
         let st = connected.map(|m| m.status.state.as_str()).unwrap_or("");
@@ -299,7 +428,7 @@ impl App {
             (keys(&["hold_toggle"]), keys(&["hold_toggle", "cycle_start"]), keys(&["hold_toggle", "feed_hold"]), keys(&["job_stop"]), keys(&["soft_reset"]));
         // Hold or Resume (Continue job at a tool change): the same branch as
         // the run row and the keys, all through `resume`.
-        let go_on = connected.map(|m| (m, self.go_on(m)));
+        let go_on = connected.map(|m| (m, self.go_on_shown(m)));
         match go_on {
             Some((m, GoOn::ToolChange(g))) => {
                 let r = g.explain(tone_btn_hint(ui, "Continue job", k_toggle.as_deref(), Tone::Ok, g.allowed(), size)).on_hover_text("Leave the tool change and go on with the job");
@@ -335,16 +464,18 @@ impl App {
                 }
             }
         }
+        // At least `space::M` between Hold and Stop job: a slip must not
+        // end the job.
+        ui.add_space((space::M - gap).max(0.0));
         if let Some(m) = connected.filter(|m| gate::job_active(m)) {
-            // At least `space::M` between Hold and Stop job: a slip must not
-            // end the job.
-            ui.add_space((space::M - gap).max(0.0));
             let stopping = m.job.state == JobState::Stopping;
             let r = tone_btn_hint(ui, "Stop job", k_stop.as_deref(), Tone::Danger, !stopping, size);
             let r = if stopping { ui_kit::tip(r, "The job is stopping") } else { r.on_hover_text("Stop the job and lift clear") };
             if r.clicked() {
                 self.be.call("job_stop", json!({}));
             }
+        } else {
+            ui.allocate_exact_size(size, egui::Sense::hover());
         }
         ui.add_space((space::L - gap).max(0.0));
         let loud = matches!(st, "Alarm" | "Door");
@@ -479,7 +610,8 @@ impl App {
                     let h = ACTION_BTN_H.min(rect.height() - 2.0 * space::XS);
                     let size = vec2(metrics::current().safety_btn.x, h);
                     let mut w = self.action_right_w;
-                    right_group(ui, &mut w, |ui| self.safety_overlay(ctx, ui, "action_safety", m, size));
+                    let right = ui.max_rect().right();
+                    right_group(ui, &mut w, |ui| self.safety_overlay(ctx, ui, "action_safety", m, size, right));
                     self.action_right_w = w;
                 });
             });
@@ -646,7 +778,9 @@ impl App {
     /// Distance mode: big percent, time left and Hold / Stop job, centred
     /// in the view, readable from across the shop.
     pub(super) fn distance_overlay(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
-        let Some(m) = m.as_ref().filter(|m| self.big_progress && matches!(m.job.state, JobState::Running | JobState::Paused)) else { return };
+        // At a tool change the card's steps sit in the view: the overlay
+        // would cover them (UX-M9); the top bar keeps Hold and Stop job.
+        let Some(m) = m.as_ref().filter(|m| self.big_progress && matches!(m.job.state, JobState::Running | JobState::Paused) && !self.tc_steps_shown(m)) else { return };
         let (left, right) = self.view_column();
         let at = egui::pos2((left + right) / 2.0, self.rects.view.center().y);
         let frame = theme::card_frame().shadow(elevation::e2()).inner_margin(egui::Margin::same(space::L as i8));
@@ -663,7 +797,7 @@ impl App {
                         let size = vec2(metrics::current().safety_btn.x, DISTANCE_BTN_H);
                         // The same go-on as the top bar: Resume after a
                         // pause or a feed hold, Continue at a tool change.
-                        match self.go_on(m) {
+                        match self.go_on_shown(m) {
                             GoOn::Nothing => {
                                 if tone_btn_sized(ui, "Hold", Tone::Warn, true, size).clicked() {
                                     self.hold();
@@ -683,7 +817,7 @@ impl App {
                         }
                     });
                     // After a rejected line, the skip question shows here too.
-                    if let (true, GoOn::Skip { line, .. }) = (self.skip_ask, self.go_on(m)) {
+                    if let GoOn::Skip { line, .. } = self.go_on(m).filter_skip(self.skip_ask) {
                         ui.add_space(space::S);
                         ui.label(RichText::new(format!("Skip line {line}? The next moves run without it.")).color(T.warn));
                         ui.horizontal(|ui| {
@@ -691,7 +825,7 @@ impl App {
                                 self.skip_line(m);
                             }
                             if ui_kit::btn_sm(ui, "Cancel", true).clicked() {
-                                self.skip_ask = false;
+                                self.skip_ask = None;
                             }
                         });
                     }

@@ -36,5 +36,5 @@ CheckBox "Require homing before a run" [208 580 392 608] not on
 CheckBox "Block runs that leave the machine travel" [208 648 460 676] on
 CheckBox "Stop jogs at the machine travel" [208 764 406 792] on
 CheckBox "Ask before setting work zero" [208 832 392 860] not on
-Button "Hold" [550 814 662 870]
+Button "Hold" [426 814 538 870]
 Button "Stop now" [678 814 790 870]

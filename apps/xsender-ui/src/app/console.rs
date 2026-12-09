@@ -234,8 +234,15 @@ impl App {
             }
             let send_btn = outline_btn(ui, None, "Send", "Send", T.accent, vec2(SEND_W, h), g.connected);
             let send_btn = if g.connected { ui_kit::tip(send_btn, "Send the line (Enter)") } else { ui_kit::tip(send_btn, "Connect first") };
-            let send = send_btn.clicked() || (g.connected && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let send = send_btn.clicked() || (g.connected && enter);
             let line = self.console_input.trim().to_string();
+            // Enter keeps the line focused even when nothing is sent (an
+            // empty line, or no machine): text typed on afterwards must
+            // not land on the shortcuts ("G0 F500" → Shift+F, UX-M10).
+            if enter {
+                r.request_focus();
+            }
             if send && !line.is_empty() {
                 self.console_send(&line, g);
                 if self.console_hist.last() != Some(&line) {

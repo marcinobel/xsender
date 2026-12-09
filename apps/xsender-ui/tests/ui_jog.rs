@@ -395,3 +395,16 @@ fn jog_pad_hold_to_jog_and_motion_keys_are_locked_while_the_machine_is_busy() {
         }
     }
 }
+
+#[test]
+fn stop_jog_has_room_around_it() {
+    // The direction keys stay live during a jog: missing Stop jog by a few
+    // pixels must not start another one (UX-M8).
+    let h = h();
+    let stop = h.get_by_label("Stop jog").rect();
+    for k in ["Jog X minus", "Jog X plus", "Jog Y plus", "Jog Y minus"] {
+        let r = h.get_by_label(k).rect();
+        let gap = (r.min.x - stop.max.x).max(stop.min.x - r.max.x).max(r.min.y - stop.max.y).max(stop.min.y - r.max.y);
+        assert!(gap >= 12.0 - 0.5, "{k} is {gap} px from Stop jog");
+    }
+}

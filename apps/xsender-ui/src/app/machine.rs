@@ -7,14 +7,17 @@ use crate::theme::{space, Tone, T};
 use crate::ui_kit;
 use egui::{vec2, RichText};
 use serde_json::json;
-use xsender_core::state::{ConnState, MachineState};
+use xsender_core::state::MachineState;
 
 impl App {
     pub(super) fn settings_machine(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let cfg = self.cfg();
         let current = cfg["machine_profile"].as_str().unwrap_or("generic").to_string();
         let profiles = xsender_core::profiles::all();
-        let idle = m.connection.state == ConnState::Connected && m.status.state == "Idle";
+        // Firmware writes need a quiet machine: not during a paused job
+        // either, where the controller reads Idle but the rest of the job
+        // would run with the new steps and rates.
+        let write = gate::machine_quiet(m);
         let rotary_on = cfg["rotary"]["enabled"].as_bool().unwrap_or(false);
         let travel = match (m.setting_f64(130), m.setting_f64(131), m.setting_f64(132)) {
             (Some(x), Some(y), Some(z)) => Some([x, y, z]),
@@ -48,7 +51,7 @@ impl App {
         if !self.searching()
             && let Some(p) = profiles.iter().find(|p| p.id == current)
         {
-            self.profile_details(ui, p, idle);
+            self.profile_details(ui, p, &write);
         }
 
         self.settings_group(ui, "Motors and moves", |me, ui| {
@@ -104,7 +107,7 @@ impl App {
 
     /// The chosen profile: work area, rotary, notes and the firmware values
     /// it can write (after a confirm).
-    fn profile_details(&mut self, ui: &mut egui::Ui, p: &xsender_core::profiles::MachineProfile, idle: bool) {
+    fn profile_details(&mut self, ui: &mut egui::Ui, p: &xsender_core::profiles::MachineProfile, write: &gate::Gate) {
         crate::theme::section(ui, p.name);
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             ui.label(RichText::new(p.controller).small());
@@ -132,8 +135,11 @@ impl App {
                     }
                 });
                 if !self.profile_confirm {
-                    if super::btn(ui, "Write these firmware values…", idle) {
+                    if super::control::gated_btn(ui, "Write these firmware values…", write).clicked() {
                         self.profile_confirm = true;
+                    }
+                    if !write.allowed() {
+                        ui_kit::off_line(ui, "Writing firmware values is off", write.reason());
                     }
                 } else {
                     ui_kit::inset(ui, Tone::Warn, |ui| {
@@ -143,7 +149,7 @@ impl App {
                                 self.profile_confirm = false;
                             }
                             ui.add_space(space::M);
-                            if super::btn(ui, "Write now", idle) {
+                            if super::control::gated_btn(ui, "Write now", write).clicked() {
                                 self.be.call_toast("machine_profile_set", json!({ "id": p.id, "apply_settings": true }), "Firmware values written");
                                 self.profile_confirm = false;
                             }

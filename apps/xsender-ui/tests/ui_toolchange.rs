@@ -22,6 +22,33 @@ fn paused(steps: Value, done: Value) -> egui_kittest::Harness<'static, xsender_u
     h
 }
 
+/// A tool change with a strategy named by the helper, on a program that
+/// sets `modes` ("G21 G90", "G20 G90", …) before its M6 on line 3.
+fn paused_with(strategy: &str, modes: &str, done: Value, spindle_on: bool) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 4;
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 3 });
+    if spindle_on {
+        m.status.accessories.spindle_cw = true;
+        m.status.spindle_rpm = 12000.0;
+    }
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    let text = format!("{modes}\nM3 S12000\nT2 M6\nG0 X1\n");
+    h.state().be.shared.lock().unwrap().slots.insert("canned:file_text".into(), json!({ "text": text, "revision": 7 }));
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 4 } });
+    set_status(&mut h, st);
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        let t = json!({ "active": true, "tool": 2, "line": 3, "count": 1, "strategy": strategy, "steps": ["change"], "done": done });
+        s.slots.insert("canned:toolchange_status".into(), t.clone());
+        s.slots.insert("tc".into(), t);
+    }
+    h.run_steps(4);
+    h
+}
+
 fn canned(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, steps: Value, done: Value) {
     {
         let mut s = h.state().be.shared.lock().unwrap();
@@ -57,7 +84,7 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     h.run_steps(2);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_initial" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location"]));
-    h.get_by_label("Put in tool T2. Keep hands clear while the machine moves.");
+    h.get_by_label("The spindle is off. Put in tool T2, then press I changed the tool.");
     h.get_by_label("2 of 4 steps done");
     // The step before can be done again.
     h.get_by_label("Redo previous step").click();
@@ -245,4 +272,123 @@ fn a_first_tool_choice_keeps_continue_shut() {
     get_within(&h, "Tool change card", "Continue job").click();
     h.run_steps(2);
     assert!(calls(&h, "toolchange_continue").is_empty());
+}
+
+#[test]
+fn the_change_step_waits_for_the_spindle_to_stop() {
+    // Pause does not stop the spindle itself: hands must not go in while
+    // it turns (UX-H2).
+    let mut h = paused_with("pause", "G21 G90", json!([]), true);
+    h.get_by_label_contains("The spindle is on. Stop it before you put in tool T2.");
+    let changed = get_within(&h, "Tool change card", "I changed the tool");
+    assert!(changed.accesskit_node().is_disabled(), "I changed the tool waits for the spindle");
+    changed.click();
+    h.run_steps(2);
+    assert!(calls(&h, "toolchange_step").is_empty());
+    get_within(&h, "Tool change card", "Stop spindle").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "spindle"), json!({ "state": "off" }), "M5 at once: the job is paused, not running");
+    // Spindle off: the step opens.
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 4;
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 3 });
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 4 } });
+    set_status(&mut h, st);
+    h.get_by_label("The spindle is off. Put in tool T2, then press I changed the tool.");
+    get_within(&h, "Tool change card", "I changed the tool").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "change" }));
+}
+
+#[test]
+fn pause_and_code_say_what_continue_does_and_offer_set_z() {
+    for (strategy, says) in [
+        ("pause", "The job goes on from where the tool is now, with the spindle as it is now. Set Z for the new tool first."),
+        ("code", "Your after-change code runs, then the job goes on from where the tool is then, with the spindle as it is. Set Z for the new tool first."),
+    ] {
+        let mut h = paused_with(strategy, "G21 G90", json!(["change"]), false);
+        // Never "goes back to where it stopped": these strategies do not (UX-H1).
+        assert!(h.query_by_label("The job goes back to where it stopped and goes on.").is_none(), "{strategy}");
+        h.get_by_label(says);
+        get_within(&h, "Tool change card", "Set Z for the new tool");
+        get_within(&h, "Tool change card", "Probe the work surface").click();
+        h.run_steps(2);
+        assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_plate" }), "{strategy}");
+        get_within(&h, "Tool change card", "Zero Z here (paper method)").click();
+        h.run_steps(2);
+        assert_eq!(last(&h, "toolchange_step"), json!({ "step": "zero_here" }), "{strategy}");
+    }
+    // The re-zero strategies keep their own steps and text.
+    let h = paused_with("standard", "G21 G90", json!(["change"]), false);
+    h.get_by_label("The job goes back to where it stopped and goes on.");
+    assert!(h.query_by_label("Set Z for the new tool").is_none());
+}
+
+#[test]
+fn an_inch_job_never_probes_at_a_pause_tool_change() {
+    // Probing switches the controller to mm (G21) and Pause does not put
+    // G20 back: the rest of the job would run 25.4 times too large.
+    let mut h = paused_with("pause", "G20 G90", json!(["change"]), false);
+    let plate = get_within(&h, "Tool change card", "Probe the work surface");
+    assert!(plate.accesskit_node().is_disabled(), "the plate is off for an inch job");
+    plate.click();
+    h.run_steps(2);
+    assert!(calls(&h, "toolchange_step").is_empty());
+    h.get_by_label_contains("The plate is off: this job works in inches");
+    // Zero by hand stays.
+    get_within(&h, "Tool change card", "Zero Z here (paper method)").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "zero_here" }));
+    // The Probe tab follows the same rule.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Probe…").accesskit_node().is_disabled());
+    // A job in relative mode too: probing ends in G90.
+    let h = paused_with("pause", "G21 G91", json!(["change"]), false);
+    assert!(get_within(&h, "Tool change card", "Probe the work surface").accesskit_node().is_disabled());
+    h.get_by_label_contains("relative mode (G91)");
+}
+
+#[test]
+fn the_probe_tab_sets_z_at_a_tool_change() {
+    // Setting Z for the new tool is part of the change: the Probe tab's Z
+    // routine works there (UX-H1); X and Y may not change (UX-H3).
+    let mut h = paused_with("pause", "G21 G90", json!(["change"]), false);
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
+    h.run_steps(3);
+    assert!(!h.get_by_label("Probe…").accesskit_node().is_disabled(), "Z probing is open at a tool change");
+    h.get_by_label("XYZ").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Probe…").accesskit_node().is_disabled(), "XYZ would move X and Y zero");
+    h.get_by_label_contains("choose the Z routine");
+}
+
+#[test]
+fn an_answer_for_another_tool_change_is_not_reused() {
+    // "Skip the steps…" asked at T2 must not carry over to the next change
+    // (L-1), and Hide steps opens again for a new change (L-2).
+    let mut h = paused(json!(["change", "set_z"]), json!(["change"]));
+    h.get_by_label("Skip the steps…").click();
+    h.run_steps(2);
+    h.get_by_label("Go on anyway");
+    h.get_by_label("Hide steps").click();
+    h.run_steps(2);
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 20;
+    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 3, line: 15 });
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
+    set_status(&mut h, st);
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        let t = json!({ "active": true, "tool": 3, "line": 15, "steps": ["change", "set_z"], "done": ["change"] });
+        s.slots.insert("canned:toolchange_status".into(), t.clone());
+        s.slots.insert("tc".into(), t);
+    }
+    h.run_steps(4);
+    get_within(&h, "Tool change card", "Continue job");
+    assert!(h.query_by_label("Go on anyway").is_none(), "the T2 answer does not open T3's skip");
 }

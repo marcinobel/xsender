@@ -7,7 +7,10 @@
 //!   which stay with the text box while typing. The hold toggle gets this
 //!   only for its hold half: resuming goes through the normal checks.
 //! - Other shortcuts wait while a text box has the keyboard or a dialog is
-//!   open.
+//!   open. Chords without Ctrl, Alt or Cmd (letters, Shift+letter) also
+//!   wait for `TYPED_GRACE` after a text box lets go of the keyboard, so
+//!   "G0 F500" typed just after leaving the console cannot fire Shift+F
+//!   (pause and view keys excepted: they change nothing on the machine).
 //! - Escape belongs to an open menu, dialog or focused control first. A bare
 //!   Escape stops the job only when pressed twice within a second.
 //! - A bare Space or Enter belongs to the focused control – except Space
@@ -34,11 +37,17 @@ const SAFETY_ACTIONS: [&str; 4] = ["feed_hold", "hold_toggle", "soft_reset", "jo
 const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
 /// The toast after the first Escape.
 pub const ESCAPE_AGAIN_TEXT: &str = "Press Escape again to stop the job";
+/// The key hint for a bare Escape on Stop job: it needs two presses.
+pub const ESCAPE_TWICE_HINT: &str = "Esc ×2";
+/// How long after a text box had the keyboard typed-looking chords wait.
+pub const TYPED_GRACE: Duration = Duration::from_millis(1500);
 
 /// Where the keyboard is this frame, for deciding which shortcuts may run.
 struct KeyContext {
     /// A text box has (or just had) the keyboard.
     typing: bool,
+    /// A text box had the keyboard less than `TYPED_GRACE` ago.
+    typed_recently: bool,
     /// Any control has (or just had) the keyboard focus.
     focus: bool,
     /// A modal dialog is open.
@@ -61,6 +70,13 @@ fn deliberate(want: Modifiers, key: Key) -> bool {
 /// Windows and Linux, Cmd on macOS), which belongs to a text box.
 fn text_editing(mods: Modifiers, key: Key) -> bool {
     mods.command && matches!(key, Key::X | Key::C | Key::V | Key::A | Key::Z | Key::Y)
+}
+
+/// A key that types a character (a letter, digit, punctuation or Space), so
+/// with no modifier or only Shift it may be text meant for a text box.
+fn typeable(key: Key) -> bool {
+    let s = key.symbol_or_name();
+    matches!(key, Key::Space | Key::Minus) || (s.chars().count() == 1 && s.is_ascii())
 }
 
 /// Takes a pressed key out of this frame's input, so the focused control
@@ -92,10 +108,11 @@ impl App {
         let disabled: Vec<String> = serde_json::from_value(cfg["shortcuts_disabled"].clone()).unwrap_or_default();
         let kc = KeyContext {
             typing: ctx.text_edit_focused() || self.typing,
+            typed_recently: self.typed_until.is_some_and(|t| Instant::now() < t),
             focus: ctx.memory(|mem| mem.focused().is_some()) || self.focus_last,
-            modal: ctx.memory(|mem| mem.top_modal_layer().is_some()) || self.confirm_zero.is_some() || self.run_from_confirm,
+            modal: ctx.memory(|mem| mem.top_modal_layer().is_some()) || self.confirm_zero.is_some() || self.run_from_confirm || self.spindle_stop_ask,
             overlay: egui::Popup::is_any_open(ctx) || self.notices_open || self.editor.is_some() || self.key_map_open,
-            resumes: m.as_ref().is_some_and(|m| !matches!(self.go_on(m), GoOn::Nothing)),
+            resumes: m.as_ref().is_some_and(|m| self.toggle_resumes(m)),
             running: m.as_ref().is_some_and(|m| m.job.state == JobState::Running),
         };
         let pressed: Vec<(Key, Modifiers)> = ctx.input(|i| {
@@ -146,7 +163,9 @@ impl App {
             };
             let (want, key) = keymap::parse_chord(&chord)?;
             let runs = enabled || (SAFETY_ACTIONS.contains(action) && deliberate(want, key));
-            runs.then(|| keymap::format_chord(want, key))
+            // A bare Escape stops the job only on a second press.
+            let twice = *action == "job_stop" && key == Key::Escape && !want.any();
+            runs.then(|| if twice { ESCAPE_TWICE_HINT.to_string() } else { keymap::format_chord(want, key) })
         })
     }
 
@@ -158,6 +177,12 @@ impl App {
         let strong_safety = SAFETY_ACTIONS.contains(&action) && deliberate(want, key) && holds;
         if !strong_safety {
             if kc.typing || !loaded {
+                return false;
+            }
+            // Text typed just after leaving a text box. Pausing and the
+            // view change nothing on the machine, so they need no wait.
+            let harmless = action == "job_pause" || action.starts_with("view_");
+            if kc.typed_recently && !harmless && typeable(key) && !(want.ctrl || want.alt || want.command || want.mac_cmd) {
                 return false;
             }
             // The on/off toggle itself always works.
@@ -265,13 +290,18 @@ impl App {
                 self.probe_confirm = true;
             }
             "probe_confirm" => {
-                // The same start as the button, so the result card and its
-                // Undo belong to this probe.
+                // The same start and checks as the button, so the result
+                // card and its Undo belong to this probe.
                 if let Some(m) = m.as_ref().filter(|_| self.probe_confirm && self.tab == Tab::Probe)
-                    && self.gated(free())
+                    && self.gated(self.probe_gate(m))
                 {
-                    self.probe_confirm = false;
-                    self.start_probe(m);
+                    if self.probe_circuit_ok() || self.probe_untested_ask {
+                        self.probe_confirm = false;
+                        self.probe_untested_ask = false;
+                        self.start_probe(m);
+                    } else {
+                        self.refuse(super::probe::UNTESTED);
+                    }
                 }
             }
             "jog_stop" => {
@@ -308,9 +338,9 @@ impl App {
             }
             "goto_zero_a" if self.gated(free()) => call(self, "console_send", json!({ "line": "G90 G0 A0" })),
             "home" => {
-                // Homing is how an alarm is cleared, so it stays allowed there.
-                let alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm" && !gate::job_active(m));
-                if alarm || self.gated(free()) {
+                // Homing clears some alarms; the same rule as every Home button.
+                let g = m.as_ref().map(gate::can_home).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                if self.gated(g) {
                     call(self, "home", json!({}));
                 }
             }
@@ -318,7 +348,15 @@ impl App {
             "soft_reset" => call(self, "soft_reset", json!({})),
             "status_report" => self.be.fetch("status_full", "status_full", json!({})),
             "feed_hold" => self.hold(),
-            "cycle_start" => call(self, "cycle_start", json!({})),
+            "cycle_start" => {
+                // A paused job, a tool change or a rejected line goes on only
+                // through the one resume function and its checks; cycle start
+                // is sent only when nothing is paused.
+                match m.as_ref() {
+                    Some(m) if self.toggle_resumes(m) => self.resume_key(m),
+                    _ => call(self, "cycle_start", json!({})),
+                }
+            }
             "job_run" => {
                 if let Some(m) = m.as_ref()
                     && self.gated(self.run_gate(m))
@@ -347,7 +385,7 @@ impl App {
             }
             "spindle_cw" if self.gated(free()) => call(self, "spindle", json!({ "state": "cw", "rpm": self.rpm })),
             "spindle_ccw" if self.gated(free()) => call(self, "spindle", json!({ "state": "ccw", "rpm": self.rpm })),
-            "spindle_off" => call(self, "spindle", json!({ "state": "off" })),
+            "spindle_off" => self.stop_spindle_request(m.as_ref()),
             "coolant_mist" => call(self, "coolant", json!({ "mist": true })),
             "coolant_flood" => call(self, "coolant", json!({ "flood": true })),
             "coolant_off" => call(self, "coolant", json!({ "flood": false, "mist": false })),
@@ -355,7 +393,7 @@ impl App {
                 // One key for hold and go on, for jobs, jogs and manual
                 // moves: exactly one call – resume what is paused, else hold.
                 match m.as_ref() {
-                    Some(m) if !matches!(self.go_on(m), GoOn::Nothing) => self.resume_key(m),
+                    Some(m) if self.toggle_resumes(m) => self.resume_key(m),
                     _ => self.hold(),
                 }
             }
@@ -414,6 +452,13 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The hold toggle would resume now: something is paused and nothing
+    /// moves. While a jog or a move runs it holds, even during a paused job
+    /// (a jog at a tool change).
+    pub(super) fn toggle_resumes(&self, m: &MachineState) -> bool {
+        !gate::moving(m) && !matches!(self.go_on(m), GoOn::Nothing)
     }
 
     /// Resumes from the keyboard through the one resume function; when it

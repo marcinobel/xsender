@@ -96,47 +96,45 @@ pub(super) fn blocking_text(n: usize) -> String {
     if n == 1 { "1 problem blocks the run".into() } else { format!("{n} problems block the run") }
 }
 
-/// What the program set before `line` (1-based): units, work offset,
-/// spindle and tool, as far as the G-code says. Comments are skipped.
-fn state_before(lines: &[String], line: usize) -> String {
-    let (mut units, mut wcs, mut spindle, mut rpm, mut tool) = (None, None, None, None, None);
-    for l in lines.iter().take(line.saturating_sub(1)) {
-        let code = l.split(';').next().unwrap_or("");
-        let mut clean = String::new();
-        let mut depth = 0;
-        for c in code.chars() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = (depth - 1).max(0),
-                c if depth == 0 => clean.push(c.to_ascii_uppercase()),
-                _ => {}
-            }
-        }
-        for w in clean.split_whitespace() {
-            match w {
-                "G20" => units = Some("inch (G20)"),
-                "G21" => units = Some("mm (G21)"),
-                "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => wcs = Some(w.to_string()),
-                "M3" | "M03" => spindle = Some("on, clockwise"),
-                "M4" | "M04" => spindle = Some("on, counter-clockwise"),
-                "M5" | "M05" => spindle = Some("off"),
-                _ if w.starts_with('S') => rpm = w[1..].parse::<f64>().ok().or(rpm),
-                _ if w.starts_with('T') => tool = Some(w.to_string()),
-                _ => {}
-            }
-        }
-    }
-    let spindle = match (spindle, rpm) {
-        (Some(s @ ("on, clockwise" | "on, counter-clockwise")), Some(r)) => format!("{s} at {r:.0} rpm"),
-        (Some(s), _) => s.to_string(),
-        (None, _) => "not set".into(),
+/// Feed for the plunge when the program set none (the daemon's default).
+const RESTART_FEED: f64 = 200.0;
+
+/// What "Run from line N" does, read with the daemon's own G-code reader
+/// (`xsender_gcode::state_before_line`, which also reads compact words such
+/// as `M3S12000`) and in the order the daemon's `job_run` sends it: what
+/// the program set before `line` (1-based), then the moves before the line
+/// runs. `top` is the program's highest Z (mm), `safe` the safe height and
+/// `delay` the spindle delay (s), from the settings.
+pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, safe: f64, delay: f64) -> String {
+    use xsender_gcode::{fmt_num, SpindleDir, Units};
+    let (m, pos) = xsender_gcode::state_before_line(lines, line);
+    let units = if m.units == Units::Inch { "inch (G20)" } else { "mm (G21)" };
+    let tool = if m.tool > 0 { format!("T{}", m.tool) } else { "not set".into() };
+    let dir = match m.spindle {
+        SpindleDir::Cw => Some("clockwise"),
+        SpindleDir::Ccw => Some("counter-clockwise"),
+        SpindleDir::Off => None,
     };
+    let spindle = dir.map_or_else(|| "off".to_string(), |d| format!("on, {d} at {:.0} rpm", m.speed));
+    let mut steps = vec![format!("lift to Z{}", fmt_num(top.unwrap_or(5.0).max(safe))), format!("go to X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1]))];
+    if let Some(d) = dir {
+        steps.push(format!("start the spindle {d} at {:.0} rpm", m.speed));
+    }
+    match (m.flood, m.mist) {
+        (true, true) => steps.push("turn on flood and mist coolant".into()),
+        (true, false) => steps.push("turn on flood coolant".into()),
+        (false, true) => steps.push("turn on mist coolant".into()),
+        _ => {}
+    }
+    if dir.is_some() && delay > 0.0 {
+        steps.push(format!("wait {} s", fmt_num(delay)));
+    }
+    let feed = if m.feed > 0.0 { m.feed } else { RESTART_FEED };
+    steps.push(format!("feed down to Z{} at {} mm/min", fmt_num(pos[2]), fmt_num(feed)));
     format!(
-        "units {} · work offset {} · spindle {} · tool {}",
-        units.unwrap_or("not set"),
-        wcs.as_deref().unwrap_or("not set"),
-        spindle,
-        tool.as_deref().unwrap_or("not set"),
+        "Before line {line} the program set: units {units} · work offset G{} · spindle {spindle} · tool {tool}.\n\nThen the machine will {} (work coordinates, mm), and the job goes on from line {line}. Check the tool is clear of the stock and clamps.",
+        53 + u32::from(m.wcs),
+        steps.join(", ")
     )
 }
 
@@ -230,6 +228,24 @@ impl App {
         d_slot.filter(|d| d.is_object() && !busy)
     }
 
+    /// The "Run from line N?" summary (see `run_from_summary`), read once
+    /// per line and program instead of every frame the dialog is open.
+    fn run_from_text(&mut self, n: usize) -> String {
+        let prog = self.program.clone();
+        let prog = prog.lock().unwrap();
+        let Some(p) = prog.as_ref() else { return "The program is still being read.".into() };
+        if let Some((line, rev, text)) = &self.run_from_text
+            && (*line, *rev) == (n, p.revision)
+        {
+            return text.clone();
+        }
+        let cfg = self.cfg();
+        let top = self.be.shared.lock().unwrap().status.as_ref().and_then(|s| s["file"]["info"]["bounds"]["max"][2].as_f64());
+        let text = run_from_summary(&p.lines, n, top, cfg["safe_height"].as_f64().unwrap_or(5.0), cfg["spindle_delay_s"].as_f64().unwrap_or(3.0));
+        self.run_from_text = Some((n, p.revision, text.clone()));
+        text
+    }
+
     /// Whether the tool-change card shows its steps (a tool-change pause,
     /// not folded with Hide steps).
     pub(super) fn tc_steps_shown(&self, m: &MachineState) -> bool {
@@ -283,15 +299,13 @@ impl App {
         }
         let Some(m) = m.as_ref().filter(|m| self.run_gate(m).allowed()) else {
             self.run_from_confirm = false;
+            self.run_from_text = None;
             return;
         };
         let n = self.start_line;
-        let before = self.program.lock().unwrap().as_ref().map(|p| state_before(&p.lines, n)).unwrap_or_else(|| "not read yet".into());
+        let before = self.run_from_text(n);
         let title = format!("Run from line {n}?");
-        let body = format!(
-            "The job skips lines 1 to {}. Before line {n} the program set: {before}.\n\nThe machine moves from where it is now – check the tool is clear of the stock.",
-            n - 1
-        );
+        let body = format!("The job skips lines 1 to {}. {before}", n - 1);
         let risky = format!("Start at line {n}");
         let c = Confirm { id: "run_from", title: &title, body: &body, safe: "Cancel", risky: &risky, risky_tone: Tone::Ok };
         match ui_kit::confirm_modal(ctx, &c) {
@@ -541,18 +555,17 @@ impl App {
     fn fit_fix(&mut self, ui: &mut egui::Ui, id: &str) {
         let m = self.frame_machine.clone();
         if matches!(id, "not_homed" | "alarm") {
-            // Homing clears an alarm, so it is offered there too – but only
-            // where the alarm banner offers it as well (alarm 11): after a
-            // limit (1, 2) the banner's next step is to unlock and jog away,
-            // and two different next steps would contradict each other.
-            let code = m.as_ref().filter(|m| m.status.state == "Alarm").and_then(|m| m.alarm.as_ref().map(|a| a.code));
-            if code.is_some_and(|c| c != 11) {
+            // Homing clears some alarms, so it is offered there too – but
+            // only where the alarm banner offers it as well (`can_home`):
+            // after a limit (1, 2) the banner's next step is to unlock and
+            // jog away, and two different next steps would contradict each
+            // other.
+            let in_alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm");
+            let g = m.as_ref().map(gate::can_home).unwrap_or_else(|| Gate::closed("Connect a machine first"));
+            if in_alarm && !g.allowed() {
                 ui.label(RichText::new("See the alarm banner").small().color(T.dim));
                 return;
             }
-            let alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm" && !gate::job_active(m));
-            let g = m.as_ref().map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
-            let g = if alarm { Gate::open() } else { g };
             if g.explain(ui_kit::btn_sm(ui, "Home now", g.allowed())).clicked() {
                 self.be.call("home", json!({}));
             }
@@ -582,8 +595,10 @@ impl App {
             (JobState::Paused, Some(PauseReason::Error { line, .. })) => Some(*line),
             _ => None,
         };
-        if rejected.is_none() {
-            self.skip_ask = false;
+        // The question belongs to its line: another rejected line (after a
+        // resume from elsewhere) starts over at the first step.
+        if self.skip_ask.is_some() && self.skip_ask != rejected {
+            self.skip_ask = None;
         }
         ui.horizontal_wrapped(|ui| {
             let gap = space::M - ui.spacing().item_spacing.x;
@@ -594,8 +609,8 @@ impl App {
                     let g = gate::can_resume(m);
                     let r = ui_kit::motion_btn(ui, "Skip this line and continue…", g.allowed());
                     let r = if g.allowed() { ui_kit::tip(r, format!("Leave line {line} out and go on")) } else { g.explain(r) };
-                    if !self.skip_ask && r.clicked() {
-                        self.skip_ask = true;
+                    if self.skip_ask.is_none() && r.clicked() {
+                        self.skip_ask = Some(line);
                     }
                 }
                 (JobState::Paused, None) => {
@@ -655,14 +670,14 @@ impl App {
                 ui_kit::off_line(ui, "Run is off", g.reason());
             }
         }
-        if let (true, Some(line)) = (self.skip_ask, rejected) {
+        if let Some(line) = rejected.filter(|l| self.skip_ask == Some(*l)) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("Skip line {line}? The next moves run without it.")).color(T.warn));
                 if tone_btn_lg(ui, "Yes, skip it", Tone::Warn, true).clicked() {
                     self.skip_line(m);
                 }
                 if ui_kit::btn_sm(ui, "Cancel", true).clicked() {
-                    self.skip_ask = false;
+                    self.skip_ask = None;
                 }
             });
         }
@@ -973,5 +988,39 @@ impl App {
         if open {
             self.editor = Some(ed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &str) -> Vec<String> {
+        xsender_gcode::split_lines(text)
+    }
+
+    #[test]
+    fn run_from_summary_reads_compact_gcode_and_lists_the_moves() {
+        // No spaces between words: the old space split saw no spindle and
+        // no units here (UX-M5, L-6).
+        let p = lines("G21G90G54\nT2M6\nM3S12000\nM8\nG0X10Y20Z5\nG1Z-1F600\nG1X30\nG1X40\n");
+        let s = run_from_summary(&p, 8, Some(5.0), 10.0, 3.0);
+        assert!(s.starts_with("Before line 8 the program set: units mm (G21) · work offset G54 · spindle on, clockwise at 12000 rpm · tool T2."), "{s}");
+        assert!(
+            s.contains("lift to Z10, go to X30 Y20, start the spindle clockwise at 12000 rpm, turn on flood coolant, wait 3 s, feed down to Z-1 at 600 mm/min"),
+            "{s}"
+        );
+        assert!(s.contains("the job goes on from line 8"), "{s}");
+    }
+
+    #[test]
+    fn run_from_summary_with_the_spindle_off_and_inches() {
+        let p = lines("G20G90\nG0X1Y1\nG1Z-0.1F10\nG1X2\n");
+        let s = run_from_summary(&p, 4, None, 0.0, 3.0);
+        assert!(s.contains("units inch (G20)"), "{s}");
+        assert!(s.contains("spindle off"), "{s}");
+        assert!(!s.contains("start the spindle") && !s.contains("wait"), "no spindle, no wait: {s}");
+        // Positions in mm (the daemon switches to G21 for the moves).
+        assert!(s.contains("go to X25.4 Y25.4"), "{s}");
     }
 }

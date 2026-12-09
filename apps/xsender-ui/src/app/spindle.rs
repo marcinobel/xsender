@@ -3,17 +3,62 @@
 use super::control::outline_btn;
 use super::{gate, App, Tab};
 use crate::theme::{layout as metrics, section, space, T};
-use crate::ui_kit::{self, icons::Icon};
+use crate::ui_kit::{self, icons::Icon, Choice, Confirm};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::protocol::Firmware;
-use xsender_core::state::{ConnState, MachineState};
+use xsender_core::state::{ConnState, JobState, MachineState};
 
 /// Laser off and the spindle's main buttons.
 const LASER_OFF_W: f32 = 96.0;
 const SPINDLE_BTN_W: f32 = 112.0;
 
+/// The laser mode ($32) is on.
+fn laser_mode(m: &MachineState) -> bool {
+    m.settings.get(&32).is_some_and(|v| v.trim() == "1")
+}
+
 impl App {
+    /// Stop spindle, from the panel or the key. While a job runs the feed
+    /// goes on after an M5, and a cutter that stops in the material can
+    /// break, so it asks first; otherwise (and for a laser) it stops at
+    /// once.
+    pub(super) fn stop_spindle_request(&mut self, m: Option<&MachineState>) {
+        if m.is_some_and(|m| m.job.state == JobState::Running && !laser_mode(m)) {
+            self.spindle_stop_ask = true;
+        } else {
+            self.be.call("spindle", json!({ "state": "off" }));
+        }
+    }
+
+    /// The "Stop the spindle during the job?" question; "Keep it on" has the
+    /// focus. It goes away by itself once the job no longer runs.
+    pub(super) fn spindle_stop_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        if !self.spindle_stop_ask {
+            return;
+        }
+        if !m.as_ref().is_some_and(|m| m.job.state == JobState::Running) {
+            self.spindle_stop_ask = false;
+            return;
+        }
+        let c = Confirm {
+            id: "spindle_stop",
+            title: "Stop the spindle while the job runs?",
+            body: "The job keeps feeding after the spindle stops, and a cutter that stops in the material can break. To stop safely, press Hold first, then stop the spindle.",
+            safe: "Keep it on",
+            risky: "Stop spindle",
+            risky_tone: crate::theme::Tone::Danger,
+        };
+        match ui_kit::confirm_modal(ctx, &c) {
+            Choice::Open => {}
+            Choice::Safe => self.spindle_stop_ask = false,
+            Choice::Risky => {
+                self.spindle_stop_ask = false;
+                self.be.call("spindle", json!({ "state": "off" }));
+            }
+        }
+    }
+
     pub(super) fn spindle_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let cfg = self.cfg();
         if !cfg["show_spindle"].as_bool().unwrap_or(true) {
@@ -23,7 +68,7 @@ impl App {
         // Turning the spindle or laser on, or switching between them, waits
         // until the machine is free; switching it off never does.
         let free = gate::machine_free(m);
-        let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
+        let laser = laser_mode(m);
         let max = m.settings.get(&30).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(24000.0);
         let min = m.settings.get(&31).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
         let a = &m.status.accessories;
@@ -114,8 +159,8 @@ impl App {
                 ui.add_space(space::M - ui.spacing().item_spacing.x);
                 let size = vec2(SPINDLE_BTN_W, metrics::current().control_h);
                 let r = outline_btn(ui, Some(Icon::Stop), "Stop spindle", "Stop spindle", T.err, size, connected);
-                if ui_kit::tip(r, "Spindle off (M5)").clicked() {
-                    self.be.call("spindle", json!({ "state": "off" }));
+                if ui_kit::tip(r, "Spindle off (M5); asks first while a job runs").clicked() {
+                    self.stop_spindle_request(Some(m));
                 }
             });
             if m.status.spindle_rpm > 0.0 {

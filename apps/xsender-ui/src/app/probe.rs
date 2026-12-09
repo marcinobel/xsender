@@ -100,6 +100,11 @@ fn probed_axes(kind: &str) -> &'static [usize] {
     }
 }
 
+/// Why probing waits for the second step without a circuit test.
+pub(super) const UNTESTED: &str = "Test the circuit first, or use \"Start without testing…\"";
+/// Thickest plate or puck the window takes (mm).
+const PLATE_MAX: f64 = 50.0;
+
 /// Slot with the status report count at the probe's answer.
 pub(super) const PROBE_SEQ: &str = "probe_result_seq";
 
@@ -111,6 +116,26 @@ pub(super) struct ProbeUndo {
 }
 
 impl App {
+    /// Whether probing may start now: a free machine, or a tool-change
+    /// pause with the controller idle – there only the Z routine (only Z
+    /// may change), and with Pause or Run code only for a job in mm (see
+    /// `toolchange::INCH_PROBE`).
+    pub(super) fn probe_gate(&self, m: &MachineState) -> gate::Gate {
+        let g = gate::can_probe(m);
+        if !g.allowed() || !gate::tool_change_pause(m) {
+            return g;
+        }
+        if self.probe_kind != "z" {
+            return gate::Gate::closed(format!("{} – choose the Z routine", gate::ONLY_Z_AT_TOOL_CHANGE));
+        }
+        self.tc_plate_gate(m)
+    }
+
+    /// The last circuit test (since the confirm step opened) touched.
+    pub(super) fn probe_circuit_ok(&self) -> bool {
+        self.be.shared.lock().unwrap().slots.get("probe_test").is_some_and(|t| t["triggered"].as_bool().unwrap_or(false))
+    }
+
     /// Arguments for `probe` / `probe_plan` from the tab's choices.
     fn probe_args(&self) -> Value {
         let mut a = json!({ "kind": self.probe_kind });
@@ -123,7 +148,7 @@ impl App {
 
     pub(super) fn tab_probe(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let connected = m.connection.state == ConnState::Connected;
-        let free = gate::machine_free(m);
+        let free = self.probe_gate(m);
         let cfg = self.cfg();
         let pc = cfg["probe"].clone();
         if !self.probe_corner_synced {
@@ -161,7 +186,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let l = ui.label("Tip diameter");
                     let mut t = pc["tip_diameter"].as_f64().unwrap_or(2.0);
-                    if ui.add(egui::DragValue::new(&mut t).range(0.1..=20.0).speed(0.05).suffix(" mm")).labelled_by(l.id).changed() {
+                    if ui.add(egui::DragValue::new(&mut t).range(0.1..=20.0).speed(0.0).suffix(" mm")).labelled_by(l.id).changed() {
                         self.cfg_set(json!({ "probe": { "tip_diameter": t } }));
                     }
                 });
@@ -173,25 +198,32 @@ impl App {
                             self.probe_bit = *d;
                         }
                     }
-                    ui.add(egui::DragValue::new(&mut self.probe_bit).range(0.1..=50.0).speed(0.05).suffix(" mm")).labelled_by(l.id);
+                    ui.add(egui::DragValue::new(&mut self.probe_bit).range(0.1..=50.0).speed(0.0).suffix(" mm")).labelled_by(l.id);
                 });
             }
         }
-        // Plate sizes.
-        ui.horizontal(|ui| {
-            let num = |ui: &mut egui::Ui, label: &str, key: &str, dflt: f64| {
+        // Plate sizes: typed, never dragged – a stray drag would silently
+        // move Z zero by the change. A value that is not the default says so.
+        let defaults = serde_json::to_value(xsender_core::config::ProbeConfig::default()).unwrap_or(Value::Null);
+        ui.horizontal_wrapped(|ui| {
+            let num = |ui: &mut egui::Ui, label: &str, key: &str, range: std::ops::RangeInclusive<f64>| {
                 let l = ui.label(RichText::new(label).text_style(egui::TextStyle::Small).color(T.dim));
+                let dflt = defaults[key].as_f64().unwrap_or(0.0);
                 let mut v = pc[key].as_f64().unwrap_or(dflt);
-                if ui.add(egui::DragValue::new(&mut v).range(-50.0..=100.0).speed(0.05).suffix(" mm")).labelled_by(l.id).changed() {
+                if ui.add(egui::DragValue::new(&mut v).range(range).speed(0.0).suffix(" mm")).labelled_by(l.id).changed() {
                     self.cfg_set(json!({ "probe": { key: v } }));
+                }
+                if (v - dflt).abs() > 1e-9 {
+                    let r = ui_kit::badge(ui, "changed", T.warn);
+                    ui_kit::tip(r, format!("{label} is not the default ({dflt} mm)"));
                 }
             };
             match plate.as_str() {
-                "probe3d" => num(ui, "Z offset", "z_offset", 0.0),
-                "z_only" => num(ui, "Puck height", "z_thickness", 15.0),
+                "probe3d" => num(ui, "Z offset", "z_offset", -PLATE_MAX..=PLATE_MAX),
+                "z_only" => num(ui, "Puck height", "z_thickness", 0.0..=PLATE_MAX),
                 _ => {
-                    num(ui, "Z thickness", "z_thickness", 15.0);
-                    num(ui, "XY wall", "xy_thickness", 10.0);
+                    num(ui, "Z thickness", "z_thickness", 0.0..=PLATE_MAX);
+                    num(ui, "XY wall", "xy_thickness", 0.0..=PLATE_MAX);
                 }
             }
         });
@@ -209,7 +241,7 @@ impl App {
                 ] {
                     let l = ui.label(RichText::new(label).text_style(egui::TextStyle::Small));
                     let mut v = pc[key].as_f64().unwrap_or(0.0);
-                    let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.5).suffix(sfx)).labelled_by(l.id);
+                    let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.0).suffix(sfx)).labelled_by(l.id);
                     if r.changed() {
                         self.cfg_set(json!({ "probe": { key: v } }));
                     }
@@ -246,8 +278,12 @@ impl App {
         if !self.probe_confirm {
             if free.explain(tone_btn(ui, "Probe…", Tone::Primary, free.allowed())).clicked() {
                 self.probe_confirm = true;
+                self.probe_untested_ask = false;
                 // Each confirm starts with a fresh circuit test.
                 self.be.shared.lock().unwrap().slots.remove("probe_test");
+            }
+            if !free.allowed() && connected {
+                ui_kit::off_line(ui, "Probing is off", free.reason());
             }
         } else {
             self.probe_confirm_panel(ui, m, &free, passed);
@@ -304,13 +340,33 @@ impl App {
             } else {
                 ui.label(RichText::new("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.").text_style(egui::TextStyle::Small).color(T.warn));
             }
-            ui.horizontal(|ui| {
-                if free.explain(tone_btn(ui, "Start probing", Tone::Primary, free.allowed())).clicked() {
-                    self.probe_confirm = false;
-                    self.start_probe(m);
+            // Without a passed circuit test a missed touch drives the bit
+            // into the plate for the whole search distance: starting then
+            // takes a second, deliberate step.
+            let start = |me: &mut App| {
+                me.probe_confirm = false;
+                me.probe_untested_ask = false;
+                me.start_probe(m);
+            };
+            ui.horizontal_wrapped(|ui| {
+                if passed {
+                    if free.explain(tone_btn(ui, "Start probing", Tone::Primary, free.allowed())).clicked() {
+                        start(self);
+                    }
+                } else if !self.probe_untested_ask {
+                    let r = ui_kit::tip(ui_kit::btn_sm(ui, "Start without testing…", free.allowed()), "The circuit is not tested: asks once more before probing");
+                    if free.explain(r).clicked() {
+                        self.probe_untested_ask = true;
+                    }
+                } else {
+                    ui.label(RichText::new("Start without a tested circuit? If the clip is off, the bit drives into the plate.").text_style(egui::TextStyle::Small).color(T.err));
+                    if free.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, free.allowed())).clicked() {
+                        start(self);
+                    }
                 }
                 if btn(ui, "Cancel", true) {
                     self.probe_confirm = false;
+                    self.probe_untested_ask = false;
                 }
             });
         });

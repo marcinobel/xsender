@@ -149,6 +149,70 @@ pub fn can_set_zero(m: &MachineState) -> Gate {
     Gate::closed("Stop the job before changing zero")
 }
 
+/// Why only Z may change at a tool change.
+pub const ONLY_Z_AT_TOOL_CHANGE: &str = "Only Z can change at a tool change";
+
+/// Zero or a work position may change on `axis` ("X", "Y", "Z" or "A"): as
+/// `can_set_zero`, and at a tool change only Z – X and Y keep the job's
+/// zero, so a slip onto Set Y 0 cannot shift the rest of the job.
+pub fn can_set_zero_axis(m: &MachineState, axis: &str) -> Gate {
+    let g = can_set_zero(m);
+    if g.allowed() && tool_change_pause(m) && axis != "Z" {
+        return Gate::closed(ONLY_Z_AT_TOOL_CHANGE);
+    }
+    g
+}
+
+/// Probing may start: a free machine, or a job waiting at a tool change
+/// with the controller idle (setting Z for the new tool is part of the
+/// change). The window adds what only it knows (see `App::probe_gate`).
+pub fn can_probe(m: &MachineState) -> Gate {
+    if tool_change_pause(m) {
+        return controller_idle(m);
+    }
+    machine_free(m)
+}
+
+/// Something moves under the controller's own power (a job line or a
+/// jog). A feed hold is the right answer then, whatever the job state.
+pub fn moving(m: &MachineState) -> bool {
+    connected(m) && matches!(m.status.state.split(':').next().unwrap_or(""), "Run" | "Jog")
+}
+
+/// Alarms that homing clears and where the window offers Home: homing
+/// required (11), a reset in motion (3) and the homing failures (6–10).
+/// After a limit alarm (1, 2) the next step is to unlock and jog away.
+pub fn home_clears(code: u32) -> bool {
+    matches!(code, 3 | 6..=11)
+}
+
+/// Homing ($22) is switched on in the firmware.
+pub fn homing_enabled(m: &MachineState) -> bool {
+    m.setting_f64(22).is_some_and(|v| v != 0.0)
+}
+
+/// Home may run now: a free machine, or an alarm that homing clears (see
+/// `home_clears`) while no job is being sent. Every Home button and the
+/// Home key ask here, so the next step after an alarm is the same
+/// everywhere.
+pub fn can_home(m: &MachineState) -> Gate {
+    if connected(m) && m.status.state.starts_with("Alarm") {
+        if job_active(m) {
+            return Gate::closed("Stop the job first");
+        }
+        let code = m.alarm.as_ref().map(|a| a.code);
+        return match code {
+            Some(c) if home_clears(c) && (c == 11 || homing_enabled(m)) => Gate::open(),
+            Some(c) if home_clears(c) => Gate::closed("Homing is off on this machine ($22) – unlock instead"),
+            // No alarm code (yet): as before, homing is offered when the
+            // machine homes.
+            None if homing_enabled(m) => Gate::open(),
+            _ => Gate::closed("Unlock first – see the alarm banner"),
+        };
+    }
+    machine_free(m)
+}
+
 /// Jogging is allowed: connected, idle or already jogging, and no job is
 /// moving. A paused job allows jogging only at a tool change or a program
 /// pause (M0/M1), where the controller is idle.
@@ -330,6 +394,51 @@ mod tests {
         assert!(can_jog(&m("Idle", JobState::Paused, Some(PauseReason::ToolChange { tool: 1, line: 1 }))).allowed());
         assert!(!can_jog(&m("Idle", JobState::Paused, Some(PauseReason::User))).allowed());
         assert!(!can_jog(&m("Hold", JobState::None, None)).allowed());
+    }
+
+    #[test]
+    fn only_z_may_change_at_a_tool_change() {
+        let tc = m("Idle", JobState::Paused, Some(PauseReason::ToolChange { tool: 2, line: 40 }));
+        assert!(can_set_zero_axis(&tc, "Z").allowed());
+        for ax in ["X", "Y", "A"] {
+            assert_eq!(can_set_zero_axis(&tc, ax).reason(), ONLY_Z_AT_TOOL_CHANGE, "{ax}");
+        }
+        // Without a job every axis may change; a running job closes all.
+        let idle = m("Idle", JobState::Loaded, None);
+        assert!(["X", "Y", "Z", "A"].iter().all(|a| can_set_zero_axis(&idle, a).allowed()));
+        let run = m("Run", JobState::Running, None);
+        assert!(!can_set_zero_axis(&run, "Z").allowed());
+    }
+
+    #[test]
+    fn home_is_offered_only_for_alarms_homing_clears() {
+        let alarm = |code: u32, homing: bool| {
+            let mut a = m("Alarm", JobState::None, None);
+            a.alarm = Some(AlarmInfo { code, title: String::new(), help: String::new() });
+            a.settings.insert(22, if homing { "1" } else { "0" }.into());
+            a
+        };
+        for c in [3, 6, 7, 8, 9, 10, 11] {
+            assert!(can_home(&alarm(c, true)).allowed(), "alarm {c}");
+        }
+        for c in [1, 2, 4, 5, 12, 13] {
+            assert_eq!(can_home(&alarm(c, true)).reason(), "Unlock first – see the alarm banner", "alarm {c}");
+        }
+        assert!(can_home(&alarm(3, false)).reason().contains("$22"));
+        assert!(can_home(&alarm(11, false)).allowed(), "alarm 11 means homing is on");
+        let mut busy = alarm(11, true);
+        busy.job.state = JobState::Paused;
+        assert_eq!(can_home(&busy).reason(), "Stop the job first");
+        assert!(can_home(&m("Idle", JobState::None, None)).allowed());
+        assert!(!can_home(&m("Run", JobState::Running, None)).allowed());
+    }
+
+    #[test]
+    fn moving_means_run_or_jog() {
+        assert!(moving(&m("Jog", JobState::Paused, Some(PauseReason::ToolChange { tool: 1, line: 1 }))));
+        assert!(moving(&m("Run", JobState::Running, None)));
+        assert!(!moving(&m("Idle", JobState::Paused, None)));
+        assert!(!moving(&m("Hold:0", JobState::Running, None)));
     }
 
     #[test]

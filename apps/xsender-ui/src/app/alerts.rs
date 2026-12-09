@@ -33,11 +33,13 @@ const MOVE_OPS: [&str; 7] = ["jog", "jog_continuous", "goto", "goto_zero", "goto
 /// What the alert banner shows, most urgent first.
 #[derive(Clone, Debug, PartialEq)]
 enum Banner {
-    Alarm { code: u32, title: String },
+    /// `help` is the controller's own text for the code when the daemon
+    /// sent one (alarm 3: "…Re-home to be safe").
+    Alarm { code: u32, title: String, help: String },
     /// The connection dropped while a job was being sent.
     Lost { args: Value },
-    /// A limit alarm was unlocked; the machine still has to get off the
-    /// switch and home before the next run.
+    /// A limit alarm, a reset in motion or a failed homing was unlocked;
+    /// the machine still has to home before the next run.
     LimitFollowUp { code: u32 },
     /// An error while pop-ups are off (it would be lost otherwise).
     Error { id: u64, text: String },
@@ -115,18 +117,28 @@ pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
     xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
 }
 
-/// What to do after a limit alarm is unlocked. After a hard limit (1) the
-/// position is probably lost, so homing comes before anything else.
+/// Alarms after which the position is not to be trusted until the machine
+/// homes: the limits (1, 2), a reset in motion (3) and failed homing (6–10).
+fn needs_home_after(code: u32) -> bool {
+    matches!(code, 1..=3 | 6..=10)
+}
+
+/// What to do after one of those alarms is unlocked instead of homed. After
+/// a hard limit or a reset in motion the position is probably lost, so
+/// homing comes before anything else.
 pub(super) fn limit_follow_text(code: u32) -> &'static str {
     match code {
         1 => "Jog off the switch, then home again before running: the position may be lost.",
+        3 => "The reset stopped a move, so the position may be lost. Home before running.",
+        6..=10 => "Homing did not finish. Fix the cause, then home again before running.",
         _ => "Jog away from the limit, then Home before running.",
     }
 }
 
 impl App {
-    /// Keeps the limit follow-up banner from the limit alarm (1, 2) until
-    /// the machine homes, the link drops, or it is dismissed. A new alarm
+    /// Keeps the follow-up banner from an alarm that leaves the position
+    /// untrusted (`needs_home_after`) until the machine homes, the link
+    /// drops, or it is dismissed. A new alarm
     /// replaces it (the alarm banner shows first).
     pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
         let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
@@ -135,7 +147,7 @@ impl App {
         };
         match m.status.state.as_str() {
             "Alarm" => {
-                self.limit_follow = m.alarm.as_ref().map(|a| a.code).filter(|c| matches!(c, 1 | 2));
+                self.limit_follow = m.alarm.as_ref().map(|a| a.code).filter(|c| needs_home_after(*c));
             }
             "Home" => self.limit_follow = None,
             _ => {}
@@ -165,8 +177,8 @@ impl App {
 
     fn banner(&self, m: &Option<MachineState>, status: &Option<Value>, mode: &str) -> Option<Banner> {
         if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected && m.status.state == "Alarm") {
-            let (code, title) = m.alarm.as_ref().map(|a| (a.code, a.title.clone())).unwrap_or((0, "Alarm".into()));
-            return Some(Banner::Alarm { code, title });
+            let (code, title, help) = m.alarm.as_ref().map(|a| (a.code, a.title.clone(), a.help.clone())).unwrap_or((0, "Alarm".into(), String::new()));
+            return Some(Banner::Alarm { code, title, help });
         }
         if let Some(args) = &self.lost_job {
             return Some(Banner::Lost { args: args.clone() });
@@ -200,7 +212,10 @@ impl App {
         let top = self.rects.banner_anchor.y.max(self.toolbar_rect.max.y + g);
         let at = egui::pos2((left + right) / 2.0, top);
         let (title, text, tone, icon) = match &b {
-            Banner::Alarm { code, title } => (format!("Alarm {code} – {title}"), display::alarm_help(*code).to_string(), Tone::Danger, Icon::Warning),
+            Banner::Alarm { code, title, help } => {
+                let text = if help.trim().is_empty() { display::alarm_help(*code).to_string() } else { help.clone() };
+                (format!("Alarm {code} – {title}"), text, Tone::Danger, Icon::Warning)
+            }
             Banner::Lost { .. } => (
                 "Connection lost during a job".to_string(),
                 "Sending stopped when the connection dropped. Check the cable or network, then reconnect. Check the work before you run again.".to_string(),
@@ -244,17 +259,15 @@ impl App {
     fn banner_actions(&mut self, ui: &mut egui::Ui, b: &Banner) {
         match b {
             Banner::Alarm { code, .. } => {
-                // One correct next step per alarm.
+                // One correct next step per alarm. Homing for the alarms it
+                // clears (`gate::home_clears`: 11, a reset in motion, a
+                // failed homing) when the machine homes – the same rule as
+                // the top bar and the keys (L-8, UX-M4).
+                let home = self.frame_machine.as_ref().map(gate::can_home).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                let homing_off = self.frame_machine.as_ref().is_some_and(|m| *code != 11 && !gate::homing_enabled(m));
                 match code {
-                    11 => {
-                        // Homing clears this alarm, but not while a job is
-                        // being sent (the same rule as the top bar and keys).
-                        let m = self.frame_machine.clone();
-                        let g = match m.as_ref() {
-                            Some(m) if gate::job_active(m) => gate::Gate::closed("Stop the job first"),
-                            Some(_) => gate::Gate::open(),
-                            None => gate::Gate::closed("Connect a machine first"),
-                        };
+                    c if gate::home_clears(*c) && !homing_off => {
+                        let g = home;
                         let r = tone_btn(ui, "Home now", Tone::Primary, g.allowed());
                         let r = if g.allowed() { r.on_hover_text("Home the machine; keep clear") } else { g.explain(r) };
                         if r.clicked() {
@@ -326,8 +339,6 @@ impl App {
     pub(super) fn toasts(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
         let now = Instant::now();
         self.undo.retain(|u| !u.toast.expired(now));
-        // A zero undo waits while zero may not change, and says why.
-        let zero_gate = m.as_ref().map(gate::can_set_zero).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
         let cfg = self.cfg();
         let mode = cfg["toast_mode"].as_str().unwrap_or("timed").to_string();
         let secs = cfg["toast_seconds"].as_f64().unwrap_or(5.0) as f32;
@@ -362,14 +373,17 @@ impl App {
             ui.set_width(width);
             let mut i = 0;
             while i < self.undo.len() {
-                let g = if self.undo[i].zero.is_some() { zero_gate.clone() } else { gate::Gate::open() };
+                // Undo waits while zero may not change on its axes, and
+                // says why.
+                let g = match m.as_ref() {
+                    Some(m) => super::control::zero_gate(m, &self.undo[i].zero.axis_letters()),
+                    None => gate::Gate::closed("Connect a machine first"),
+                };
                 match ui_kit::undo_toast(ui, &self.undo[i].toast, width - 2.0 * space::M, &g) {
                     UndoAction::Undo => {
                         let u = self.undo.remove(i);
-                        match (&u.zero, m.as_ref()) {
-                            (Some(z), Some(m)) => self.undo_zero(z, m),
-                            (Some(_), None) => {}
-                            (None, _) => self.be.call(u.toast.op, u.toast.args),
+                        if let Some(m) = m.as_ref() {
+                            self.undo_zero(&u.zero, m);
                         }
                     }
                     UndoAction::Dismiss => {
