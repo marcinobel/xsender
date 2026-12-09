@@ -1,6 +1,6 @@
 //! Window tests: the 3D view (draws the program, preset views, zoom, cycle,
-//! progress colours, hide cut lines, colours per tool, laser dot, light
-//! colours, lightweight levels, file name, reading note).
+//! progress colours, live move, hide cut lines, colours per tool, laser dot, 3D
+//! background, lightweight levels, file name, reading note).
 
 mod common;
 use common::*;
@@ -32,8 +32,22 @@ fn draws_the_program_with_progress_tool_colours_and_name() {
     let v = h.state().viewport();
     assert_eq!(v.drawn, 5, "five moves");
     assert_eq!(v.drawn_done, 3, "lines before 6 are done");
+    assert_eq!(v.drawn_live, 0, "line 6 is a tool change, not a move");
     assert_eq!(v.tool_style, "end_mill");
-    assert_eq!(h.get_all_by_label("square.nc").count(), 2, "program card and view corner");
+    assert_eq!(h.get_all_by_label("square.nc").count(), 2, "program card and view toolbar");
+    let bar = rect_of(&h, "View toolbar");
+    let in_bar = h.get_all_by_label("square.nc").filter(|n| bar.contains_rect(n.rect())).count();
+    assert_eq!(in_bar, 1, "the file name is the toolbar's first item");
+    // The move running now is drawn on top in the accent.
+    let mut m = machine("Run");
+    m.job.state = JobState::Running;
+    m.job.current_line = 7;
+    let mut st = status(&m);
+    st["file"] = json!({ "name": "square.nc", "revision": 7 });
+    set_status(&mut h, st.clone());
+    assert_eq!(h.state().viewport().drawn_live, 1);
+    st["machine"]["job"]["current_line"] = json!(6);
+    set_status(&mut h, st);
     // Hide lines already cut.
     patch_config(&mut h, json!({ "vis_hide_done": true }));
     let v = h.state().viewport();

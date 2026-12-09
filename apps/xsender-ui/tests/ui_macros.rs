@@ -5,7 +5,7 @@
 mod common;
 use common::*;
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{json, Value};
 use xsender_ui::app::Tab;
 
@@ -36,23 +36,51 @@ fn run_move_and_delete_with_a_confirm() {
     h.get_by_label("Run Park").click();
     h.run_steps(2);
     assert_eq!(last(&h, "macro_run"), json!({ "name": "Park" }));
-    h.get_by_label("Move Park up").click();
+    // The other actions are in each row's ⋯ menu.
+    assert!(h.query_by_label("Move up").is_none());
+    menu(&mut h, "Park");
+    assert!(h.get_by_label("Move up").accesskit_node().is_disabled(), "the first macro cannot move up");
+    h.get_by_label("Move down");
+    h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert!(calls(&h, "macro_move").is_empty(), "the first macro cannot move up");
-    h.get_by_label("Move Probe Z up").click();
+    menu(&mut h, "Probe Z");
+    h.get_by_label("Move up").click();
     h.run_steps(2);
     assert_eq!(last(&h, "macro_move"), json!({ "name": "Probe Z", "index": 0 }));
-    h.get_by_label("Delete Park").click();
+    menu(&mut h, "Park");
+    h.get_by_label("Delete…").click();
     h.run_steps(2);
     h.get_by_label("Delete Park?");
     h.get_by_label("Keep").click();
     h.run_steps(2);
     assert!(calls(&h, "macro_delete").is_empty());
-    h.get_by_label("Delete Park").click();
+    menu(&mut h, "Park");
+    h.get_by_label("Delete…").click();
     h.run_steps(2);
     h.get_by_label("Yes, delete").click();
     h.run_steps(2);
     assert_eq!(last(&h, "macro_delete"), json!({ "name": "Park" }));
+}
+
+/// Opens the ⋯ menu of the macro called `name`.
+fn menu(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, name: &str) {
+    h.get_by_label(&format!("More actions for {name}")).click();
+    h.run_steps(2);
+}
+
+#[test]
+fn macro_rows_show_run_and_reach_every_action_through_the_menu() {
+    let mut h = tab();
+    // Two lines: the name, then the description.
+    h.get_by_label("Park");
+    h.get_by_label("Lift and go to the back");
+    menu(&mut h, "Park");
+    for item in ["Edit", "Set key", "Move up", "Move down", "Delete…"] {
+        h.get_by_label(item);
+    }
+    h.get_by_label("Edit").click();
+    h.run_steps(2);
+    h.get_by_label("EDIT MACRO");
 }
 
 #[test]
@@ -86,7 +114,8 @@ fn add_and_edit_with_rename_and_variables() {
     h.run_steps(2);
     assert_eq!(last(&h, "macro_save"), json!({ "name": "Corner", "gcode": "[xmax]\n%wait", "description": "Go to the corner" }));
 
-    h.get_by_label("Edit Park").click();
+    menu(&mut h, "Park");
+    h.get_by_label("Edit").click();
     h.run_steps(2);
     h.get_by_label("EDIT MACRO");
     let n = h.get_by_role_and_label(Role::TextInput, "Name");
@@ -104,8 +133,10 @@ fn add_and_edit_with_rename_and_variables() {
 #[test]
 fn macro_shortcut_runs_the_macro() {
     let mut h = tab();
-    h.get_by_label("Shortcut for Park").click();
+    menu(&mut h, "Park");
+    h.get_by_label("Set key").click();
     h.run_steps(2);
+    h.get_by_label("Shortcut for Park: press a key");
     chord(&mut h, egui::Modifiers::CTRL, egui::Key::Num1);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts": { "macro:Park": "Ctrl+1" } } }));
     patch_config(&mut h, json!({ "shortcuts": { "macro:Park": "Ctrl+1" } }));
@@ -175,4 +206,20 @@ fn console_send_history_saved_commands_copy_clear_and_pop_out() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::TextInput, "Console command");
     assert!(h.query_by_label("Pop out").is_none(), "the console is in its own window");
+}
+
+#[test]
+fn macro_rows_centre_run_and_menu_on_the_text() {
+    let h = tab();
+    let panel = rect_of(&h, "Machine panel");
+    let name = |n: &str| h.query_all_by_label(n).map(|x| x.rect()).find(|r| panel.contains_rect(*r)).unwrap_or_else(|| panic!("no {n} in the panel"));
+    // No description: the name, Run and ⋯ share one centre line.
+    let probe = name("Probe Z");
+    for control in ["Run Probe Z", "More actions for Probe Z"] {
+        let c = rect_of(&h, control);
+        assert!((c.center().y - probe.center().y).abs() <= 1.0, "{control} {c:?} not level with the name {probe:?}");
+    }
+    // With a description: Run sits between the name and the description.
+    let (park, desc, run) = (name("Park"), name("Lift and go to the back"), rect_of(&h, "Run Park"));
+    assert!(run.center().y > park.center().y && run.center().y < desc.center().y, "Run {run:?} not centred on {park:?} and {desc:?}");
 }

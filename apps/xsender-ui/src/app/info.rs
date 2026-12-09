@@ -1,8 +1,10 @@
 //! Info tab: what the controller reports about itself, its active modes and
 //! input pins, plus controller actions (full report, sleep, reboot, motor lock).
 
-use super::{btn, chip, App};
-use crate::theme::{section, T};
+use crate::ui_kit::{self, badge, Choice, Confirm};
+use super::{btn, gate, App};
+use crate::theme::Tone;
+use crate::theme::{section, space, ty, T};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
@@ -74,25 +76,25 @@ impl App {
         let connected = m.connection.state == ConnState::Connected;
         section(ui, "Active modes");
         let modal = m.modal.clone().unwrap_or_default();
-        egui::Grid::new("modal_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        egui::Grid::new("modal_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             for (k, v) in modal_groups(&modal).into_iter().filter(|g| g.0 != "Tool") {
                 ui.label(RichText::new(k).small().color(T.dim));
-                ui.label(RichText::new(v).small().monospace());
+                ui.label(RichText::new(v).text_style(ty::mono_small()));
                 ui.end_row();
             }
             let tool = m.status.tool.map(|t| format!("T{t}")).or_else(|| modal.split_whitespace().find(|w| w.starts_with('T')).map(String::from));
             ui.label(RichText::new("Current tool").small().color(T.dim));
-            ui.label(RichText::new(tool.unwrap_or_else(|| "–".into())).small().monospace().strong());
+            ui.label(RichText::new(tool.unwrap_or_else(|| "–".into())).text_style(ty::mono_small()).strong());
             ui.end_row();
         });
 
         section(ui, "Input pins");
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = space::XS;
             for (name, letter) in PINS {
                 let on = m.status.pins.contains(*letter);
                 let c = if on { T.warn } else { T.dim.gamma_multiply(0.6) };
-                chip(ui, name, c);
+                badge(ui, name, c);
                 if on {
                     ui.label(RichText::new("on").small().color(T.warn));
                 }
@@ -101,10 +103,10 @@ impl App {
 
         section(ui, "Controller");
         let c = &m.connection;
-        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        egui::Grid::new("ctl_info").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
             let kv = |ui: &mut egui::Ui, k: &str, v: String| {
                 ui.label(RichText::new(k).small().color(T.dim));
-                ui.label(RichText::new(v).small().monospace());
+                ui.label(RichText::new(v).text_style(ty::mono_small()));
                 ui.end_row();
             };
             let fw = c.firmware.map(|f| format!("{f:?}")).unwrap_or_else(|| "unknown".into());
@@ -120,19 +122,31 @@ impl App {
             if btn(ui, "Full report", connected) {
                 self.be.fetch("status_full", "status_full", json!({}));
             }
-            if btn(ui, "Sleep", connected) {
-                self.be.call_toast("sleep", json!({}), "Sleep sent");
+            // Both drop the motors and lose the position: never during a
+            // job or a move, and only after a confirm.
+            let quiet = gate::machine_quiet(m);
+            if super::control::gated_btn(ui, "Sleep", &quiet).clicked() {
+                self.confirm_power = Some("sleep");
             }
             let hal = c.firmware == Some(xsender_core::protocol::Firmware::GrblHal);
-            if ui.add_enabled(connected && hal, egui::Button::new("Reboot").min_size(vec2(0.0, 26.0))).on_hover_text("Restart the controller ($REBOOT, grblHAL)").clicked() {
-                self.be.call_toast("reboot", json!({}), "Reboot sent");
+            let reboot = if hal { quiet.clone() } else { gate::Gate::closed("Only grblHAL boards can be restarted from here") };
+            if super::control::gated_btn(ui, "Reboot", &reboot).on_hover_text("Restart the controller ($REBOOT, grblHAL)").clicked() {
+                self.confirm_power = Some("reboot");
             }
         });
+        // The motor hold is a machine setting; it lives in Settings › Machine.
         let locked = m.settings.get(&1).map(|v| v == "255").unwrap_or(false);
-        let mut lock = locked;
-        if ui.add_enabled(connected, egui::Checkbox::new(&mut lock, "Keep motors powered when idle")).on_hover_text("Sets $1=255 so the motors hold position; untick to restore the idle delay").changed() {
-            self.be.call("steppers_lock", json!({ "enabled": lock }));
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(if locked { "Motors stay powered when idle" } else { "Motors power down when idle" }).small().color(T.dim));
+            let r = crate::ui_kit::btn_sm(ui, "Motor settings…", true);
+            if crate::ui_kit::tip(r, "Settings › Machine: Keep motors powered when idle").clicked() {
+                self.switch_tab(super::Tab::Settings);
+                if self.tab == super::Tab::Settings {
+                    self.settings_search.clear();
+                    self.go_settings_page("Machine");
+                }
+            }
+        });
         let full_slot = self.be.shared.lock().unwrap().slots.get("status_full").cloned();
         if let Some(full) = full_slot.filter(|v: &Value| v.is_object()) {
             ui.label(RichText::new(format!("Last full report: {} · buffer {:?}", full["state"].as_str().unwrap_or(""), full["buffer"])).small().color(T.dim));
@@ -148,7 +162,37 @@ impl App {
             if let Some(a) = file[k].as_array().filter(|a| !a.is_empty()) {
                 section(ui, title);
                 for n in a.iter().take(30) {
-                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).small().monospace());
+                    ui.label(RichText::new(format!("line {}: {}", n["line"], n["text"].as_str().unwrap_or(""))).text_style(ty::mono_small()));
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    /// "Put the controller to sleep?" / "Restart the controller?" – asked
+    /// before either is sent, and checked again on the answer. Keep is
+    /// focused.
+    pub(super) fn power_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        let Some(what) = self.confirm_power else { return };
+        let Some(m) = m.as_ref().filter(|m| gate::machine_quiet(m).allowed()) else {
+            // A job started or the link dropped: drop the question.
+            self.confirm_power = None;
+            return;
+        };
+        let (title, body, risky, op, done) = if what == "reboot" {
+            ("Restart the controller?", "The controller restarts ($REBOOT). The machine position is lost: home again before the next job.", "Yes, restart", "reboot", "Reboot sent")
+        } else {
+            ("Put the controller to sleep?", "The motors and the spindle switch off ($SLP). The machine position is lost: reset and home before the next job.", "Yes, sleep", "sleep", "Sleep sent")
+        };
+        let c = Confirm { id: "power", title, body, safe: "Keep running", risky, risky_tone: Tone::Danger };
+        match ui_kit::confirm_modal(ctx, &c) {
+            Choice::Open => {}
+            Choice::Safe => self.confirm_power = None,
+            Choice::Risky => {
+                self.confirm_power = None;
+                if gate::machine_quiet(m).allowed() {
+                    self.be.call_toast(op, json!({}), done);
                 }
             }
         }

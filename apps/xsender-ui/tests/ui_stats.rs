@@ -104,7 +104,7 @@ fn notices_are_kept_listed_by_kind_and_cleared() {
         apply_event(&mut s, Event::Job { state: JobState::Completed, message: None });
     }
     h.run_steps(2);
-    h.get_by_label("Notifications (3)").click();
+    h.get_by_label("Notifications, 3 unread").click();
     h.run_steps(2);
     assert_eq!(h.get_all_by_label("Alarm 1: Hard limit").count(), 2, "pop-up and list");
     h.get_by_role_and_label(Role::Button, "Success").click();
@@ -118,7 +118,7 @@ fn notices_are_kept_listed_by_kind_and_cleared() {
     h.get_by_label("Clear all").click();
     h.run_steps(2);
     h.get_by_label("Nothing here.");
-    h.get_by_label("Notifications (0)");
+    h.get_by_label("Notifications, none unread");
 }
 
 #[test]
@@ -154,14 +154,14 @@ fn sound_cues_play_for_events_and_respect_the_settings() {
         std::mem::take(&mut h.state().be.shared.lock().unwrap().played)
     };
     assert_eq!(feed(&mut h), vec!["job_done", "alarm", "tool_change", "probe_ok"]);
-    h.get_by_label("Tool change: insert tool 2 (line 40)");
+    h.get_by_label("Tool change: tool 2 (line 40)");
     patch_config(&mut h, json!({ "sounds_off": ["alarm"] }));
     assert_eq!(feed(&mut h), vec!["job_done", "tool_change", "probe_ok"]);
     patch_config(&mut h, json!({ "sounds_on": false }));
     assert!(feed(&mut h).is_empty());
     // Settings page: switch a cue off and test one.
     patch_config(&mut h, json!({ "sounds_on": true, "sounds_off": [] }));
-    h.get_by_role_and_label(Role::Button, "xsender").click();
+    settings_page(&mut h, "Notifications");
     h.run_steps(2);
     h.get_by_label("Probe touched").click_accesskit();
     h.run_steps(2);

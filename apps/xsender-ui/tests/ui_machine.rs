@@ -18,8 +18,7 @@ fn ultra_travel() -> xsender_core::state::MachineState {
 #[test]
 fn profile_suggested_chosen_and_written_after_a_confirm() {
     let mut h = harness(Tab::Settings, status(&ultra_travel()));
-    h.get_by_label("Machine").click();
-    h.run_steps(3);
+    settings_page(&mut h, "Machine");
     h.get_by_label("The machine's travel matches the TwoTrees TTC450 Ultra.");
     h.get_by_label("Use TwoTrees TTC450 Ultra").click();
     h.run_steps(2);
@@ -48,8 +47,7 @@ fn profile_locked_in_rotary_mode_and_bed_touch_on_the_rotary_page() {
     m.status.a = Some(0.0);
     let mut h = harness(Tab::Settings, status(&m));
     patch_config(&mut h, json!({ "machine_profile": "twotrees_ttc450_ultra", "rotary": { "enabled": true, "show_tab": true } }));
-    h.get_by_label("Machine").click();
-    h.run_steps(3);
+    settings_page(&mut h, "Machine");
     h.get_by_label("Turn rotary mode off to change the profile.");
     h.get_by_label("TwoTrees TTC6050").click();
     h.run_steps(2);
@@ -58,6 +56,8 @@ fn profile_locked_in_rotary_mode_and_bed_touch_on_the_rotary_page() {
     patch_config(&mut h, json!({ "machine_profile": "twotrees_ttc450_ultra", "rotary": { "enabled": true, "show_tab": true } }));
     h.get_by_label("Rotary").click();
     h.run_steps(3);
+    h.get_by_label("Zero").click();
+    h.run_steps(2);
     h.get_by_label("Zero Z on the axis: touch the bed (50 mm below the axis)").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "rotary_probe_z"), json!({ "offset": -50.0 }));

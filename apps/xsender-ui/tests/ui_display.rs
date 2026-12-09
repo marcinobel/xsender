@@ -19,8 +19,7 @@ fn running(line: usize) -> MachineState {
 
 fn prefs(m: &MachineState) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
     let mut h = harness(Tab::Settings, status(m));
-    h.get_by_role_and_label(Role::Button, "xsender").click();
-    h.run_steps(2);
+    settings_page(&mut h, "General");
     h
 }
 
@@ -70,6 +69,11 @@ fn closing_asks_first_and_warns_about_a_running_job() {
     assert!(cmds.contains(&egui::ViewportCommand::CancelClose), "{cmds:?}");
     h.get_by_label("Close xsender?");
     h.get_by_label_contains("The daemon keeps running it");
+    // How to stop the job without the window, and Keep open first and
+    // focused, so Enter never closes it (UX-M12).
+    h.get_by_label_contains("xsender job_stop");
+    assert!(h.get_by_label("Keep open").is_focused());
+    assert!(h.get_by_label("Keep open").rect().min.x < h.get_by_label("Yes, close").rect().min.x, "the safe choice comes first");
     h.get_by_label("Keep open").click();
     h.run_steps(2);
     assert!(h.query_by_label("Close xsender?").is_none());
@@ -128,24 +132,26 @@ fn keyboard_focus_moves_with_tab() {
 #[test]
 fn panel_hides_and_stacks_in_narrow_layout() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
-    let wide = h.get_by_role_and_label(Role::Button, "Probe").rect();
+    let wide = h.get_by_role_and_label(Role::Tab, "Probe").rect();
     assert!(wide.min.x > 1000.0, "side panel on the right: {wide:?}");
     h.get_by_label("Hide panel").click();
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Probe").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "Probe").is_none());
     h.run_steps(4);
     h.get_by_label("Show panel").click();
     h.run_steps(2);
     patch_config(&mut h, json!({ "ui_layout": "narrow" }));
     h.run_steps(2);
-    let tab = h.get_by_role_and_label(Role::Button, "Probe").rect();
-    assert!(tab.min.x < 200.0 && tab.min.y > 400.0, "stacked below the program card: {tab:?}");
+    let tab = h.get_by_role_and_label(Role::Tab, "Probe").rect();
+    let program = h.get_by_label("Program panel").rect();
+    assert!(tab.min.x < 200.0 && tab.min.y > program.max.y, "stacked below the program card {program:?}: {tab:?}");
 }
 
 #[test]
 fn tools_hub_opens_each_tool() {
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
-    for t in ["Surfacing", "Outline", "Calibrate", "Tool change"] {
+    // Short labels on one segmented switch.
+    for t in ["Surface", "Outline", "Calibrate", "Tool"] {
         h.get_by_label(t);
     }
     h.get_by_label("Outline").click();
@@ -158,8 +164,13 @@ fn tools_hub_opens_each_tool() {
     h.get_by_label("Movement tuning…").click();
     h.run_steps(2);
     h.get_by_label("Movement tuning");
-    h.get_by_label("Tool change").click();
+    // Tools › Tool links to the tool-change settings (they live in Settings).
+    h.get_by_label("Tool").click();
     h.run_steps(2);
+    h.get_by_label("When M6 comes");
+    h.get_by_label("Tool-change settings…").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab(), Tab::Settings);
     h.get_by_label("Fixed tool sensor");
 }
 
@@ -173,7 +184,7 @@ fn tips_follow_the_machine_state() {
     let mut m = machine("Idle");
     m.connection.state = ConnState::Disconnected;
     set_status(&mut h, status(&m));
-    h.get_by_label_contains("Not connected. Pick Network or USB at the top");
+    h.get_by_label_contains("Not connected. Choose Network or USB in the Connect a machine card");
     let mut m = machine("Idle");
     m.status.homed = false;
     set_status(&mut h, status(&m));
@@ -183,24 +194,140 @@ fn tips_follow_the_machine_state() {
 #[test]
 fn watched_folder_menu_and_laser_outline_power() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
-    assert!(h.query_by_label("Watched").is_none(), "no folder set: no menu");
+    // The watched folder is a section of the program card's ⋯ menu.
+    h.get_by_label("More program actions").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("WATCHED FOLDER").is_none(), "no folder set: no section");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(calls(&h, "watch_files").is_empty());
     h.state().be.shared.lock().unwrap().slots.insert(
         "canned:watch_files".into(),
         json!({ "dir": "/jobs", "files": [{ "name": "new.gcode", "path": "/jobs/new.gcode", "size": 10, "age_s": 5 }] }),
     );
     patch_config(&mut h, json!({ "watch_dir": "/jobs" }));
-    h.get_by_label("Watched").click();
+    h.get_by_label("More program actions").click();
     h.run_steps(3);
     assert_eq!(calls(&h, "watch_files").len(), 1);
+    h.get_by_label("WATCHED FOLDER");
     h.get_by_label("new.gcode").click();
     h.run_steps(2);
     assert_eq!(last(&h, "file_load"), json!({ "path": "/jobs/new.gcode" }));
 
-    let mut h = prefs(&machine("Idle"));
+    let mut h = harness(Tab::Settings, status(&machine("Idle")));
+    settings_page(&mut h, "Spindle and coolant");
     let r = h.get_by_role_and_label(Role::SpinButton, "Laser on during outline");
     r.scroll_to_me();
     h.run_steps(2);
     h.get_by_role_and_label(Role::SpinButton, "Laser on during outline").set_value_accesskit(5.0);
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "laser_outline_power": 5.0 } }));
+}
+
+#[test]
+fn density_and_3d_background_round_trip_to_config() {
+    let mut h = prefs(&machine("Idle"));
+    h.get_by_label("Shop floor").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_density": "shop_floor" } }));
+    patch_config(&mut h, json!({ "ui_density": "shop_floor" }));
+    assert_eq!(xsender_ui::theme::density(), xsender_ui::theme::Density::ShopFloor);
+    assert_eq!(h.ctx.style_of(h.ctx.theme()).spacing.interact_size.y, 40.0);
+    h.get_by_label("Comfortable").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_density": "comfortable" } }));
+    patch_config(&mut h, json!({ "ui_density": "comfortable" }));
+    assert_eq!(xsender_ui::theme::density(), xsender_ui::theme::Density::Comfortable);
+
+    // The old "Light view colours" switch is now a three-way 3D background.
+    assert!(h.query_by_label("Light view colours").is_none());
+    for (label, key) in [("3D background: Light", "light"), ("3D background: Dark", "dark"), ("3D background: Follow window", "follow")] {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(2);
+        assert_eq!(last(&h, "config_set"), json!({ "patch": { "vis_background": key, "vis_light_theme": false } }));
+    }
+    let view_light = |h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, patch: serde_json::Value| {
+        patch_config(h, patch);
+        h.run_steps(2);
+        h.state().viewport().light_theme
+    };
+    assert!(!view_light(&mut h, json!({ "ui_light": false, "vis_background": "follow" })), "follows the dark window");
+    assert!(view_light(&mut h, json!({ "ui_light": true })), "follows the light window");
+    assert!(!view_light(&mut h, json!({ "vis_background": "dark" })), "dark view in a light window");
+    assert!(view_light(&mut h, json!({ "ui_light": false, "vis_background": "light" })), "light view in a dark window");
+    // A settings file from before the three-way choice: the daemon fills in
+    // "follow", and the old switch still means a light view …
+    assert!(view_light(&mut h, json!({ "vis_background": "follow", "vis_light_theme": true })), "the old switch is kept");
+    // … until a background is picked, which clears the old switch.
+    assert!(!view_light(&mut h, json!({ "vis_background": "follow", "vis_light_theme": false })), "an explicit Follow sticks");
+    patch_config(&mut h, json!({ "ui_light": false }));
+}
+
+#[test]
+fn ui_size_choices_reach_200_percent_and_keyboard_zoom_is_saved() {
+    let mut h = prefs(&machine("Idle"));
+    for (label, v) in [("85%", 0.85), ("175%", 1.75), ("200%", 2.0)] {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(2);
+        assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_scale": v } }));
+    }
+    // Cmd/Ctrl + zooms the window; the new size is saved.
+    clear(&h);
+    chord(&mut h, egui::Modifiers::COMMAND, egui::Key::Plus);
+    h.run_steps(2);
+    let z = h.ctx.zoom_factor();
+    assert!(z > 1.0, "keyboard zoom in: {z}");
+    let saved = last(&h, "config_set")["patch"]["ui_scale"].as_f64().unwrap();
+    assert!((saved - z as f64).abs() < 0.006, "saved {saved}, zoom {z}");
+    // The saved value coming back does not fight the zoom.
+    patch_config(&mut h, json!({ "ui_scale": saved }));
+    assert!((h.ctx.zoom_factor() - z).abs() < 1e-3);
+    patch_config(&mut h, json!({ "ui_scale": 1.0 }));
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn reduce_motion_is_seeded_from_the_os_only_when_never_set() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    assert!(calls(&h, "config_set").iter().all(|p| p["patch"].get("reduce_motion").is_none()), "a saved choice is kept");
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        s.slots.get_mut("config").unwrap().as_object_mut().unwrap().remove("reduce_motion");
+    }
+    h.run_steps(4);
+    let seeded: Vec<_> = calls(&h, "config_set").into_iter().filter(|p| p["patch"].get("reduce_motion").is_some()).collect();
+    match xsender_ui::theme::os_reduce_motion() {
+        Some(on) => assert_eq!(seeded, vec![json!({ "patch": { "reduce_motion": on } })], "seeded once"),
+        None => assert!(seeded.is_empty()),
+    }
+    // The daemon's own default is "never set" too.
+    let h = harness_with_config(Tab::Control, status(&machine("Idle")), 1600.0, 1000.0, xsender_core::config::Config::default());
+    let seeded: Vec<_> = calls(&h, "config_set").into_iter().filter(|p| p["patch"].get("reduce_motion").is_some()).collect();
+    assert_eq!(seeded.len(), usize::from(xsender_ui::theme::os_reduce_motion().is_some()), "seeded from a fresh daemon config: {seeded:?}");
+}
+
+/// Density, 3D background, reduce motion, big progress and the probe corner
+/// come back from the daemon's settings when the window starts – built from
+/// the core `Config`, so the window reads the keys the daemon keeps (M8).
+#[test]
+fn window_choices_saved_by_the_daemon_come_back_at_start() {
+    let mut cfg = test_config();
+    cfg.ui_density = "shop_floor".into();
+    cfg.vis_background = "light".into();
+    cfg.reduce_motion = Some(true);
+    cfg.big_progress = true;
+    cfg.probe.corner = xsender_core::generators::Corner::BackRight;
+    let mut st = status(&running(50));
+    st["file"] = json!({ "name": "part.nc", "revision": 1, "info": { "total_lines": 100 } });
+    let h = harness_with_config(Tab::Control, st, 1600.0, 1000.0, cfg.clone());
+    assert_eq!(xsender_ui::theme::density(), xsender_ui::theme::Density::ShopFloor);
+    assert!(h.state().viewport().light_theme, "light 3D view in the dark window");
+    assert!(xsender_ui::theme::reduce_motion());
+    rect_of(&h, "Distance view");
+    assert!(calls(&h, "config_set").is_empty(), "nothing is saved back: {:?}", calls(&h, "config_set"));
+
+    let mut h = harness_with_config(Tab::Probe, status(&machine("Idle")), 1600.0, 1000.0, cfg);
+    h.get_by_label("XYZ").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Plate corner: back right").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
 }

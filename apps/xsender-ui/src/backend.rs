@@ -17,6 +17,8 @@ pub struct Toast {
     /// "error", "info" or "success".
     pub kind: &'static str,
     pub at: Instant,
+    /// The raw error behind a plain-language message, for "Details".
+    pub detail: Option<String>,
 }
 
 #[derive(Default)]
@@ -45,10 +47,21 @@ impl Shared {
     pub fn toast_ok(&mut self, text: impl Into<String>) {
         self.notice(text, "success");
     }
+    /// An error in plain words, with the raw text kept for "Details".
+    pub fn toast_error(&mut self, text: impl Into<String>, detail: impl Into<String>) {
+        self.notice(text, "error");
+        let detail = Some(detail.into());
+        if let Some(t) = self.notices.back_mut() {
+            t.detail = detail.clone();
+        }
+        if let Some(t) = self.toasts.last_mut() {
+            t.detail = detail;
+        }
+    }
     fn notice(&mut self, text: impl Into<String>, kind: &'static str) {
         self.next_toast += 1;
         let id = self.next_toast;
-        let t = Toast { id, text: text.into(), error: kind == "error", kind, at: Instant::now() };
+        let t = Toast { id, text: text.into(), error: kind == "error", kind, at: Instant::now(), detail: None };
         self.notices.push_back(t.clone());
         while self.notices.len() > 300 {
             self.notices.pop_front();
@@ -67,6 +80,8 @@ pub struct Backend {
     client: Arc<Mutex<Option<Client>>>,
     pub shared: Arc<Mutex<Shared>>,
     ctx: egui::Context,
+    /// Wakes the daemon connect loop early (the Retry button).
+    retry: Arc<tokio::sync::Notify>,
 }
 
 const CONSOLE_MAX: usize = 2000;
@@ -74,7 +89,7 @@ const CONSOLE_MAX: usize = 2000;
 impl Backend {
     pub fn start(ctx: egui::Context) -> Backend {
         let rt = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio"));
-        let b = Backend { offline: false, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx };
+        let b = Backend { offline: false, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx, retry: Arc::default() };
         let me = b.clone();
         b.rt.spawn(async move { me.run().await });
         b
@@ -83,7 +98,7 @@ impl Backend {
     /// A backend that talks to nobody: tests set `shared.status` and read `shared.recorded`.
     pub fn offline(ctx: egui::Context) -> Backend {
         let rt = Arc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio"));
-        Backend { offline: true, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx }
+        Backend { offline: true, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx, retry: Arc::default() }
     }
 
     async fn run(self) {
@@ -95,7 +110,10 @@ impl Backend {
                 Err(e) => {
                     self.shared.lock().unwrap().daemon_error = Some(format!("{e:#}"));
                     self.ctx.request_repaint();
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = self.retry.notified() => {}
+                    }
                 }
             }
         };
@@ -132,6 +150,12 @@ impl Backend {
             apply_event(&mut self.shared.lock().unwrap(), e);
             self.ctx.request_repaint();
         }
+    }
+
+    /// Tries to reach (or start) the daemon again now instead of at the
+    /// next 2 s retry. Does nothing once connected.
+    pub fn retry_daemon(&self) {
+        self.retry.notify_one();
     }
 
     pub fn connected(&self) -> bool {
@@ -191,7 +215,10 @@ impl Backend {
                         s.slots.insert(k, v);
                     }
                 }
-                Err(e) => s.toast(format!("{op}: {e:#}"), true),
+                Err(e) => {
+                    let raw = format!("{e:#}");
+                    s.toast_error(format!("{} failed – {}", op_label(&op), humanize(&raw)), format!("{op}: {raw}"));
+                }
             }
             drop(s);
             ctx.request_repaint();
@@ -214,6 +241,82 @@ impl Backend {
             self.rt.spawn_blocking(f);
         }
     }
+}
+
+/// A daemon operation in plain words ("job_run" → "Run job"), for messages.
+pub fn op_label(op: &str) -> String {
+    let known = match op {
+        "connect" => "Connect",
+        "disconnect" => "Disconnect",
+        "job_run" => "Run job",
+        "job_pause" => "Pause job",
+        "job_resume" => "Resume job",
+        "job_stop" => "Stop job",
+        "job_dry_run" => "Fit check",
+        "job_outline" => "Outline",
+        "file_load" => "Open program",
+        "file_reload" => "Reload program",
+        "file_save" => "Save program",
+        "file_unload" => "Close program",
+        "home" => "Home",
+        "unlock" => "Unlock",
+        "soft_reset" => "Stop now",
+        "feed_hold" => "Hold",
+        "cycle_start" => "Resume",
+        "jog" | "jog_continuous" => "Jog",
+        "jog_stop" => "Stop jog",
+        "goto" | "goto_zero" | "goto_corner" => "Go to",
+        "park" => "Park",
+        "zero" | "set_position" => "Set zero",
+        "probe" => "Probe",
+        "spindle" => "Spindle",
+        "coolant" => "Coolant",
+        "console_send" => "Send command",
+        "macro_run" => "Run macro",
+        "settings_set" => "Change firmware setting",
+        "config_set" => "Save settings",
+        "policy_set" => "Change safety rules",
+        "approve" => "Allow agent request",
+        "deny" => "Deny agent request",
+        "toolchange_step" | "toolchange_continue" => "Tool change",
+        "rotary_mode" => "Rotary mode",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+    let words = op.replace('_', " ");
+    let mut c = words.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// A daemon error in plain words. The raw text stays in the notice's
+/// details; this is what the toast shows.
+pub fn humanize(err: &str) -> String {
+    let low = err.to_lowercase();
+    let plain = [
+        ("connection refused", "Nothing answered at that address. Check the address and that the machine is on."),
+        ("timed out", "The controller did not answer in time."),
+        ("timeout", "The controller did not answer in time."),
+        ("not connected", "The machine is not connected."),
+        ("no such file", "The file was not found."),
+        ("permission denied", "xsender is not allowed to open it."),
+        ("broken pipe", "The connection to the machine dropped."),
+        ("device not configured", "The USB device went away. Check the cable."),
+        ("resource busy", "Another program is using that port."),
+    ];
+    if let Some((_, text)) = plain.iter().find(|(k, _)| low.contains(k)) {
+        return (*text).to_string();
+    }
+    // anyhow's "{:#}" joins context and cause with ": "; the outer part is the
+    // most readable on its own.
+    let first = err.split(": ").next().unwrap_or(err).trim();
+    let mut c = first.chars();
+    let mut s: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    if !s.is_empty() && !s.ends_with(['.', '!', '?']) {
+        s.push('.');
+    }
+    s
 }
 
 /// What the window does with one daemon event (kept pure so tests can feed events).
@@ -241,7 +344,9 @@ pub fn apply_event(s: &mut Shared, e: Event) {
         }
         Event::Job { state: xsender_core::state::JobState::Paused, message: Some(m) } if m.starts_with("tool change") => {
             s.cues.push("tool_change");
-            s.toast(format!("T{}", &m[1..]), false);
+            // "Tool change: tool 2 (line 40)", in the card's words: the card
+            // says which step comes first.
+            s.toast(format!("T{}", m[1..].replacen("insert tool", "tool", 1)), false);
         }
         Event::Probe { ok: true, .. } => s.cues.push("probe_ok"),
         Event::Message { text } => s.toast(text, false),

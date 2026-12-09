@@ -1,9 +1,16 @@
 //! Info pages next to the machine page: statistics, history, maintenance and
 //! about (with the diagnostics file).
 
+use crate::ui_kit;
 use super::{btn, App};
 use crate::backend::Shared;
-use crate::theme::{section, T};
+use crate::theme::{radius, section, space, T};
+
+/// The finished-versus-stopped bar: widest, and its height.
+const SPLIT_BAR_W: f32 = 320.0;
+const SPLIT_BAR_H: f32 = 12.0;
+/// Key–value grids: column gap and row gap.
+const GRID_GAP: egui::Vec2 = vec2(space::M, space::XS);
 use egui::{vec2, RichText, Sense, Stroke};
 use serde_json::{json, Value};
 
@@ -40,9 +47,9 @@ impl App {
     }
 
     pub(super) fn info_pages(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for p in ["Machine", "Statistics", "History", "Maintenance", "About"] {
-                if ui.selectable_label(self.info_page == p, p).clicked() {
+                if ui_kit::choice(ui, self.info_page == p, p).clicked() && self.info_page != p {
                     self.info_page = p;
                     self.drop_slots(&["stats", "history", "maint", "msummary"]);
                 }
@@ -65,30 +72,30 @@ impl App {
             return;
         };
         section(ui, "Jobs");
-        egui::Grid::new("stats").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("stats").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
             row(ui, "Jobs run", s["jobs"].to_string());
             row(ui, "Cutting time", fmt_dur(s["cutting_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Average job", fmt_dur(s["average_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Longest job", fmt_dur(s["longest_seconds"].as_f64().unwrap_or(0.0)));
             row(ui, "Alarms", s["alarms"].to_string());
-        });
+        }));
         // Finished versus stopped or failed, as one bar.
         let done = s["completed"].as_f64().unwrap_or(0.0);
         let other = s["cancelled_or_failed"].as_f64().unwrap_or(0.0);
         if done + other > 0.0 {
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(320.0), 12.0), Sense::hover());
+            ui.add_space(space::S);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(SPLIT_BAR_W), SPLIT_BAR_H), Sense::hover());
             let split = r.min.x + r.width() * (done / (done + other)) as f32;
             let p = ui.painter();
-            p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(split, r.max.y)), 3.0, T.ok);
-            p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, r.min.y), r.max), 3.0, T.warn);
-            p.rect_stroke(r, 3.0, Stroke::new(1.0, T.border), egui::StrokeKind::Inside);
+            p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(split, r.max.y)), radius::SM, T.ok);
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(split, r.min.y), r.max), radius::SM, T.warn);
+            p.rect_stroke(r, radius::SM, Stroke::new(1.0, T.border), egui::StrokeKind::Inside);
             ui.label(RichText::new(format!("{done} finished · {other} stopped or failed")).small());
         }
         let per = s["per_machine"].as_array().cloned().unwrap_or_default();
         if !per.is_empty() {
             section(ui, "Per machine");
-            egui::Grid::new("per_machine").num_columns(3).striped(true).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
+            egui::Grid::new("per_machine").num_columns(3).striped(true).spacing(GRID_GAP).show(ui, |ui| {
                 for m in per {
                     ui.label(RichText::new(m["machine"].as_str().unwrap_or("")).small());
                     ui.label(format!("{} jobs", m["jobs"]));
@@ -101,7 +108,7 @@ impl App {
             section(ui, "Machine setup");
             let yes = |v: &Value| if v == &json!(true) { "on".to_string() } else { "off".to_string() };
             let mm = |v: &Value| v.as_array().map(|a| a.iter().map(|x| x.as_f64().map(|f| format!("{f:.0}")).unwrap_or("?".into())).collect::<Vec<_>>().join(" × ")).unwrap_or_default();
-            egui::Grid::new("msum").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+            egui::Grid::new("msum").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
                 row(ui, "Axes", m["axes"].as_str().unwrap_or("").to_string());
                 row(ui, "Travel", format!("{} mm", mm(&m["travel_mm"])));
                 row(ui, "Soft limits", yes(&m["soft_limits"]));
@@ -116,22 +123,22 @@ impl App {
     fn page_history(&mut self, ui: &mut egui::Ui) {
         let h = self.slot("history", "history", json!({ "limit": 200 })).and_then(|h| h.as_array().cloned()).unwrap_or_default();
         for (kind, title, empty) in [("job", "Jobs", "No jobs yet."), ("alarm", "Alarms and errors", "No alarms or errors.")] {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 section(ui, title);
                 let label = format!("Clear {}", title.to_lowercase());
                 if self.confirm_clear.as_deref() == Some(kind) {
                     ui.label(RichText::new("Clear for good?").color(T.warn).small());
-                    if ui.small_button("Yes, clear").clicked() {
+                    if ui_kit::btn_sm(ui, "Yes, clear", true).clicked() {
                         self.confirm_clear = None;
                         self.be.call_then("history_clear", json!({ "kind": kind }), None, Some(|s: &mut Shared, _: &Value| {
                             s.slots.remove("history");
                             s.slots.remove("stats");
                         }));
                     }
-                    if ui.small_button("Keep").clicked() {
+                    if ui_kit::btn_sm(ui, "Keep", true).clicked() {
                         self.confirm_clear = None;
                     }
-                } else if ui.small_button(&label).clicked() {
+                } else if ui_kit::btn_sm(ui, &label, true).clicked() {
                     self.confirm_clear = Some(kind.to_string());
                 }
             });
@@ -141,7 +148,7 @@ impl App {
                 continue;
             }
             egui::ScrollArea::vertical().id_salt(kind).max_height(180.0).show(ui, |ui| {
-                egui::Grid::new(format!("hist_{kind}")).num_columns(4).striped(true).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
+                egui::Grid::new(format!("hist_{kind}")).num_columns(4).striped(true).spacing(GRID_GAP).show(ui, |ui| {
                     for e in rows {
                         ui.label(RichText::new(xsender_core::config::utc_stamp(e["at"].as_u64().unwrap_or(0))).small().color(T.dim));
                         ui.label(RichText::new(e["name"].as_str().unwrap_or("")).small());
@@ -174,26 +181,26 @@ impl App {
             let name = task["name"].as_str().unwrap_or("").to_string();
             let used = task["hours_since_reset"].as_f64().unwrap_or(0.0);
             let every = task["interval_hours"].as_f64().unwrap_or(1.0).max(1e-9);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&name).strong());
                 if t["due"] == json!(true) {
                     ui.label(RichText::new("Due").color(T.warn).strong());
                 }
                 ui.add(egui::ProgressBar::new((used / every).min(1.0) as f32).desired_width(120.0).text(format!("{used:.1} of {every:.0} h")));
-                let r = ui.small_button("Done");
+                let r = ui_kit::btn_sm(ui, "Done", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Done: {name}")));
                 if r.clicked() {
                     self.be.call_then("maintenance_reset", json!({ "name": name }), None, Some(|s: &mut Shared, _: &Value| {
                         s.slots.remove("maint");
                     }));
                 }
-                let r = ui.small_button("Delete");
+                let r = ui_kit::btn_sm(ui, "Delete", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Delete task {name}")));
                 if r.clicked() {
                     delete = Some(i);
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let l = ui.label(RichText::new("Every").small());
                 let mut h = every;
                 let r = ui.add(egui::DragValue::new(&mut h).range(1.0..=10000.0).suffix(" h"));
@@ -216,7 +223,7 @@ impl App {
             ui.label(RichText::new("No tasks yet.").small().color(T.dim));
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let l = ui.label("New task");
             ui.add(egui::TextEdit::singleline(&mut self.maint_name).desired_width(140.0).hint_text("Name")).labelled_by(l.id);
             let l = ui.label("every");
@@ -234,18 +241,18 @@ impl App {
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
         section(ui, "About xsender");
-        egui::Grid::new("about").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui_kit::inset(ui, crate::theme::Tone::Neutral, |ui| egui::Grid::new("about").num_columns(2).spacing(GRID_GAP).show(ui, |ui| {
             row(ui, "Version", env!("CARGO_PKG_VERSION").to_string());
             row(ui, "License", env!("CARGO_PKG_LICENSE").to_string());
             row(ui, "Data folder", xsender_core::config::home_dir().display().to_string());
             row(ui, "Agents", "Use `xsender mcp` (MCP) or `xsender <op>` (command line).".into());
-        });
+        }));
         section(ui, "Diagnostics");
         ui.label(RichText::new("Saves one ZIP file with a plain report, firmware settings, recent alarms, the console and the loaded program. Send it to whoever helps you.").small().color(T.dim));
-        if btn(ui, "Save diagnostics…", true) {
-            if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-diagnostics.zip").save_file() {
-                self.be.call_toast("diagnostics", json!({ "path": p.to_string_lossy() }), "Diagnostics saved");
-            }
+        if btn(ui, "Save diagnostics…", true)
+            && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-diagnostics.zip").save_file()
+        {
+            self.be.call_toast("diagnostics", json!({ "path": p.to_string_lossy() }), "Diagnostics saved");
         }
     }
 }

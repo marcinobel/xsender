@@ -1,0 +1,614 @@
+//! Things that need attention: the persistent alert banner (alarms, a lost
+//! connection during a job, errors while pop-ups are off, a first tip), the
+//! pop-up notifications and the agent approval dialog.
+
+use super::{display, gate, shell, App, Tab};
+use crate::backend::Toast;
+use crate::theme::{self, elevation, layout as metrics, motion, radius, space, ty, Tone, T};
+use crate::ui_kit::{self, icons::Icon, tone_btn, tone_btn_sized, UndoAction};
+use crate::viewport::Preview;
+use egui::accesskit::Role;
+use egui::{vec2, Align, Align2, Id, Key, Layout, Modifiers, Order, Rect, RichText, Stroke};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+use xsender_core::state::{ConnState, MachineState};
+
+/// Widest the alert banner gets.
+const BANNER_W: f32 = 520.0;
+/// Widest a toast gets.
+const TOAST_W: f32 = 330.0;
+/// Tone bar on the left of a toast.
+const TOAST_BAR_W: f32 = 3.0;
+/// Allow in the approval dialog only works this long after it showed, so a
+/// click meant for something else cannot approve a move.
+pub const APPROVAL_ARM: Duration = Duration::from_millis(800);
+/// Approval dialog width and its Allow button.
+const APPROVAL_W: f32 = 440.0;
+/// The banner's and a toast's leading icon.
+const BANNER_ICON: f32 = 18.0;
+const TOAST_ICON: f32 = 16.0;
+/// Agent operations that move the machine to a place.
+const MOVE_OPS: [&str; 7] = ["jog", "jog_continuous", "goto", "goto_zero", "goto_corner", "park", "home"];
+
+/// What the alert banner shows, most urgent first.
+#[derive(Clone, Debug, PartialEq)]
+enum Banner {
+    /// `help` is the controller's own text for the code when the daemon
+    /// sent one (alarm 3: "…Re-home to be safe").
+    Alarm { code: u32, title: String, help: String },
+    /// The connection dropped while a job was being sent.
+    Lost { args: Value },
+    /// A limit alarm, a reset in motion or a failed homing was unlocked;
+    /// the machine still has to home before the next run.
+    LimitFollowUp { code: u32 },
+    /// An error while pop-ups are off (it would be lost otherwise).
+    Error { id: u64, text: String },
+    Tip(&'static str),
+}
+
+/// A key pressed while the approval dialog is open. There is no Allow key:
+/// allowing a move takes a click (or Space on the focused Allow button).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ApprovalKey {
+    Deny,
+}
+
+fn pending_approvals(status: &Option<Value>) -> Vec<Value> {
+    let list = status.as_ref().and_then(|s| s["approvals"].as_array().cloned()).unwrap_or_default();
+    list.into_iter().filter(|a| a["state"] == json!("pending")).collect()
+}
+
+/// Where an agent's move would end, in work coordinates, when the request
+/// says so (jog, goto, goto_zero).
+pub(super) fn approval_preview(a: &Value, m: &MachineState, safe_height: f64) -> Option<Preview> {
+    let args = &a["args"];
+    let w = m.status.wpos;
+    let get = |k: &str| args[k].as_f64();
+    let keys = ["x", "y", "z"];
+    let target = match a["op"].as_str()? {
+        "jog" => std::array::from_fn(|i| w[i] + get(keys[i]).unwrap_or(0.0)),
+        "goto" if args["relative"].as_bool() == Some(true) => std::array::from_fn(|i| w[i] + get(keys[i]).unwrap_or(0.0)),
+        "goto" if args["machine"].as_bool() == Some(true) => std::array::from_fn(|i| get(keys[i]).map(|v| v - m.status.wco[i]).unwrap_or(w[i])),
+        "goto" => std::array::from_fn(|i| get(keys[i]).unwrap_or(w[i])),
+        "goto_zero" => {
+            let axes = args["axes"].as_str().unwrap_or("XY").to_uppercase();
+            std::array::from_fn(|i| if axes.contains(["X", "Y", "Z"][i]) { 0.0 } else { w[i] })
+        }
+        _ => return None,
+    };
+    let xy_at = approval_path(a).map(|_| xy_height(m, safe_height));
+    Some(Preview { from: Some(w), target, xy_at })
+}
+
+/// The work Z a `goto` moves X and Y at: the safe height (`safe_height` mm
+/// under the top of Z travel) when travel is known and the tool is below it,
+/// else where the tool is – the same rule as the daemon's lift.
+pub(super) fn xy_height(m: &MachineState, safe_height: f64) -> f64 {
+    let here = m.status.wpos[2];
+    let safe = xsender_core::safety::machine_limits(m).filter(|_| m.status.homed).map(|l| l.max[2] - safe_height - m.status.wco[2]);
+    safe.map_or(here, |z| z.max(here))
+}
+
+/// What an approval request asks for, in plain words: "Go to", "Go to,
+/// relative to here", "Jog".
+pub(super) fn approval_action(a: &Value) -> String {
+    let op = a["op"].as_str().unwrap_or("");
+    let label = crate::backend::op_label(op);
+    let args = &a["args"];
+    if op == "goto" && args["relative"].as_bool() == Some(true) {
+        format!("{label}, relative to here")
+    } else if op == "goto" && args["machine"].as_bool() == Some(true) {
+        format!("{label}, in machine coordinates")
+    } else {
+        label.to_string()
+    }
+}
+
+/// How a requested move gets to its target, when it is not a straight
+/// line: `goto` (and `goto_zero`) with X or Y lifts to the safe height
+/// first, then moves in X and Y, then Z.
+pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
+    let args = &a["args"];
+    let xy = match a["op"].as_str()? {
+        "goto" => !args["x"].is_null() || !args["y"].is_null(),
+        "goto_zero" => args["axes"].as_str().unwrap_or("XY").to_uppercase().contains(['X', 'Y']),
+        _ => false,
+    };
+    xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
+}
+
+/// Alarms after which the position is not to be trusted until the machine
+/// homes: the limits (1, 2), a reset in motion (3) and failed homing (6–10).
+fn needs_home_after(code: u32) -> bool {
+    matches!(code, 1..=3 | 6..=10)
+}
+
+/// What to do after one of those alarms is unlocked instead of homed. After
+/// a hard limit or a reset in motion the position is probably lost, so
+/// homing comes before anything else.
+pub(super) fn limit_follow_text(code: u32) -> &'static str {
+    match code {
+        1 => "Jog off the switch, then home again before running: the position may be lost.",
+        3 => "The reset stopped a move, so the position may be lost. Home before running.",
+        6..=10 => "Homing did not finish. Fix the cause, then home again before running.",
+        _ => "Jog away from the limit, then Home before running.",
+    }
+}
+
+impl App {
+    /// Keeps the follow-up banner from an alarm that leaves the position
+    /// untrusted (`needs_home_after`) until the machine homes, the link
+    /// drops, or it is dismissed. A new alarm
+    /// replaces it (the alarm banner shows first).
+    pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
+        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
+            self.limit_follow = None;
+            return;
+        };
+        match m.status.state.as_str() {
+            "Alarm" => {
+                self.limit_follow = m.alarm.as_ref().map(|a| a.code).filter(|c| needs_home_after(*c));
+            }
+            "Home" => self.limit_follow = None,
+            _ => {}
+        }
+    }
+
+    /// The free view column between the cards (x range).
+    pub(super) fn view_column(&self) -> (f32, f32) {
+        let r = &self.rects;
+        let g = metrics::current().gutter;
+        let left = r.program.max.x + g;
+        let right = if self.narrow { r.view.max.x - g } else { r.machine.min.x - g };
+        (left, right.max(left))
+    }
+
+    /// Notices a connection lost while a job was being sent, for the banner.
+    pub(super) fn track_link(&mut self, m: &Option<MachineState>) {
+        let Some(m) = m.as_ref() else { return };
+        let connected = m.connection.state == ConnState::Connected;
+        if connected {
+            self.lost_job = None;
+            self.link = Some((gate::job_active(m), m.connection.target.as_ref().map(shell::connect_args)));
+        } else if let Some((true, args)) = self.link.take() {
+            self.lost_job = Some(args.unwrap_or(Value::Null));
+        }
+    }
+
+    fn banner(&self, m: &Option<MachineState>, status: &Option<Value>, mode: &str) -> Option<Banner> {
+        if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected && m.status.state == "Alarm") {
+            let (code, title, help) = m.alarm.as_ref().map(|a| (a.code, a.title.clone(), a.help.clone())).unwrap_or((0, "Alarm".into(), String::new()));
+            return Some(Banner::Alarm { code, title, help });
+        }
+        if let Some(args) = &self.lost_job {
+            return Some(Banner::Lost { args: args.clone() });
+        }
+        if let Some(code) = self.limit_follow {
+            return Some(Banner::LimitFollowUp { code });
+        }
+        if mode == "off" {
+            let s = self.be.shared.lock().unwrap();
+            if let Some(t) = s.notices.iter().rev().find(|t| t.error && t.id > self.banner_error_seen) {
+                return Some(Banner::Error { id: t.id, text: t.text.clone() });
+            }
+        }
+        let m = m.as_ref()?;
+        let off = self.view.mode() == crate::viewport::VisMode::Off;
+        display::banner_tip(m, status, off, &self.tips_dismissed).map(Banner::Tip)
+    }
+
+    /// The persistent alert banner, centre-top of the view under the toolbar.
+    /// It stays until the cause is gone or it is dismissed.
+    pub(super) fn alert_banner(&mut self, ctx: &egui::Context, m: &Option<MachineState>, status: &Option<Value>) {
+        self.banner_rect = Rect::NOTHING;
+        let mode = self.cfg()["toast_mode"].as_str().unwrap_or("timed").to_string();
+        let Some(b) = self.banner(m, status, &mode) else { return };
+        let (left, right) = self.view_column();
+        let w = BANNER_W.min(right - left);
+        if w < 120.0 {
+            return;
+        }
+        let g = metrics::current().gutter;
+        let top = self.rects.banner_anchor.y.max(self.toolbar_rect.max.y + g);
+        let at = egui::pos2((left + right) / 2.0, top);
+        let (title, text, tone, icon) = match &b {
+            Banner::Alarm { code, title, help } => {
+                let text = if help.trim().is_empty() { display::alarm_help(*code).to_string() } else { help.clone() };
+                (format!("Alarm {code} – {title}"), text, Tone::Danger, Icon::Warning)
+            }
+            Banner::Lost { .. } => (
+                "Connection lost during a job".to_string(),
+                "Sending stopped when the connection dropped. Check the cable or network, then reconnect. Check the work before you run again.".to_string(),
+                Tone::Danger,
+                Icon::Plug,
+            ),
+            Banner::Error { text, .. } => ("Error".to_string(), text.clone(), Tone::Danger, Icon::Warning),
+            Banner::LimitFollowUp { code } => (format!("After alarm {code}"), limit_follow_text(*code).to_string(), Tone::Warn, Icon::Warning),
+            Banner::Tip(t) => ("Tip".to_string(), t.to_string(), Tone::Primary, Icon::Info),
+        };
+        let edge = ui_kit::tone_color(tone);
+        let urgent = tone == Tone::Danger;
+        let frame = egui::Frame::new()
+            .fill(T.panel)
+            .stroke(Stroke::new(2.0, edge))
+            .corner_radius(radius::LG)
+            .inner_margin(egui::Margin::same(space::M as i8))
+            .shadow(elevation::e3());
+        let r = egui::Area::new(Id::unique("alert_banner")).fixed_pos(at).pivot(Align2::CENTER_TOP).order(Order::Foreground).show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(w - 2.0 * space::M);
+                ui.horizontal_top(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(BANNER_ICON, BANNER_ICON), egui::Sense::hover());
+                    crate::ui_kit::icons::paint(ui.painter(), ir, icon, edge);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&title).text_style(ty::title()).color(if urgent { T.err } else { T.text }));
+                        ui.label(RichText::new(&text).color(T.text));
+                        ui.add_space(space::XS);
+                        ui.horizontal_wrapped(|ui| self.banner_actions(ui, &b));
+                    });
+                });
+            })
+            .response
+        });
+        let resp = r.inner;
+        ui_kit::a11y::name(&resp, Role::Alert, &title);
+        ui_kit::a11y::live(&resp, urgent);
+        self.banner_rect = resp.rect;
+    }
+
+    fn banner_actions(&mut self, ui: &mut egui::Ui, b: &Banner) {
+        match b {
+            Banner::Alarm { code, .. } => {
+                // One correct next step per alarm. Homing for the alarms it
+                // clears (`gate::home_clears`: 11, a reset in motion, a
+                // failed homing) when the machine homes – the same rule as
+                // the top bar and the keys (L-8, UX-M4).
+                let home = self.frame_machine.as_ref().map(gate::can_home).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                let homing_off = self.frame_machine.as_ref().is_some_and(|m| *code != 11 && !gate::homing_enabled(m));
+                match code {
+                    c if gate::home_clears(*c) && !homing_off => {
+                        let g = home;
+                        let r = tone_btn(ui, "Home now", Tone::Primary, g.allowed());
+                        let r = if g.allowed() { r.on_hover_text("Home the machine; keep clear") } else { g.explain(r) };
+                        if r.clicked() {
+                            self.be.call("home", json!({}));
+                        }
+                    }
+                    1 | 2 => {
+                        let r = tone_btn(ui, "Unlock and jog away", Tone::Warn, true).on_hover_text("Unlock, and switch jogging to the Precise preset");
+                        if r.clicked() {
+                            self.be.call("unlock", json!({}));
+                            self.select_preset("precise");
+                            self.panel_hidden = false;
+                            self.switch_tab(Tab::Control);
+                        }
+                    }
+                    _ => {
+                        if tone_btn(ui, "Unlock", Tone::Warn, true).clicked() {
+                            self.be.call("unlock", json!({}));
+                        }
+                    }
+                }
+                if ui_kit::btn_sm(ui, "Details", true).on_hover_text("Open the alarm text in Info").clicked() {
+                    self.panel_hidden = false;
+                    self.switch_tab(Tab::Info);
+                    self.info_page = "Machine";
+                }
+            }
+            Banner::LimitFollowUp { .. } => {
+                let g = self.frame_machine.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                let r = g.explain(tone_btn(ui, "Home now", Tone::Primary, g.allowed()));
+                if r.clicked() {
+                    self.be.call("home", json!({}));
+                    self.limit_follow = None;
+                }
+                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
+                    self.limit_follow = None;
+                }
+            }
+            Banner::Lost { args } => {
+                if !args.is_null() && tone_btn(ui, "Reconnect", Tone::Primary, !self.be.busy("connect")).clicked() {
+                    self.connect(args.clone());
+                }
+                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
+                    self.lost_job = None;
+                }
+            }
+            Banner::Error { id, .. } => {
+                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
+                    self.banner_error_seen = *id;
+                }
+                if ui_kit::btn_sm(ui, "All notifications", true).clicked() {
+                    self.banner_error_seen = *id;
+                    self.notices_open = true;
+                }
+            }
+            Banner::Tip(t) => {
+                if ui_kit::btn_sm(ui, "Got it", true).clicked() {
+                    self.tips_dismissed.push(t);
+                }
+            }
+        }
+    }
+
+    /// Pop-up notifications, stacked under the view toolbar (and the banner
+    /// and the tool-change card) at the right of the view, in both layouts.
+    /// Errors are never lost: with pop-ups
+    /// off they go to the banner, and every notice stays in the Notifications
+    /// list.
+    pub(super) fn toasts(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        let now = Instant::now();
+        self.undo.retain(|u| !u.toast.expired(now));
+        let cfg = self.cfg();
+        let mode = cfg["toast_mode"].as_str().unwrap_or("timed").to_string();
+        let secs = cfg["toast_seconds"].as_f64().unwrap_or(5.0) as f32;
+        let toasts = {
+            let mut s = self.be.shared.lock().unwrap();
+            match mode.as_str() {
+                "off" => s.toasts.clear(),
+                "until_closed" => {}
+                _ => s.toasts.retain(|t| now.duration_since(t.at).as_secs_f32() < if t.error { secs.max(10.0) } else { secs }),
+            }
+            s.toasts.clone()
+        };
+        if toasts.is_empty() && self.undo.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        let g = metrics::current().gutter;
+        // In both layouts under the view toolbar (and the banner and the
+        // tool-change card), at the right of the view column: in the narrow
+        // layout too, so they never cover the jog pad and the DRO (UX-L6).
+        let (left, right) = self.view_column();
+        let width = TOAST_W.min(right - left);
+        // Under the tool-change card when they would share columns.
+        let tc = self.tc_rect.is_positive() && self.tc_rect.max.x > right - width && self.tc_rect.min.x < right;
+        let tc_below = if tc { self.tc_rect.max.y + g } else { f32::MIN };
+        let below = [self.rects.toast_anchor.y, self.toolbar_rect.max.y + g, self.banner_rect.max.y + g, tc_below].into_iter().fold(f32::MIN, f32::max);
+        let (anchor, pivot) = (egui::pos2(right, below), self.rects.toast_pivot);
+        let area = egui::Area::new(Id::unique("toasts")).fixed_pos(anchor).pivot(pivot).order(Order::Foreground).accessible_name("Pop-up notifications");
+        area.show(ctx, |ui| {
+            ui.set_width(width);
+            let mut i = 0;
+            while i < self.undo.len() {
+                // Undo waits while zero may not change on its axes, and
+                // says why.
+                let g = match m.as_ref() {
+                    Some(m) => self.zero_gate_now(m, &self.undo[i].zero.axis_letters()),
+                    None => gate::Gate::closed("Connect a machine first"),
+                };
+                match ui_kit::undo_toast(ui, &self.undo[i].toast, width - 2.0 * space::M, &g) {
+                    UndoAction::Undo => {
+                        let u = self.undo.remove(i);
+                        if let Some(m) = m.as_ref() {
+                            self.undo_zero(&u.zero, m);
+                        }
+                    }
+                    UndoAction::Dismiss => {
+                        self.undo.remove(i);
+                    }
+                    UndoAction::None => i += 1,
+                }
+                ui.add_space(space::S - ui.spacing().item_spacing.y);
+            }
+            for t in toasts.iter().rev() {
+                self.toast(ui, t, width);
+                ui.add_space(space::S - ui.spacing().item_spacing.y);
+            }
+            let rect = ui.min_rect();
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
+            });
+        });
+    }
+
+    /// One toast: tone bar, glyph, "Error:/Done:/Info:" prefix, the text and
+    /// a close button. Fades in unless motion is reduced.
+    fn toast(&mut self, ui: &mut egui::Ui, t: &Toast, width: f32) {
+        let (c, icon, prefix) = match t.kind {
+            "error" => (T.err, Icon::Warning, "Error:"),
+            "success" => (T.ok, Icon::Check, "Done:"),
+            _ => (T.accent, Icon::Info, "Info:"),
+        };
+        let enter = motion::base();
+        let alpha = if enter > 0.0 { (t.at.elapsed().as_secs_f32() / enter).clamp(0.0, 1.0) } else { 1.0 };
+        if alpha < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let close = metrics::current().small_h;
+        let pad = space::S as i8;
+        let r = ui
+            .scope(|ui| {
+                ui.set_opacity(alpha);
+                egui::Frame::new()
+                    .fill(T.panel)
+                    .stroke(Stroke::new(1.0, T.border))
+                    .corner_radius(radius::LG)
+                    .inner_margin(egui::Margin { left: pad + (TOAST_BAR_W + space::XXS) as i8, right: pad, top: pad, bottom: pad })
+                    .shadow(elevation::e2())
+                    .show(ui, |ui| {
+                        let inner = width - 2.0 * space::S - TOAST_BAR_W - space::XXS;
+                        ui.set_width(inner);
+                        ui.horizontal_top(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(vec2(TOAST_ICON, TOAST_ICON), egui::Sense::hover());
+                            crate::ui_kit::icons::paint(ui.painter(), ir, icon, c);
+                            let text_w = (inner - TOAST_ICON - close - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+                            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                                ui.set_max_width(text_w);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(prefix).strong().color(c));
+                                    ui.label(RichText::new(&t.text).color(T.text));
+                                });
+                            });
+                            if ui_kit::icon_btn(ui, Icon::Close, "Dismiss notification", true).clicked() {
+                                self.be.shared.lock().unwrap().toasts.retain(|x| x.id != t.id);
+                            }
+                        });
+                    })
+                    .response
+            })
+            .inner;
+        let bar = Rect::from_min_max(r.rect.min, egui::pos2(r.rect.min.x + TOAST_BAR_W, r.rect.max.y));
+        let rr = radius::LG;
+        ui.painter().rect_filled(bar, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, c.gamma_multiply(alpha));
+        ui_kit::a11y::live(&r, t.error);
+    }
+
+    /// Takes Enter while an approval is waiting, before the shortcuts run:
+    /// with nothing focused, Enter denies; a focused dialog button gets Enter
+    /// itself. Shift+Enter (the Run key) is taken so it never starts a job
+    /// from here, and allows nothing. While a text box has the keyboard the
+    /// keys stay with it (Enter sends the console line, not a Deny).
+    pub(super) fn approval_keys(&mut self, ctx: &egui::Context, status: &Option<Value>) {
+        self.approval_key = None;
+        if pending_approvals(status).is_empty() || ctx.text_edit_focused() || self.typing {
+            return;
+        }
+        let focused = ctx.memory(|mem| mem.focused().is_some());
+        self.approval_key = ctx.input_mut(|i| {
+            // Shift first: the plain pattern also matches Shift+Enter.
+            if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+                None
+            } else if !focused && i.consume_key(Modifiers::NONE, Key::Enter) {
+                Some(ApprovalKey::Deny)
+            } else {
+                None
+            }
+        });
+    }
+
+    /// The ghost target for the first waiting approval, for the 3D view.
+    pub(super) fn approval_target(&self, status: &Option<Value>, m: &Option<MachineState>) -> Option<Preview> {
+        let a = pending_approvals(status).into_iter().next()?;
+        approval_preview(&a, m.as_ref()?, self.safe_height())
+    }
+
+    /// The safe height (mm under the top of Z travel) the daemon lifts to.
+    pub(super) fn safe_height(&self) -> f64 {
+        self.cfg()["safe_height"].as_f64().unwrap_or(5.0)
+    }
+
+    /// Agent requests as a modal dialog on a scrim (the safety buttons stay
+    /// above it). Deny has the focus and is on the left; Allow arms after
+    /// `APPROVAL_ARM` and only while the machine is free, and has no key.
+    /// Enter denies.
+    pub(super) fn approvals(&mut self, ctx: &egui::Context, status: &Option<Value>, m: &Option<MachineState>) {
+        let pending = pending_approvals(status);
+        let ids: Vec<u64> = pending.iter().filter_map(|a| a["id"].as_u64()).collect();
+        self.approval_seen.retain(|id, _| ids.contains(id));
+        let Some(a) = pending.first() else { return };
+        let id = a["id"].as_u64().unwrap_or(0);
+        let first = !self.approval_seen.contains_key(&id);
+        let shown = *self.approval_seen.entry(id).or_insert_with(Instant::now);
+        let since = shown.elapsed();
+        let armed = since >= APPROVAL_ARM;
+        if !armed {
+            ctx.request_repaint_after(APPROVAL_ARM - since);
+        }
+        let free = m.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
+        let can_allow = armed && free.allowed();
+        let op = a["op"].as_str().unwrap_or("");
+        let title = if MOVE_OPS.contains(&op) { "Agent wants to move the machine".to_string() } else { format!("Agent wants to: {}", crate::backend::op_label(op)) };
+
+        if let Some(ApprovalKey::Deny) = self.approval_key.take() {
+            self.be.call("deny", json!({ "id": id }));
+            return;
+        }
+
+        let mid = Id::unique("approval_modal");
+        let area = egui::Modal::default_area(mid).role(Role::AlertDialog).accessible_name(&title);
+        let frame = theme::card_frame().shadow(elevation::e3()).inner_margin(egui::Margin::same(space::L as i8));
+        egui::Modal::new(mid).area(area).frame(frame).backdrop_color(elevation::scrim()).show(ctx, |ui| {
+            ui.set_width(APPROVAL_W);
+            let t = ui.label(RichText::new(&title).text_style(ty::heading()).color(T.text));
+            ui_kit::a11y::heading_named(&t, 2, &title);
+            if pending.len() > 1 {
+                ui.label(RichText::new(format!("Request 1 of {}", pending.len())).small().color(T.dim));
+            }
+            ui.add_space(space::S);
+            self.approval_facts(ui, a, m);
+            // The agent's own words and the raw call, for whoever wants them.
+            egui::CollapsingHeader::new("Details").id_salt(("approval_details", id)).default_open(false).show(ui, |ui| {
+                if let Some(summary) = a["summary"].as_str().filter(|t| !t.is_empty()) {
+                    ui.label(RichText::new(summary).text_style(egui::TextStyle::Small).color(T.dim));
+                }
+                ui.label(RichText::new(format!("{op} {}", a["args"])).text_style(crate::theme::ty::mono_small()).color(T.dim));
+            });
+            ui.add_space(space::L);
+            let size = metrics::current().safety_btn;
+            ui.horizontal(|ui| {
+                let deny = tone_btn_sized(ui, "Deny", Tone::Neutral, true, size);
+                if first {
+                    deny.request_focus();
+                }
+                if deny.clicked() {
+                    self.be.call("deny", json!({ "id": id }));
+                }
+                ui.add_space(space::L);
+                let allow = tone_btn_sized(ui, "Allow", Tone::Ok, can_allow, size);
+                let allow = if !armed { ui_kit::tip(allow, "Allow unlocks in a moment") } else { free.explain(allow) };
+                if allow.clicked() && can_allow {
+                    self.be.call("approve", json!({ "id": id }));
+                }
+                if pending.len() > 1 {
+                    ui.add_space(space::L);
+                    // Denying is the safe choice: neutral, not red.
+                    if tone_btn(ui, "Deny all", Tone::Neutral, true).clicked() {
+                        for d in &ids {
+                            self.be.call("deny", json!({ "id": d }));
+                        }
+                    }
+                }
+            });
+            ui.label(RichText::new("Enter denies · Allow needs a click").small().color(T.dim));
+        });
+    }
+
+    /// Key-value summary of a request in plain words: target in axis
+    /// colours, from where, how far, and what the agent asks for. The raw
+    /// call stays in the collapsed Details.
+    fn approval_facts(&self, ui: &mut egui::Ui, a: &Value, m: &Option<MachineState>) {
+        let preview = m.as_ref().and_then(|m| approval_preview(a, m, self.safe_height()));
+        egui::Grid::new("approval_facts").num_columns(2).spacing(vec2(space::M, space::XS)).show(ui, |ui| {
+            let key = |ui: &mut egui::Ui, k: &str| {
+                ui.label(RichText::new(k).color(T.dim));
+            };
+            if let Some(p) = preview {
+                let xyz = |ui: &mut egui::Ui, v: [f64; 3], coloured: bool| {
+                    ui.horizontal(|ui| {
+                        for (i, ax) in ["X", "Y", "Z"].iter().enumerate() {
+                            let c = if coloured { T.axis[i] } else { T.dim };
+                            ui.label(RichText::new(*ax).strong().color(c));
+                            ui.label(RichText::new(format!("{:.3}", v[i])).monospace().color(T.text));
+                        }
+                    });
+                };
+                // Work coordinates, said out loud: a wrong work zero is the
+                // usual reason a target is not where the person expects.
+                key(ui, "Target (work, mm)");
+                xyz(ui, p.target, true);
+                ui.end_row();
+                if let Some(from) = p.from {
+                    key(ui, "From (work, mm)");
+                    xyz(ui, from, false);
+                    ui.end_row();
+                    let d = (0..3).map(|i| (p.target[i] - from[i]).powi(2)).sum::<f64>().sqrt();
+                    key(ui, "Straight-line distance");
+                    ui.label(RichText::new(format!("{d:.3} mm")).monospace().color(T.text));
+                    ui.end_row();
+                    if let Some(path) = approval_path(a) {
+                        key(ui, "Path");
+                        ui.label(RichText::new(path).color(T.text));
+                        ui.end_row();
+                    }
+                }
+            }
+            key(ui, "Action");
+            ui.label(RichText::new(approval_action(a)).color(T.text));
+            ui.end_row();
+            key(ui, "Asked");
+            ui.label(RichText::new(format!("{:.0} s ago", a["age_s"].as_f64().unwrap_or(0.0))).color(T.text));
+            ui.end_row();
+        });
+    }
+}

@@ -19,9 +19,16 @@ fn idle() -> MachineState {
     m
 }
 
+/// Scrolls the Machine card until the control named `label` is in view (the
+/// spindle and coolant panels sit below the jog pad and overrides).
+fn show(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, label: &str) {
+    reveal(h, label);
+}
+
 #[test]
 fn spindle_speed_direction_stop_and_range() {
     let mut h = harness(Tab::Control, status(&idle()));
+    show(&mut h, "Stop spindle");
     h.get_by_label("Speed").set_value_accesskit(12000.0);
     h.run_steps(2);
     h.get_by_label("CW").click();
@@ -38,19 +45,21 @@ fn spindle_speed_direction_stop_and_range() {
     m.status.spindle_rpm = 11950.0;
     set_status(&mut h, status(&m));
     h.get_by_label("11950 rpm now");
-    // The range lives in the firmware ($30 max, $31 min).
-    h.get_by_label("Maximum speed").set_value_accesskit(18000.0);
+    // The range lives in the firmware ($30 max, $31 min): shown here, edited there.
+    h.get_by_label("0–24000 rpm");
+    assert!(calls(&h, "settings_set").is_empty());
+    h.get_by_label("Edit in Firmware").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "settings_set"), json!({ "key": 30, "value": "18000" }));
-    h.get_by_label("Minimum speed").set_value_accesskit(6000.0);
-    h.run_steps(2);
-    assert_eq!(last(&h, "settings_set"), json!({ "key": 31, "value": "6000" }));
+    assert_eq!(h.state().tab(), Tab::Settings);
+    // Filtered to the two range settings.
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Find a setting").value().as_deref(), Some("spindle speed"));
 }
 
 #[test]
 fn speed_slider_option() {
     let mut h = harness(Tab::Control, status(&idle()));
     patch_config(&mut h, json!({ "spindle_slider": true }));
+    show(&mut h, "Stop spindle");
     h.get_by_label("Spindle speed").set_value_accesskit(9000.0);
     h.run_steps(2);
     h.get_by_label("CW").click();
@@ -61,6 +70,7 @@ fn speed_slider_option() {
 #[test]
 fn laser_mode_power_and_test_fire() {
     let mut h = harness(Tab::Control, status(&idle()));
+    show(&mut h, "Stop spindle");
     h.get_by_role_and_label(Role::Button, "Laser").click();
     h.run_steps(2);
     assert_eq!(last(&h, "laser_mode"), json!({ "enabled": true }));
@@ -68,8 +78,11 @@ fn laser_mode_power_and_test_fire() {
     m.settings.insert(32, "1".into());
     m.settings.insert(30, "1000".into());
     set_status(&mut h, status(&m));
+    show(&mut h, "Laser off");
     h.get_by_label("Power").set_value_accesskit(40.0);
     h.run_steps(2);
+    // A stray drag does not change how hard the laser fires (UX N-L5).
+    drag_field(&mut h, "Power");
     h.get_by_label("Laser on").click();
     h.run_steps(2);
     assert_eq!(last(&h, "spindle"), json!({ "state": "cw", "rpm": 40.0 }));
@@ -78,7 +91,10 @@ fn laser_mode_power_and_test_fire() {
     h.get_by_label("Test fire").click();
     h.run_steps(2);
     assert_eq!(last(&h, "laser_test"), json!({ "power": 40.0, "seconds": 0.5 }));
-    h.get_by_label("Maximum power");
+    h.get_by_label("0–1000");
+    h.get_by_label("Laser off").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "spindle"), json!({ "state": "off" }));
     h.get_by_role_and_label(Role::Button, "Spindle").click();
     h.run_steps(2);
     assert_eq!(last(&h, "laser_mode"), json!({ "enabled": false }));
@@ -93,6 +109,7 @@ fn active_spindle_choice_on_grblhal() {
     set_status(&mut h, status(&m));
     h.run_steps(2);
     assert_eq!(calls(&h, "spindles_list").len(), 1);
+    show(&mut h, "Active spindle");
     h.get_by_label("Active spindle").click();
     h.run_steps(2);
     h.get_by_label("Huanyang VFD").click();
@@ -101,8 +118,30 @@ fn active_spindle_choice_on_grblhal() {
 }
 
 #[test]
+fn active_spindle_choice_waits_for_the_job() {
+    // Switching the spindle output mid-job would change what the running
+    // program drives (M6).
+    let mut m = idle();
+    m.connection.firmware = Some(Firmware::GrblHal);
+    let mut h = harness(Tab::Control, status(&idle()));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:spindles_list".into(), json!([{ "number": 0, "name": "PWM", "current": true }, { "number": 1, "name": "Huanyang VFD", "current": false }]));
+    set_status(&mut h, status(&m));
+    h.run_steps(2);
+    // The list was read at rest; then a job starts.
+    m.status.state = "Run".into();
+    m.job.state = xsender_core::state::JobState::Running;
+    set_status(&mut h, status(&m));
+    show(&mut h, "Active spindle");
+    h.get_by_label("Active spindle").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Huanyang VFD").is_none(), "the list does not open during a job");
+    assert!(calls(&h, "spindle_select").is_empty());
+}
+
+#[test]
 fn coolant_buttons_and_state() {
     let mut h = harness(Tab::Control, status(&idle()));
+    show(&mut h, "Coolant off");
     h.get_by_label("Now: off");
     h.get_by_label("Mist").click();
     h.run_steps(2);
@@ -127,7 +166,7 @@ fn panels_can_be_hidden_and_settings_are_saved() {
     assert!(h.query_by_label("Coolant off").is_none());
 
     let mut h = harness(Tab::Settings, status(&idle()));
-    h.get_by_role_and_label(Role::Button, "xsender").click();
+    settings_page(&mut h, "Spindle and coolant");
     h.run_steps(2);
     h.get_by_label("Show the coolant panel").click_accesskit();
     h.run_steps(2);

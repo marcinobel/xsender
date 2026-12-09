@@ -1,269 +1,368 @@
-//! Settings pages for xsender itself (display, connection, jogging) and the
-//! keyboard shortcut table.
+//! Settings pages for xsender itself (General, Jogging, Spindle and coolant,
+//! Jobs and files, Notifications) and the keyboard shortcut table.
 
+use crate::ui_kit;
 use super::App;
 use crate::keymap::{self, ACTIONS};
-use crate::theme::{section, T};
+use crate::theme::{space, Tone, T};
 use egui::{vec2, Align, Layout, RichText};
 use serde_json::{json, Value};
 
+/// A key on the keyboard map.
+const KEY_CAP: egui::Vec2 = vec2(22.0, 20.0);
+
+/// Width of the key button in the shortcut list.
+const CHORD_W: f32 = 110.0;
+
+/// Hold delay the Touch preset sets (ms).
+const TOUCH_HOLD_MS: u64 = 600;
+
+/// A labelled settings row: the label in the form column when it fits,
+/// otherwise on its own line above the control (never truncated, so the
+/// whole label stays readable and searchable). Unnamed inputs the row adds
+/// are labelled by the label.
+pub(super) fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    field_id(ui, label, |ui, id| ui.label_inputs_by(id, add))
+}
+
+/// `field` that hands the label's id to `add`, for inputs that carry a text
+/// of their own (a `DragValue`) and so need an explicit `labelled_by`.
+pub(super) fn field_id<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, egui::Id) -> R) -> R {
+    let w = egui::WidgetText::from(RichText::new(label)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    if w <= ui_kit::FORM_LABEL_W - space::XS {
+        return ui
+            .horizontal(|ui| {
+                let h = crate::theme::layout::current().control_h;
+                let id = ui
+                    .allocate_ui_with_layout(vec2(ui_kit::FORM_LABEL_W, h), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(ui_kit::FORM_LABEL_W);
+                        ui.label(RichText::new(label).color(T.dim)).id
+                    })
+                    .inner;
+                add(ui, id)
+            })
+            .inner;
+    }
+    let l = ui.add(egui::Label::new(RichText::new(label).color(T.dim)).wrap());
+    ui.horizontal_wrapped(|ui| add(ui, l.id)).inner
+}
+
+/// A row of choices (chips) after a label; returns the picked value.
+fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
+    let mut pick = None;
+    field(ui, label, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (v, t) in opts {
+                let r = ui_kit::choice(ui, *current == json!(v), t);
+                let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                if r.clicked() {
+                    pick = Some(*v);
+                }
+            }
+        });
+    });
+    pick
+}
+
 impl App {
-    pub(super) fn settings_app(&mut self, ui: &mut egui::Ui) {
+    /// Settings › General: units, display, connection, backups.
+    pub(super) fn settings_general(&mut self, ui: &mut egui::Ui) {
         let c = self.cfg();
-        if !c.is_object() {
-            ui.label(RichText::new("Loading settings…").small().color(T.dim));
-            return;
-        }
-        section(ui, "Display");
-        ui.horizontal(|ui| {
-            ui.label("Units");
-            for (v, l) in [("mm", "mm"), ("inch", "inch")] {
-                if ui.selectable_label(c["units"] == json!(v), l).clicked() {
-                    self.cfg_set(json!({ "units": v }));
-                }
-            }
-            ui.separator();
-            ui.label("Decimals");
-            let mut d = c["dro_decimals"].as_u64().unwrap_or(3);
-            if ui.add(egui::DragValue::new(&mut d).range(1..=4)).on_hover_text("Decimal places in the position read-out").changed() {
-                self.cfg_set(json!({ "dro_decimals": d }));
-            }
-        });
-        let mut confirm = c["confirm_zero"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut confirm, "Ask before setting work zero").changed() {
-            self.cfg_set(json!({ "confirm_zero": confirm }));
-        }
-        let mut revert = c["revert_wcs_at_end"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut revert, "Let M2/M30 switch back to G54 at job end").on_hover_text("Off: xsender puts back the work offset the job started in").changed() {
-            self.cfg_set(json!({ "revert_wcs_at_end": revert }));
-        }
-        ui.horizontal(|ui| {
-            ui.label("Safe height");
-            let mut h = c["safe_height"].as_f64().unwrap_or(5.0);
-            if ui.add(egui::DragValue::new(&mut h).range(0.0..=200.0).speed(0.5).suffix(" mm below Z top")).changed() {
-                self.cfg_set(json!({ "safe_height": h }));
-            }
-        });
-
-        section(ui, "Connection");
-        let mut auto = c["auto_reconnect"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut auto, "Reconnect to the last machine on start").changed() {
-            self.cfg_set(json!({ "auto_reconnect": auto }));
-        }
-        ui.horizontal(|ui| {
-            ui.label("If the board does not say, assume");
-            for (v, l) in [("grbl", "Grbl"), ("grbl_hal", "grblHAL")] {
-                if ui.selectable_label(c["fallback_firmware"] == json!(v), l).clicked() {
-                    self.cfg_set(json!({ "fallback_firmware": v }));
-                }
-            }
-        });
-        let mut trace = c["trace_log"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut trace, "Write controller traffic to a log file").on_hover_text("For troubleshooting: ~/.xsender/logs/").changed() {
-            self.cfg_set(json!({ "trace_log": trace }));
-        }
-
-        section(ui, "Spindle, laser and coolant");
-        let mut rot_tab = c["rotary"]["show_tab"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut rot_tab, "Show the Rotary page in Tools").on_hover_text("Rotary mode, rotary settings and the rotary Z probe. Default: off").changed() {
-            self.cfg_set(json!({ "rotary": { "show_tab": rot_tab } }));
-            // Hiding the page leaves rotary mode, like gSender.
-            if !rot_tab && c["rotary"]["enabled"].as_bool().unwrap_or(false) {
-                self.be.call_toast("rotary_mode", json!({ "on": false }), "Rotary mode off");
-            }
-        }
-        for (k, label) in [("show_spindle", "Show the spindle or laser panel"), ("show_coolant", "Show the coolant panel"), ("spindle_slider", "Set spindle speed with a slider")] {
-            let mut v = c[k].as_bool().unwrap_or(k != "spindle_slider");
-            if ui.checkbox(&mut v, label).changed() {
-                self.cfg_set(json!({ k: v }));
-            }
-        }
-        ui.horizontal(|ui| {
-            let mut d = c["spindle_dwell"].as_bool().unwrap_or(false);
-            if ui.checkbox(&mut d, "Wait after spindle start").on_hover_text("Adds a pause (G4) after M3/M4 so the spindle reaches speed").changed() {
-                self.cfg_set(json!({ "spindle_dwell": d }));
-            }
-            let mut s = c["spindle_delay_s"].as_f64().unwrap_or(3.0);
-            let r = ui.add(egui::DragValue::new(&mut s).range(0.0..=60.0).speed(0.1).suffix(" s"));
-            r.widget_info(|| egui::WidgetInfo::slider(true, s, "Spindle wait seconds"));
-            if r.changed() {
-                self.cfg_set(json!({ "spindle_delay_s": s }));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Laser offset from the spindle");
-            for (i, ax) in ["X", "Y"].iter().enumerate() {
-                let off = c["laser_offset"].as_array().cloned().unwrap_or_default();
-                let mut v = off.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let r = ui.add(egui::DragValue::new(&mut v).range(-500.0..=500.0).speed(0.1).suffix(" mm"));
-                r.widget_info(|| egui::WidgetInfo::slider(true, v, format!("Laser offset {ax}")));
-                if r.changed() {
-                    let mut o = [off.first().and_then(|v| v.as_f64()).unwrap_or(0.0), off.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0)];
-                    o[i] = v;
-                    self.cfg_set(json!({ "laser_offset": o }));
-                }
-            }
-        });
-
-        let (_, m) = self.snapshot();
-        self.toolchange_settings(ui, &c, m.as_ref());
-
-        section(ui, "Files and jobs");
-        ui.horizontal(|ui| {
-            let l = ui.label("Watch folder");
-            let buf = self.tc_code.entry("watch_dir".into()).or_insert_with(|| c["watch_dir"].as_str().unwrap_or("").to_string());
-            let r = ui.add(egui::TextEdit::singleline(buf).hint_text("/path/to/jobs").desired_width(200.0)).labelled_by(l.id)
-                .on_hover_text("Files saved here by your CAM program show under Watched in the program card. Default: none");
-            if r.lost_focus() {
-                let v = buf.clone();
-                self.cfg_set(json!({ "watch_dir": v }));
-            }
-        });
-        let mut col = c["check_on_load"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed() {
-            self.cfg_set(json!({ "check_on_load": col }));
-        }
-        egui::CollapsingHeader::new("Job automations").id_salt("automations").show(ui, |ui| {
-            ui.label(RichText::new("G-code sent when a job starts, pauses, resumes or ends. Leave empty to send nothing.").small().color(T.dim));
-            for (k, label) in [("on_start", "At job start"), ("on_pause", "At pause"), ("on_resume", "At resume"), ("on_stop", "At job end or stop")] {
-                let cur = c["automations"][k].as_str().unwrap_or("").to_string();
-                let buf = self.auto_edit.entry(k.to_string()).or_insert_with(|| cur.clone());
-                ui.label(RichText::new(label).small());
-                let r = ui.add(egui::TextEdit::multiline(buf).code_editor().desired_rows(2).desired_width(f32::INFINITY));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
-                if r.lost_focus() && *buf != cur {
-                    let v = buf.clone();
-                    self.cfg_set(json!({ "automations": { k: v } }));
-                }
-            }
-        });
-
-        section(ui, "Backups and preferences");
-        ui.horizontal(|ui| {
-            ui.label("Back up firmware settings");
-            for (v, l) in [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")] {
-                if ui.selectable_label(c["settings_backup"] == json!(v), l).clicked() {
-                    self.cfg_set(json!({ "settings_backup": v }));
-                }
-            }
-        });
-        ui.label(RichText::new("Copies go to ~/.xsender/backups when you connect.").small().color(T.dim));
-        ui.horizontal(|ui| {
-            if ui.button("Export preferences…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-preferences.toml").save_file() {
-                    self.be.call_toast("config_export", json!({ "path": p.to_string_lossy() }), "Preferences saved");
-                }
-            }
-            if ui.button("Import preferences…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Preferences", &["toml"]).pick_file() {
-                    self.be.call_then("config_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                        s.slots.remove("config");
-                        s.toast("Preferences loaded", false);
-                    }));
-                }
-            }
-            if ui.button("Reset preferences…").clicked() {
-                self.confirm_prefs_reset = true;
-            }
-        });
-        if self.confirm_prefs_reset {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Reset all xsender preferences? Machine safety rules stay.").color(T.warn));
-                if ui.button("Yes, reset preferences").clicked() {
-                    self.confirm_prefs_reset = false;
-                    self.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                        s.slots.remove("config");
-                        s.toast("Preferences reset", false);
-                    }));
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_prefs_reset = false;
-                }
-            });
-        }
-
-        section(ui, "Jogging");
-        let mut clamp = c["jog"]["clamp_to_limits"].as_bool().unwrap_or(true);
-        if ui.checkbox(&mut clamp, "Stop jogs at the machine travel").changed() {
-            self.cfg_set(json!({ "jog": { "clamp_to_limits": clamp } }));
-        }
-        ui.horizontal(|ui| {
-            ui.label("Hold to jog continuously after");
-            let mut ms = c["jog_hold_ms"].as_u64().unwrap_or(250);
-            if ui.add(egui::DragValue::new(&mut ms).range(100..=2000).speed(10).suffix(" ms")).changed() {
-                self.cfg_set(json!({ "jog_hold_ms": ms }));
-            }
-        });
-        egui::Grid::new("jog_presets").num_columns(5).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
-            for h in ["", "XY mm", "Z mm", "A °", "Feed"] {
-                ui.label(RichText::new(h).small().color(T.dim));
-            }
-            ui.end_row();
-            for p in ["rapid", "normal", "precise"] {
-                ui.label(format!("{}{}", p[..1].to_uppercase(), &p[1..]));
-                for (k, max) in [("xy", 1000.0), ("z", 500.0), ("a", 360.0), ("feed", 20000.0)] {
-                    let mut v = c["jog"][p][k].as_f64().unwrap_or(0.0);
-                    if ui.add(egui::DragValue::new(&mut v).range(0.001..=max).speed(0.1).max_decimals(3)).changed() {
-                        self.cfg_set(json!({ "jog": { p: { k: v } } }));
+        self.settings_group(ui, "Units", |me, ui| {
+            if me.row_shown(ui, "Units") {
+                field(ui, "Units", |ui| {
+                    let mut u = c["units"].as_str().unwrap_or("mm").to_string();
+                    if ui_kit::segmented(ui, &mut u, &[("mm".to_string(), "mm"), ("inch".to_string(), "inch")]) {
+                        me.cfg_set(json!({ "units": u }));
                     }
-                }
-                ui.end_row();
+                });
             }
-        });
-        self.display_settings(ui, &c);
-
-        section(ui, "Messages and sounds");
-        ui.horizontal(|ui| {
-            ui.label("Pop-up messages");
-            let mode = c["toast_mode"].as_str().unwrap_or("timed").to_string();
-            for (v, t) in [("timed", "Hide after a time"), ("until_closed", "Keep until closed"), ("off", "Off")] {
-                if ui.selectable_label(mode == v, t).clicked() {
-                    self.cfg_set(json!({ "toast_mode": v }));
-                }
-            }
-        });
-        let mut secs = c["toast_seconds"].as_f64().unwrap_or(5.0);
-        ui.horizontal(|ui| {
-            let l = ui.label("Show messages for");
-            let r = ui.add(egui::DragValue::new(&mut secs).range(1.0..=60.0).suffix(" s")).labelled_by(l.id);
-            if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
-                self.cfg_set(json!({ "toast_seconds": secs }));
-            }
-        });
-        let mut on = c["sounds_on"].as_bool().unwrap_or(true);
-        if ui.checkbox(&mut on, "Play sounds").changed() {
-            self.cfg_set(json!({ "sounds_on": on }));
-        }
-        let off: Vec<String> = serde_json::from_value(c["sounds_off"].clone()).unwrap_or_default();
-        ui.add_enabled_ui(on, |ui| {
-            for (cue, label) in crate::sound::CUES {
-                ui.horizontal(|ui| {
-                    let mut this = !off.iter().any(|o| o == cue);
-                    if ui.checkbox(&mut this, *label).changed() {
-                        let mut o = off.clone();
-                        o.retain(|x| x != cue);
-                        if !this {
-                            o.push(cue.to_string());
-                        }
-                        self.cfg_set(json!({ "sounds_off": o }));
-                    }
-                    let r = ui.small_button("Test");
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Test sound: {label}")));
-                    if r.clicked() {
-                        self.sound(cue);
+            if me.row_shown(ui, "Decimals") {
+                field_id(ui, "Decimals", |ui, l| {
+                    let mut d = c["dro_decimals"].as_u64().unwrap_or(3);
+                    if ui.add(egui::DragValue::new(&mut d).range(1..=4)).labelled_by(l).on_hover_text("Decimal places in the position read-out").changed() {
+                        me.cfg_set(json!({ "dro_decimals": d }));
                     }
                 });
             }
         });
+        self.display_settings(ui, &c);
+        self.settings_group(ui, "Connection", |me, ui| {
+            let mut auto = c["auto_reconnect"].as_bool().unwrap_or(false);
+            if me.row_shown(ui, "Reconnect to the last machine on start") && ui.checkbox(&mut auto, "Reconnect to the last machine on start").changed() {
+                me.cfg_set(json!({ "auto_reconnect": auto }));
+            }
+            if me.row_shown(ui, "If the board does not say, assume")
+                && let Some(v) = choices(ui, "If the board does not say, assume", &c["fallback_firmware"], &[("grbl", "Grbl"), ("grbl_hal", "grblHAL")], "")
+            {
+                me.cfg_set(json!({ "fallback_firmware": v }));
+            }
+            let mut trace = c["trace_log"].as_bool().unwrap_or(false);
+            if me.row_shown(ui, "Write controller traffic to a log file")
+                && ui.checkbox(&mut trace, "Write controller traffic to a log file").on_hover_text("For troubleshooting: ~/.xsender/logs/").changed()
+            {
+                me.cfg_set(json!({ "trace_log": trace }));
+            }
+        });
+        self.settings_group(ui, "Backups and preferences", |me, ui| {
+            if me.row_shown(ui, "Back up firmware settings") {
+                let opts = [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")];
+                if let Some(v) = choices(ui, "Back up firmware settings", &c["settings_backup"], &opts, "Copies go to ~/.xsender/backups when you connect") {
+                    me.cfg_set(json!({ "settings_backup": v }));
+                }
+                if !me.searching() {
+                    ui_kit::help(ui, "Copies go to ~/.xsender/backups when you connect.");
+                }
+            }
+            if !me.row_shown(ui, "Export, import or reset preferences") {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui_kit::btn_sm(ui, "Export preferences…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-preferences.toml").save_file()
+                {
+                    me.be.call_toast("config_export", json!({ "path": p.to_string_lossy() }), "Preferences saved");
+                }
+                if ui_kit::btn_sm(ui, "Import preferences…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Preferences", &["toml"]).pick_file()
+                {
+                    me.be.call_then("config_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast("Preferences loaded", false);
+                    }));
+                }
+                if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() {
+                    me.confirm_prefs_reset = true;
+                }
+            });
+            if me.confirm_prefs_reset {
+                ui_kit::inset(ui, Tone::Warn, |ui| {
+                    ui.label(RichText::new("Reset all xsender preferences? Machine safety rules stay.").color(T.text));
+                    ui.horizontal(|ui| {
+                        if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
+                            me.confirm_prefs_reset = false;
+                        }
+                        ui.add_space(space::M);
+                        if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Danger, true).clicked() {
+                            me.confirm_prefs_reset = false;
+                            me.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                                s.slots.remove("config");
+                                s.toast("Preferences reset", false);
+                            }));
+                        }
+                    });
+                });
+            }
+        });
+    }
 
-        section(ui, "Laser outline");
-        ui.horizontal(|ui| {
-            let l = ui.label("Laser on during outline");
-            let mut p = c["laser_outline_power"].as_f64().unwrap_or(0.0);
-            let r = ui.add(egui::DragValue::new(&mut p).range(0.0..=100.0).speed(0.5).suffix(" %")).labelled_by(l.id)
-                .on_hover_text("Laser mode only. Traces the outline with the laser on at this power, so you can see it on the work. 0 = off. Default: 0");
-            if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
-                self.cfg_set(json!({ "laser_outline_power": p }));
+    /// Settings › Jogging: hold delay and the three presets.
+    pub(super) fn settings_jogging(&mut self, ui: &mut egui::Ui) {
+        let c = self.cfg();
+        self.settings_group(ui, "Continuous jog", |me, ui| {
+            if !me.row_shown(ui, "Hold to jog continuously after") {
+                return;
+            }
+            field_id(ui, "Hold to jog continuously after", |ui, l| {
+                let mut ms = c["jog_hold_ms"].as_u64().unwrap_or(250);
+                if ui.add(egui::DragValue::new(&mut ms).range(100..=2000).speed(10).suffix(" ms")).labelled_by(l).changed() {
+                    me.cfg_set(json!({ "jog_hold_ms": ms }));
+                }
+                // A touch screen (or gloves) needs a longer press before a tap
+                // turns into a continuous jog. Sets your value; the default stays.
+                let r = ui_kit::btn_sm(ui, "Touch preset", true);
+                if ui_kit::tip(r, format!("Hold {TOUCH_HOLD_MS} ms before a jog key moves continuously (touch screens, gloves)")).clicked() {
+                    me.cfg_set(json!({ "jog_hold_ms": TOUCH_HOLD_MS }));
+                }
+            });
+        });
+        self.settings_group(ui, "Presets", |me, ui| {
+            if !me.row_shown(ui, "Jog presets: rapid, normal, precise") {
+                return;
+            }
+            egui::Grid::new("jog_presets").num_columns(5).spacing(vec2(space::S, space::XS)).show(ui, |ui| {
+                for h in ["", "XY mm", "Z mm", "A °", "Feed"] {
+                    ui.label(RichText::new(h).small().color(T.dim));
+                }
+                ui.end_row();
+                for p in ["rapid", "normal", "precise"] {
+                    let name = format!("{}{}", p[..1].to_uppercase(), &p[1..]);
+                    ui.label(&name);
+                    for (k, max, col) in [("xy", 1000.0, "XY step"), ("z", 500.0, "Z step"), ("a", 360.0, "A step"), ("feed", 20000.0, "feed")] {
+                        let mut v = c["jog"][p][k].as_f64().unwrap_or(0.0);
+                        let r = ui.add(egui::DragValue::new(&mut v).range(0.001..=max).speed(0.1).max_decimals(3));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, v, format!("{name} {col}")));
+                        if r.changed() {
+                            me.cfg_set(json!({ "jog": { p: { k: v } } }));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        self.settings_about(ui, "jogging", "Stopping jogs at the machine travel is a safety rule: it is in Settings › Safety.");
+    }
+
+    /// Settings › Spindle and coolant: panels, spindle wait, laser.
+    pub(super) fn settings_spindle(&mut self, ui: &mut egui::Ui) {
+        let c = self.cfg();
+        self.settings_group(ui, "Panels", |me, ui| {
+            for (k, label) in [("show_spindle", "Show the spindle or laser panel"), ("show_coolant", "Show the coolant panel"), ("spindle_slider", "Set spindle speed with a slider")] {
+                let mut v = c[k].as_bool().unwrap_or(k != "spindle_slider");
+                if me.row_shown(ui, label) && ui.checkbox(&mut v, label).changed() {
+                    me.cfg_set(json!({ k: v }));
+                }
+            }
+        });
+        self.settings_group(ui, "Spindle", |me, ui| {
+            if !me.row_shown(ui, "Wait after spindle start") {
+                return;
+            }
+            ui.horizontal(|ui| {
+                let mut d = c["spindle_dwell"].as_bool().unwrap_or(false);
+                if ui.checkbox(&mut d, "Wait after spindle start").on_hover_text("Adds a pause (G4) after M3/M4 so the spindle reaches speed").changed() {
+                    me.cfg_set(json!({ "spindle_dwell": d }));
+                }
+                let mut s = c["spindle_delay_s"].as_f64().unwrap_or(3.0);
+                let r = ui.add(egui::DragValue::new(&mut s).range(0.0..=60.0).speed(0.1).suffix(" s"));
+                r.widget_info(|| egui::WidgetInfo::slider(true, s, "Spindle wait seconds"));
+                if r.changed() {
+                    me.cfg_set(json!({ "spindle_delay_s": s }));
+                }
+            });
+        });
+        self.settings_group(ui, "Laser", |me, ui| {
+            if me.row_shown(ui, "Laser offset from the spindle") {
+                field(ui, "Laser offset from the spindle", |ui| {
+                    let off = c["laser_offset"].as_array().cloned().unwrap_or_default();
+                    let get = |i: usize| off.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    for (i, ax) in ["X", "Y"].iter().enumerate() {
+                        let mut v = get(i);
+                        let r = ui.add(egui::DragValue::new(&mut v).range(-500.0..=500.0).speed(0.1).prefix(format!("{ax} ")).suffix(" mm"));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, v, format!("Laser offset {ax}")));
+                        if r.changed() {
+                            let mut o = [get(0), get(1)];
+                            o[i] = v;
+                            me.cfg_set(json!({ "laser_offset": o }));
+                        }
+                    }
+                });
+            }
+            if me.row_shown(ui, "Laser on during outline") {
+                field_id(ui, "Laser on during outline", |ui, l| {
+                    let mut p = c["laser_outline_power"].as_f64().unwrap_or(0.0);
+                    let r = ui.add(egui::DragValue::new(&mut p).range(0.0..=100.0).speed(0.5).suffix(" %")).labelled_by(l)
+                        .on_hover_text("Laser mode only. Traces the outline with the laser on at this power, so you can see it on the work. 0 = off. Default: 0");
+                    if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
+                        me.cfg_set(json!({ "laser_outline_power": p }));
+                    }
+                });
+            }
+        });
+    }
+
+    /// Settings › Jobs and files: watch folder, check on load, work offset at
+    /// job end, automations.
+    pub(super) fn settings_jobs(&mut self, ui: &mut egui::Ui) {
+        let c = self.cfg();
+        self.settings_group(ui, "Files", |me, ui| {
+            if me.row_shown(ui, "Watch folder") {
+                field_id(ui, "Watch folder", |ui, l| {
+                    let buf = me.tc_code.entry("watch_dir".into()).or_insert_with(|| c["watch_dir"].as_str().unwrap_or("").to_string());
+                    let w = ui.available_width().min(220.0);
+                    let r = ui.add(egui::TextEdit::singleline(buf).hint_text("/path/to/jobs").desired_width(w)).labelled_by(l)
+                        .on_hover_text("Files saved here by your CAM program show under Watched in the program card. Default: none");
+                    if r.lost_focus() {
+                        let v = buf.clone();
+                        me.cfg_set(json!({ "watch_dir": v }));
+                    }
+                });
+            }
+            let mut col = c["check_on_load"].as_bool().unwrap_or(false);
+            if me.row_shown(ui, "Test every file in check mode when it loads")
+                && ui.checkbox(&mut col, "Test every file in check mode when it loads").on_hover_text("The controller reads each line without moving ($C)").changed()
+            {
+                me.cfg_set(json!({ "check_on_load": col }));
+            }
+        });
+        self.settings_group(ui, "Job end", |me, ui| {
+            let mut revert = c["revert_wcs_at_end"].as_bool().unwrap_or(false);
+            if me.row_shown(ui, "Let M2/M30 switch back to G54 at job end")
+                && ui.checkbox(&mut revert, "Let M2/M30 switch back to G54 at job end").on_hover_text("Off: xsender puts back the work offset the job started in").changed()
+            {
+                me.cfg_set(json!({ "revert_wcs_at_end": revert }));
+            }
+        });
+        self.settings_group(ui, "Automations", |me, ui| {
+            if !me.row_shown(ui, "Job automations") {
+                return;
+            }
+            egui::CollapsingHeader::new("Job automations").id_salt("automations").show(ui, |ui| {
+                ui_kit::help(ui, "G-code sent when a job starts, pauses, resumes or ends. Leave empty to send nothing.");
+                for (k, label) in [("on_start", "At job start"), ("on_pause", "At pause"), ("on_resume", "At resume"), ("on_stop", "At job end or stop")] {
+                    let cur = c["automations"][k].as_str().unwrap_or("").to_string();
+                    let buf = me.auto_edit.entry(k.to_string()).or_insert_with(|| cur.clone());
+                    ui.label(RichText::new(label).small());
+                    let r = ui.add(egui::TextEdit::multiline(buf).code_editor().desired_rows(2).desired_width(f32::INFINITY));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                    if r.lost_focus() && *buf != cur {
+                        let v = buf.clone();
+                        me.cfg_set(json!({ "automations": { k: v } }));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Settings › Notifications: pop-up messages and sounds.
+    pub(super) fn settings_notifications(&mut self, ui: &mut egui::Ui) {
+        let c = self.cfg();
+        self.settings_group(ui, "Pop-up messages", |me, ui| {
+            if me.row_shown(ui, "Pop-up messages") {
+                let opts = [("timed", "Hide after a time"), ("until_closed", "Keep until closed"), ("off", "Off")];
+                let cur = if c["toast_mode"].is_string() { c["toast_mode"].clone() } else { json!("timed") };
+                if let Some(v) = choices(ui, "Pop-up messages", &cur, &opts, "Errors always stay in the alert banner or Notifications, even when pop-ups are off") {
+                    me.cfg_set(json!({ "toast_mode": v }));
+                }
+            }
+            if me.row_shown(ui, "Show messages for") {
+                field_id(ui, "Show messages for", |ui, l| {
+                    let mut secs = c["toast_seconds"].as_f64().unwrap_or(5.0);
+                    let r = ui.add(egui::DragValue::new(&mut secs).range(1.0..=60.0).suffix(" s")).labelled_by(l);
+                    if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
+                        me.cfg_set(json!({ "toast_seconds": secs }));
+                    }
+                });
+            }
+        });
+        self.settings_group(ui, "Sounds", |me, ui| {
+            let mut on = c["sounds_on"].as_bool().unwrap_or(true);
+            if me.row_shown(ui, "Play sounds") && ui.checkbox(&mut on, "Play sounds").changed() {
+                me.cfg_set(json!({ "sounds_on": on }));
+            }
+            let off: Vec<String> = serde_json::from_value(c["sounds_off"].clone()).unwrap_or_default();
+            for (cue, label) in crate::sound::CUES {
+                if !me.row_shown(ui, label) {
+                    continue;
+                }
+                ui.add_enabled_ui(on, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut this = !off.iter().any(|o| o == cue);
+                        if ui.checkbox(&mut this, *label).changed() {
+                            let mut o = off.clone();
+                            o.retain(|x| x != cue);
+                            if !this {
+                                o.push(cue.to_string());
+                            }
+                            me.cfg_set(json!({ "sounds_off": o }));
+                        }
+                        let r = ui_kit::btn_sm(ui, "Test", true);
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Test sound: {label}")));
+                        if r.clicked() {
+                            me.sound(cue);
+                        }
+                    });
+                });
             }
         });
     }
@@ -279,34 +378,34 @@ impl App {
                 self.cfg_set(json!({ "shortcuts_enabled": on }));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Enable all").clicked() {
+                if ui_kit::btn_sm(ui, "Enable all", true).clicked() {
                     self.cfg_set(json!({ "shortcuts_disabled": [] }));
                 }
-                if ui.small_button("Disable all").clicked() {
+                if ui_kit::btn_sm(ui, "Disable all", true).clicked() {
                     let all: Vec<&str> = ACTIONS.iter().map(|a| a.id).collect();
                     self.cfg_set(json!({ "shortcuts_disabled": all }));
                 }
             });
         });
-        ui.horizontal(|ui| {
-            if ui.small_button("Export…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.json").save_file() {
-                    self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy() }), "Shortcuts saved");
-                }
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::btn_sm(ui, "Export…", true).clicked()
+                && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.json").save_file()
+            {
+                self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy() }), "Shortcuts saved");
             }
-            if ui.small_button("Import…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                    self.be.call_then("shortcuts_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                        s.slots.remove("config");
-                    }));
-                }
+            if ui_kit::btn_sm(ui, "Import…", true).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
+            {
+                self.be.call_then("shortcuts_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                    s.slots.remove("config");
+                }));
             }
-            if ui.small_button("Printable list…").on_hover_text("Save the shortcuts as a page you can print").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.html").save_file() {
-                    self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy(), "format": "html" }), "Printable list saved");
-                }
+            if ui_kit::btn_sm(ui, "Printable list…", true).on_hover_text("Save the shortcuts as a page you can print").clicked()
+                && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.html").save_file()
+            {
+                self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy(), "format": "html" }), "Printable list saved");
             }
-            if ui.selectable_label(self.key_map_open, "Keyboard map").clicked() {
+            if ui_kit::choice(ui, self.key_map_open, "Keyboard map").clicked() {
                 self.key_map_open = !self.key_map_open;
             }
         });
@@ -315,23 +414,33 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             for cat in std::iter::once("All").chain(keymap::categories()) {
-                if ui.selectable_label(self.shortcut_cat == cat, cat).clicked() {
+                if ui_kit::choice(ui, self.shortcut_cat == cat, cat).clicked() {
                     self.shortcut_cat = cat.to_string();
                 }
             }
         });
         ui.add(egui::TextEdit::singleline(&mut self.shortcut_filter).hint_text("Find an action"));
         let f = self.shortcut_filter.to_lowercase();
-        egui::Grid::new("shortcuts").num_columns(4).striped(true).spacing(vec2(6.0, 2.0)).show(ui, |ui| {
-            for a in ACTIONS {
-                if self.shortcut_cat != "All" && a.category != self.shortcut_cat {
-                    continue;
-                }
-                if !f.is_empty() && !a.label.to_lowercase().contains(&f) {
-                    continue;
-                }
-                let chord = map[a.id].as_str().unwrap_or("").to_string();
-                let mut on = !disabled.iter().any(|d| d == a.id);
+        // The key column fits the widest key name in monospace (and "Press
+        // keys…"), so a long chord never pushes its Clear button off the card.
+        let chord_w = {
+            let font = ui.style().text_styles.get(&crate::theme::ty::mono_small()).cloned().unwrap_or_default();
+            let widest = ACTIONS.iter().map(|a| map[a.id].as_str().unwrap_or("")).chain(["Press keys…"]).map(|c| ui.painter().layout_no_wrap(c.to_string(), font.clone(), egui::Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
+            (widest + 2.0 * ui.spacing().button_padding.x).ceil().max(CHORD_W)
+        };
+        // One row per action: the label takes what the fixed-width card has
+        // left and truncates, so the key and its Clear button stay in view.
+        for a in ACTIONS {
+            if self.shortcut_cat != "All" && a.category != self.shortcut_cat {
+                continue;
+            }
+            if !f.is_empty() && !a.label.to_lowercase().contains(&f) {
+                continue;
+            }
+            let chord = map[a.id].as_str().unwrap_or("").to_string();
+            let mut on = !disabled.iter().any(|d| d == a.id);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
                 let name = format!("{} on or off", a.label);
                 let r = ui.checkbox(&mut on, "").on_hover_text(&name);
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &name));
@@ -343,21 +452,23 @@ impl App {
                     }
                     self.cfg_set(json!({ "shortcuts_disabled": d }));
                 }
-                ui.label(RichText::new(a.label).small());
+                let side = crate::theme::layout::current().small_h;
+                let label_w = (ui.available_width() - chord_w - side - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+                ui.add_sized([label_w, side], egui::Label::new(RichText::new(a.label).small()).truncate());
                 let capturing = self.key_capture.as_deref() == Some(a.id);
                 let shown = if capturing { "Press keys…".to_string() } else if chord.is_empty() { "–".into() } else { chord.clone() };
-                if ui.add(egui::Button::new(RichText::new(shown).monospace().small()).selected(capturing)).on_hover_text(format!("Set the key for {}", a.label)).clicked() {
+                // "Press keys…" in the warn colour says the capture is on.
+                let text = RichText::new(shown).text_style(crate::theme::ty::mono_small());
+                let text = if capturing { text.color(T.warn) } else { text };
+                if ui_kit::btn_sized(ui, text, true, vec2(chord_w, side)).on_hover_text(format!("Set the key for {}", a.label)).clicked() {
                     self.key_capture = Some(a.id.to_string());
                 }
                 let name = format!("Remove the key for {}", a.label);
-                let r = ui.add_enabled(!chord.is_empty(), egui::Button::new(RichText::new("Clear").small())).on_hover_text(&name);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !chord.is_empty(), &name));
-                if r.clicked() {
+                if ui_kit::icon_btn(ui, ui_kit::icons::Icon::Close, &name, !chord.is_empty()).clicked() {
                     self.cfg_set(json!({ "shortcuts": { a.id: "" } }));
                 }
-                ui.end_row();
-            }
-        });
+            });
+        }
     }
 
     /// A small keyboard with bound keys lit.
@@ -365,11 +476,11 @@ impl App {
         let mut bound: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
         if let Some(o) = map.as_object() {
             for (id, chord) in o {
-                if let Some((_, k)) = keymap::parse_chord(chord.as_str().unwrap_or("")) {
-                    if !disabled.contains(id) {
-                        let label = ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or(id);
-                        bound.entry(keymap::format_chord(egui::Modifiers::NONE, k)).or_default().push(label);
-                    }
+                if let Some((_, k)) = keymap::parse_chord(chord.as_str().unwrap_or(""))
+                    && !disabled.contains(id)
+                {
+                    let label = ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or(id);
+                    bound.entry(keymap::format_chord(egui::Modifiers::NONE, k)).or_default().push(label);
                 }
             }
         }
@@ -380,10 +491,10 @@ impl App {
             &["Z", "X", "C", "V", "B", "N", "M", "Space"],
             &["Escape", "Left", "Up", "Down", "Right", "PageUp", "PageDown"],
         ];
-        egui::Frame::new().fill(T.field).corner_radius(6).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+        ui_kit::inset(ui, Tone::Neutral, |ui| {
             for row in rows {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = space::XS;
                     for k in row {
                         let used = bound.get(*k);
                         let short = match *k {
@@ -397,7 +508,7 @@ impl App {
                         };
                         let b = egui::Button::new(RichText::new(short).small().color(if used.is_some() { T.text } else { T.dim }))
                             .fill(if used.is_some() { T.accent_soft } else { T.header })
-                            .min_size(vec2(22.0, 20.0));
+                            .min_size(KEY_CAP);
                         let r = ui.add(b);
                         if let Some(u) = used {
                             r.on_hover_text(u.join("\n"));

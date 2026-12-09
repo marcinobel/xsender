@@ -1,33 +1,92 @@
 //! Spindle or laser panel, and the coolant panel, on the Control tab.
 
-use super::App;
-use crate::theme::{section, T};
+use super::control::outline_btn;
+use super::{gate, App, Tab};
+use crate::theme::{layout as metrics, section, space, T};
+use crate::ui_kit::{self, icons::Icon, Choice, Confirm};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
 use xsender_core::protocol::Firmware;
-use xsender_core::state::{ConnState, MachineState};
+use xsender_core::state::{ConnState, JobState, MachineState};
+
+/// Laser off and the spindle's main buttons.
+const LASER_OFF_W: f32 = 96.0;
+const SPINDLE_BTN_W: f32 = 112.0;
+
+/// The laser mode ($32) is on.
+fn laser_mode(m: &MachineState) -> bool {
+    m.settings.get(&32).is_some_and(|v| v.trim() == "1")
+}
 
 impl App {
+    /// Stop spindle, from the panel or the key. While a job runs the feed
+    /// goes on after an M5, and a cutter that stops in the material can
+    /// break, so it asks first; otherwise (and for a laser) it stops at
+    /// once.
+    pub(super) fn stop_spindle_request(&mut self, m: Option<&MachineState>) {
+        if m.is_some_and(|m| m.job.state == JobState::Running && !laser_mode(m)) {
+            self.spindle_stop_ask = true;
+        } else {
+            self.be.call("spindle", json!({ "state": "off" }));
+        }
+    }
+
+    /// The "Stop the spindle during the job?" question; "Keep it on" has the
+    /// focus. It goes away by itself once the job no longer runs.
+    pub(super) fn spindle_stop_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        if !self.spindle_stop_ask {
+            return;
+        }
+        if !m.as_ref().is_some_and(|m| m.job.state == JobState::Running) {
+            self.spindle_stop_ask = false;
+            return;
+        }
+        let c = Confirm {
+            id: "spindle_stop",
+            title: "Stop the spindle while the job runs?",
+            body: "The job keeps feeding after the spindle stops, and a cutter that stops in the material can break. To stop safely, press Hold first, then stop the spindle.",
+            safe: "Keep it on",
+            risky: "Stop spindle",
+            risky_tone: crate::theme::Tone::Danger,
+        };
+        match ui_kit::confirm_modal(ctx, &c) {
+            Choice::Open => {}
+            Choice::Safe => self.spindle_stop_ask = false,
+            Choice::Risky => {
+                self.spindle_stop_ask = false;
+                self.be.call("spindle", json!({ "state": "off" }));
+            }
+        }
+    }
+
     pub(super) fn spindle_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let cfg = self.cfg();
         if !cfg["show_spindle"].as_bool().unwrap_or(true) {
             return;
         }
         let connected = m.connection.state == ConnState::Connected;
-        let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
+        // Turning the spindle or laser on, or switching between them, waits
+        // until the machine is free; switching it off never does.
+        let free = gate::machine_free(m);
+        let laser = laser_mode(m);
         let max = m.settings.get(&30).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(24000.0);
         let min = m.settings.get(&31).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
         let a = &m.status.accessories;
         ui.horizontal(|ui| {
             section(ui, if laser { "Laser" } else { "Spindle" });
-            ui.add_space(8.0);
-            // Switch between spindle and laser ($32, ranges and offset follow).
-            for (on, l) in [(false, "Spindle"), (true, "Laser")] {
-                if ui.add_enabled(connected, egui::Button::new(RichText::new(l).small()).selected(laser == on)).clicked() && laser != on {
-                    self.be.call_toast("laser_mode", json!({ "enabled": on }), if on { "Laser mode on" } else { "Spindle mode on" });
-                }
+            ui.add_space(space::S);
+            // Switch between spindle and laser ($32, ranges and offset
+            // follow): one shared track, like every other set of options.
+            let mut on = laser;
+            let r = ui.add_enabled_ui(free.allowed(), |ui| ui_kit::segmented(ui, &mut on, &[(false, "Spindle"), (true, "Laser")]));
+            free.explain(r.response);
+            if r.inner && on != laser {
+                self.be.call_toast("laser_mode", json!({ "enabled": on }), if on { "Laser mode on" } else { "Spindle mode on" });
             }
         });
+        if connected && !free.allowed() {
+            self.off_line_once(ui, "Spindle and laser switch is off", free.reason());
+        }
 
         // Spindle choice on grblHAL boards with more than one.
         let job_on = matches!(m.job.state, xsender_core::state::JobState::Running | xsender_core::state::JobState::Paused);
@@ -38,10 +97,11 @@ impl App {
         let list = self.be.shared.lock().unwrap().slots.get("spindles").cloned().unwrap_or(Value::Null);
         if let Some(sp) = list.as_array().filter(|l| l.len() > 1) {
             let cur = sp.iter().find(|s| s["current"] == json!(true)).and_then(|s| s["name"].as_str()).unwrap_or("–").to_string();
-            egui::ComboBox::from_label("Active spindle").selected_text(cur).show_ui(ui, |ui| {
+            // Switching spindles (M104) changes the machine: only when free.
+            let combo = ui.add_enabled_ui(free.allowed(), |ui| egui::ComboBox::from_label("Active spindle").selected_text(cur).show_ui(ui, |ui| {
                 for s in sp {
                     let name = s["name"].as_str().unwrap_or("");
-                    if ui.selectable_label(s["current"] == json!(true), name).clicked() {
+                    if ui_kit::menu_option(ui, s["current"] == json!(true), name).clicked() {
                         let n = s["number"].as_u64().unwrap_or(0);
                         self.be.call_then("spindle_select", json!({ "number": n }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
                             s.slots.remove("spindles");
@@ -49,24 +109,29 @@ impl App {
                         self.spindles_asked = false;
                     }
                 }
-            });
+            }));
+            free.explain(combo.inner.response);
         }
 
         if laser {
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Power").small().color(T.dim));
-                ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(1.0)).labelled_by(l.id);
-                if ui.add_enabled(connected, egui::Button::new("Laser on").selected(a.spindle_cw)).clicked() {
+                ui.add(egui::DragValue::new(&mut self.laser_power).range(min..=max.max(min + 1.0)).speed(0.0).max_decimals(0)).labelled_by(l.id);
+                let r = ui_kit::choice_btn(ui, a.spindle_cw, "Laser on", free.allowed(), vec2(0.0, metrics::current().control_h));
+                if free.explain(r).clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.laser_power }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("Off")).clicked() {
+                ui.add_space(space::M - ui.spacing().item_spacing.x);
+                let r = outline_btn(ui, Some(Icon::Stop), "Laser off", "Laser off", T.err, vec2(LASER_OFF_W, metrics::current().control_h), connected);
+                if ui_kit::tip(r, "Laser off (M5)").clicked() {
                     self.be.call("spindle", json!({ "state": "off" }));
                 }
             });
             ui.horizontal(|ui| {
                 let l = ui.label(RichText::new("Test fire for").small().color(T.dim));
                 ui.add(egui::DragValue::new(&mut self.laser_secs).range(0.1..=10.0).speed(0.1).suffix(" s")).labelled_by(l.id);
-                if ui.add_enabled(connected && m.status.state == "Idle", egui::Button::new("Test fire")).on_hover_text("Fires the laser at this power without moving").clicked() {
+                let r = ui_kit::btn_h(ui, "Test fire", free.allowed(), metrics::current().control_h);
+                if free.explain(r).on_hover_text("Fires the laser at this power without moving").clicked() {
                     self.be.call_toast("laser_test", json!({ "power": self.laser_power, "seconds": self.laser_secs }), "Test fire done");
                 }
             });
@@ -82,39 +147,47 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(connected, egui::Button::new("CW").selected(a.spindle_cw)).on_hover_text("Spindle on, clockwise (M3)").clicked() {
+                let r = ui_kit::choice_btn(ui, a.spindle_cw, "CW", free.allowed(), vec2(0.0, metrics::current().control_h));
+                if free.explain(r).on_hover_text("Spindle on, clockwise (M3)").clicked() {
                     self.be.call("spindle", json!({ "state": "cw", "rpm": self.rpm }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("CCW").selected(a.spindle_ccw)).on_hover_text("Spindle on, counter-clockwise (M4)").clicked() {
+                let r = ui_kit::choice_btn(ui, a.spindle_ccw, "CCW", free.allowed(), vec2(0.0, metrics::current().control_h));
+                if free.explain(r).on_hover_text("Spindle on, counter-clockwise (M4)").clicked() {
                     self.be.call("spindle", json!({ "state": "ccw", "rpm": self.rpm }));
                 }
-                if ui.add_enabled(connected, egui::Button::new("Stop spindle")).on_hover_text("Spindle off (M5)").clicked() {
-                    self.be.call("spindle", json!({ "state": "off" }));
-                }
-                if m.status.spindle_rpm > 0.0 {
-                    ui.label(RichText::new(format!("{:.0} rpm now", m.status.spindle_rpm)).small().color(T.warn));
+                // Off is a stop: red, and kept apart from the start buttons.
+                ui.add_space(space::M - ui.spacing().item_spacing.x);
+                let size = vec2(SPINDLE_BTN_W, metrics::current().control_h);
+                let r = outline_btn(ui, Some(Icon::Stop), "Stop spindle", "Stop spindle", T.err, size, connected);
+                if ui_kit::tip(r, "Spindle off (M5); asks first while a job runs").clicked() {
+                    self.stop_spindle_request(Some(m));
                 }
             });
+            if m.status.spindle_rpm > 0.0 {
+                ui.label(RichText::new(format!("{:.0} rpm now", m.status.spindle_rpm)).text_style(egui::TextStyle::Small).color(T.warn));
+            }
         }
-        // Range, kept in the firmware ($30 max, $31 min).
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(if laser { "Power range" } else { "Speed range" }).small().color(T.dim));
-            for (key, cur, name) in [(31u32, min, "Minimum"), (30, max, "Maximum")] {
-                let mut v = self.range_edit.get(&key).copied().unwrap_or(cur);
-                let r = ui.add_enabled(connected, egui::DragValue::new(&mut v).range(0.0..=100000.0).speed(10.0));
-                r.widget_info(|| egui::WidgetInfo::slider(connected, v, format!("{name} {}", if laser { "power" } else { "speed" })));
-                if r.changed() {
-                    self.range_edit.insert(key, v);
-                }
-                // Send when the drag or typing ends (or at once for a direct value change).
-                let done = r.lost_focus() || r.drag_stopped() || (r.changed() && !r.dragged() && !r.has_focus());
-                if done && self.range_edit.contains_key(&key) {
-                    let v = self.range_edit.remove(&key).unwrap_or(cur);
-                    self.be.call("settings_set", json!({ "key": key, "value": xsender_gcode::fmt_num(v) }));
+        self.spindle_range(ui, laser, min, max);
+    }
+
+    /// The range lives in the firmware ($31 min, $30 max): shown here, edited
+    /// on Settings › Firmware.
+    fn spindle_range(&mut self, ui: &mut egui::Ui, laser: bool, min: f64, max: f64) {
+        ui.horizontal_wrapped(|ui| {
+            let (what, unit) = if laser { ("Power range", "") } else { ("Speed range", " rpm") };
+            ui.label(RichText::new(what).text_style(egui::TextStyle::Small).color(T.dim));
+            ui.label(RichText::new(format!("{min:.0}–{max:.0}{unit}")).monospace());
+            let r = ui.link(RichText::new("Edit in Firmware").text_style(egui::TextStyle::Small));
+            if ui_kit::tip(r, "Open Settings › Firmware at $30 and $31").clicked() {
+                self.panel_hidden = false;
+                self.switch_tab(Tab::Settings);
+                if self.tab == Tab::Settings {
+                    self.settings_page = "Firmware";
+                    self.settings_group = "All".into();
+                    self.settings_filter = "spindle speed".into();
                 }
             }
         });
-        let _ = vec2;
     }
 
     pub(super) fn coolant_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {
@@ -125,13 +198,17 @@ impl App {
         let a = &m.status.accessories;
         section(ui, "Coolant");
         ui.horizontal(|ui| {
-            if ui.add_enabled(connected, egui::Button::new("Mist").selected(a.mist)).on_hover_text("Mist on (M7)").clicked() {
+            // The kit's buttons: the density's height, the check mark on
+            // what is on, and the shared disabled look (UX-L13).
+            let size = vec2(0.0, metrics::current().small_h);
+            let hint = |r: egui::Response, tip: &str| ui_kit::tip(r, if connected { tip } else { "Connect a machine first" });
+            if hint(ui_kit::choice_btn(ui, a.mist, "Mist", connected, size), "Mist on (M7)").clicked() {
                 self.be.call("coolant", json!({ "mist": true }));
             }
-            if ui.add_enabled(connected, egui::Button::new("Flood").selected(a.flood)).on_hover_text("Flood on (M8)").clicked() {
+            if hint(ui_kit::choice_btn(ui, a.flood, "Flood", connected, size), "Flood on (M8)").clicked() {
                 self.be.call("coolant", json!({ "flood": true }));
             }
-            if ui.add_enabled(connected, egui::Button::new("Coolant off")).on_hover_text("All coolant off (M9)").clicked() {
+            if hint(ui_kit::btn_sm(ui, "Coolant off", connected), "All coolant off (M9)").clicked() {
                 self.be.call("coolant", json!({ "flood": false, "mist": false }));
             }
             let now = match (a.mist, a.flood) {

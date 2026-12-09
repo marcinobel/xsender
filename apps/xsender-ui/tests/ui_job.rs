@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{json, Value};
 use xsender_core::state::{JobState, MachineState, PauseReason};
 use xsender_ui::app::Tab;
@@ -50,20 +50,36 @@ fn running(line: usize) -> MachineState {
 }
 
 #[test]
-fn header_recent_reload_close_and_editor() {
+fn program_menu_opens_recent_files_reloads_and_closes() {
     let mut h = job_harness(&machine("Idle"));
     h.state().be.shared.lock().unwrap().slots.insert("canned:recent_files".into(), json!(["/jobs/sign.nc", "/jobs/box.nc"]));
-    h.get_by_label("Recent").click();
+    // Reload, Close and the recent files are in the ⋯ menu.
+    assert!(h.query_by_label("Reload").is_none());
+    let before = calls(&h, "recent_files").len();
+    h.get_by_label("More program actions").click();
     h.run_steps(3);
-    assert_eq!(calls(&h, "recent_files").len(), 1);
+    assert_eq!(calls(&h, "recent_files").len(), before + 1, "opening the menu reads the recent files");
     h.get_by_label("box.nc").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "file_load"), json!({ "path": "/jobs/box.nc" }));
+    assert_eq!(calls(&h, "file_load"), vec![json!({ "path": "/jobs/box.nc" })]);
+    assert!(h.query_by_label("sign.nc").is_none(), "the menu closes after a pick");
+    h.get_by_label("More program actions").click();
+    h.run_steps(2);
     h.get_by_label("Reload").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "file_reload").len(), 1);
+    assert_eq!(calls(&h, "file_reload"), vec![json!({})]);
+    h.get_by_label("More program actions").click();
+    h.run_steps(2);
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "file_unload"), vec![json!({})]);
+}
 
-    // The editor shows the program, finds text and saves.
+#[test]
+fn editor_finds_text_and_saves_the_program() {
+    let mut h = job_harness(&machine("Idle"));
+    h.get_by_label("More program actions").click();
+    h.run_steps(2);
     h.get_by_label("Edit").click();
     h.run_steps(3);
     h.get_by_label("Edit program");
@@ -77,11 +93,7 @@ fn header_recent_reload_close_and_editor() {
     h.get_by_label("2 matches · line 4");
     h.get_by_label("Save").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "file_save"), json!({ "gcode": GCODE }));
-
-    h.get_by_label("Close").click();
-    h.run_steps(2);
-    assert_eq!(calls(&h, "file_unload").len(), 1);
+    assert_eq!(calls(&h, "file_save"), vec![json!({ "gcode": GCODE })]);
 }
 
 #[test]
@@ -99,22 +111,37 @@ fn facts_fit_check_on_load_and_test_run() {
     h.get_by_label("2 lines need a look (see Info)");
     // A new file is checked against the machine without a click.
     assert_eq!(calls(&h, "job_dry_run")[0], json!({}));
-    h.get_by_label("1 problems block the run");
+    h.get_by_label("1 problem blocks the run");
     h.get_by_label("· X goes 12 mm past the right end");
     // Test run: check mode in the controller.
     h.state().be.shared.lock().unwrap().slots.insert("canned:job_dry_run".into(), json!({ "ok": true, "blocking": [], "warnings": [], "check_mode": { "state": "completed", "errors": [{ "line": 3, "text": "error:20 Unsupported command" }], "lines_checked": 5 } }));
+    // The details scroll under the pinned run row.
+    reveal(&mut h, "Test run");
     h.get_by_label("Test run").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_dry_run"), json!({ "check": true }));
     h.get_by_label("Test run: line 3 rejected – error:20 Unsupported command");
 }
 
+/// The fit check passes from now on (the harness starts with a blocking one).
+fn fits(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>) {
+    let ok = json!({ "ok": true, "blocking": [], "warnings": [] });
+    {
+        let mut s = h.state().be.shared.lock().unwrap();
+        s.slots.insert("canned:job_dry_run".into(), ok.clone());
+        s.slots.insert("dry_run".into(), ok);
+    }
+    h.run_steps(2);
+}
+
 #[test]
 fn run_outline_style_and_speed() {
     let mut h = job_harness(&machine("Idle"));
+    fits(&mut h);
     h.get_by_label("Run").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_run"), json!({ "start_line": null }));
+    reveal(&mut h, "Outline style: Square");
     h.get_by_label("Outline style: Square").click();
     h.run_steps(2);
     h.get_by_label("Detailed").click();
@@ -124,31 +151,183 @@ fn run_outline_style_and_speed() {
     h.get_by_label("Outline").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_outline"), json!({ "style": "detailed", "feed": 500.0 }));
+    // The outline moves the machine: not while it jogs or holds (UX-17).
+    for state in ["Jog", "Hold:0"] {
+        set_status(&mut h, with_file(&machine(state)));
+        assert!(h.get_by_label("Outline").accesskit_node().is_disabled(), "{state}");
+    }
 }
 
-#[test]
-fn pause_panels_explain_m0_errors_and_tool_changes() {
+/// A job paused by the program or the controller at `line`.
+fn paused_by(reason: PauseReason) -> MachineState {
     let mut m = running(3);
     m.job.state = JobState::Paused;
     m.status.state = "Hold:0".into();
-    m.job.pause_reason = Some(PauseReason::ProgramPause { line: 3 });
-    let mut h = job_harness(&m);
+    m.job.pause_reason = Some(reason);
+    m
+}
+
+#[test]
+fn program_pause_explains_and_resumes_with_one_click() {
+    let h = &mut job_harness(&paused_by(PauseReason::ProgramPause { line: 3 }));
     h.get_by_label("Program paused at line 3");
-    h.get_by_label("Continue").click();
+    // The banner explains; the run row has the one action set: Resume, Stop job.
+    let panel = rect_of(h, "Program panel");
+    assert!(h.query_all_by_label("Hold").all(|n| !panel.contains_rect(n.rect())), "no disabled Hold in the card while paused");
+    get_within(h, "Program panel", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(h, "job_resume"), vec![json!({})]);
+    assert!(calls(h, "cycle_start").is_empty(), "a paused job resumes through the job");
+    // The card's own Stop job (the top bar has one too).
+    get_within(h, "Program panel", "Stop job").click();
+    h.run_steps(2);
+    assert_eq!(calls(h, "job_stop"), vec![json!({})]);
+}
+
+#[test]
+fn error_pause_shows_the_rejected_line_and_skips_on_a_second_click() {
+    let h = &mut job_harness(&paused_by(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() }));
+    h.get_by_label("Line 4 was rejected");
+    // The rejected line itself, and what skipping it means.
+    h.get_by_label("Rejected line: G1 Y10");
+    h.get_by_label("error 25: Repeated word");
+    h.get_by_label("The next moves assume this line ran. Stop the job, or skip the line if you are sure.");
+    assert_eq!(h.query_all_by_label("Resume").count(), 1, "the run row offers Stop job and Skip, not Resume");
+    // Skipping takes two clicks.
+    h.get_by_label("Skip this line and continue…").click();
+    h.run_steps(2);
+    assert!(calls(h, "job_resume").is_empty(), "not on the first click");
+    h.get_by_label("Skip line 4? The next moves run without it.");
+    h.get_by_label("Yes, skip it").click();
+    h.run_steps(2);
+    // Skipping is a plain job resume: the daemon goes on after the rejected
+    // line. One call, nothing else.
+    assert_eq!(calls(h, "job_resume"), vec![json!({})]);
+    assert!(calls(h, "cycle_start").is_empty() && calls(h, "toolchange_continue").is_empty());
+    get_within(h, "Program panel", "Stop job").click();
+    h.run_steps(2);
+    assert_eq!(calls(h, "job_stop"), vec![json!({})]);
+}
+
+#[test]
+fn tool_change_pause_points_to_the_tool_change_card() {
+    let h = job_harness(&paused_by(PauseReason::ToolChange { tool: 2, line: 9 }));
+    // A one-line summary in the program card; the steps are in the card over the view.
+    let panel = rect_of(&h, "Program panel");
+    assert!(h.query_all_by_label("Tool change · T2 · line 9").any(|n| panel.contains_rect(n.rect())));
+    h.get_by_label("Follow the steps in the tool-change card.");
+}
+
+#[test]
+fn run_row_has_one_action_set_per_state() {
+    let mut h = job_harness(&running(10));
+    // "Hold", the same word and the same feed hold as the top bar (UX-07).
+    get_within(&h, "Program panel", "Hold").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "feed_hold").len(), 1);
+    assert!(calls(&h, "job_pause").is_empty(), "both Holds make the same call");
+    assert!(h.query_by_label("Pause after this move").is_none(), "no soft pause without a pause routine");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Run").is_none(), "no Run while running");
+    get_within(&h, "Program panel", "Stop job");
+    let mut idle = machine("Idle");
+    idle.job.state = JobState::Loaded;
+    set_status(&mut h, with_file(&idle));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Run");
+    let panel = rect_of(&h, "Program panel");
+    let in_card = |label: &str| h.query_all_by_label(label).any(|n| panel.contains_rect(n.rect()));
+    assert!(!in_card("Hold") && !in_card("Pause") && h.query_by_label("Stop job").is_none(), "only Run at rest");
+}
+
+#[test]
+fn soft_pause_has_its_own_name_and_a_held_job_offers_resume() {
+    let mut h = job_harness(&running(10));
+    patch_config(&mut h, json!({ "automations": { "on_pause": "G0 Z20" } }));
+    // With a pause routine, the soft pause is a separate, named action.
+    get_within(&h, "Program panel", "Pause after this move").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_pause").len(), 1);
+    // After a feed hold the job still runs: the card offers Resume (cycle
+    // start), like the top bar – and Big progress does too (UX-13).
+    let mut held = running(10);
+    held.status.state = "Hold:0".into();
+    set_status(&mut h, with_file(&held));
+    get_within(&h, "Program panel", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "cycle_start").len(), 1);
+    h.get_by_label("Big progress").click();
+    h.run_steps(2);
+    get_within(&h, "Distance view", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "cycle_start").len(), 2);
+}
+
+#[test]
+fn every_resume_path_asks_before_skipping_a_rejected_line() {
+    let mut m = running(4);
+    m.job.state = JobState::Paused;
+    m.status.state = "Idle".into();
+    m.job.pause_reason = Some(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() });
+    let mut h = job_harness(&m);
+    patch_config(&mut h, json!({ "shortcuts": { "hold_toggle": "Ctrl+8" } }));
+    let ask = "Skip line 4? The next moves run without it.";
+    // Top bar Resume, Ctrl+8 and Big progress open the question; none
+    // resumes (H1). A bare Space does not even ask.
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert!(h.query_by_label(ask).is_none(), "Space never resumes");
+    get_within(&h, "Top bar", "Resume").click();
+    h.run_steps(2);
+    h.get_by_label(ask);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    h.get_by_label(ask);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    h.get_by_label("Big progress").click();
+    h.run_steps(2);
+    get_within(&h, "Distance view", "Resume").click();
+    h.run_steps(2);
+    assert!(calls(&h, "job_resume").is_empty(), "no resume without the second step");
+    // The second step resumes, once.
+    h.get_all_by_label("Yes, skip it").next().unwrap().click();
     h.run_steps(2);
     assert_eq!(calls(&h, "job_resume").len(), 1);
+}
 
-    m.job.pause_reason = Some(PauseReason::Error { code: 25, line: 7, text: "Repeated word".into() });
+#[test]
+fn resume_waits_in_alarm_and_with_the_door_open() {
+    let mut m = running(4);
+    m.job.state = JobState::Paused;
+    m.job.pause_reason = Some(PauseReason::User);
+    m.status.state = "Alarm".into();
+    let mut h = job_harness(&m);
+    assert!(get_within(&h, "Program panel", "Resume").accesskit_node().is_disabled(), "no Resume in alarm (L5)");
+    assert!(get_within(&h, "Top bar", "Resume").accesskit_node().is_disabled());
+    m.status.state = "Door".into();
+    m.status.substate = Some(1);
     set_status(&mut h, with_file(&m));
-    h.get_by_label("Line 7 was rejected");
-    h.get_by_label("error 25: Repeated word. Stop the job, or continue to skip it.");
-    h.get_by_label("Stop job").click();
+    assert!(get_within(&h, "Top bar", "Resume").accesskit_node().is_disabled(), "door still open");
+    m.status.substate = Some(0);
+    set_status(&mut h, with_file(&m));
+    get_within(&h, "Top bar", "Resume").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_stop").len(), 1);
+    assert_eq!(calls(&h, "job_resume").len(), 1, "door closed: Resume works");
+}
 
-    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 9 });
-    set_status(&mut h, with_file(&m));
-    h.get_by_label("Tool change: T2");
+#[test]
+fn empty_card_offers_open_and_recent_files() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:recent_files".into(), json!(["/jobs/a.nc", "/jobs/b.nc", "/jobs/c.nc", "/jobs/d.nc"]));
+    h.state().be.shared.lock().unwrap().slots.insert("recent".into(), json!(["/jobs/a.nc", "/jobs/b.nc", "/jobs/c.nc", "/jobs/d.nc"]));
+    h.run_steps(2);
+    h.get_by_label("No program loaded");
+    h.get_by_label("Open G-code file…");
+    // The three newest files.
+    h.get_by_label("c.nc").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "file_load"), json!({ "path": "/jobs/c.nc" }));
+    assert!(h.query_by_label("d.nc").is_none());
 }
 
 #[test]
@@ -160,9 +339,18 @@ fn summary_at_job_end_and_restart_near_the_stop_line() {
     set_status(&mut h, with_file(&m));
     h.get_by_label("Job stopped");
     h.get_by_label("part.nc · run time 00:01:01 · 40 lines");
-    h.get_by_label("Line 30").click();
+    // The fit is checked again once the job ended.
+    assert_eq!(calls(&h, "job_dry_run").len(), 2);
+    fits(&mut h);
+    reveal(&mut h, "Start 10 lines before the stop (line 30)");
+    h.get_by_label("Start 10 lines before the stop (line 30)").click();
     h.run_steps(2);
-    h.get_by_label("Run").click();
+    // Starting part-way asks first and says what the program set before.
+    h.get_by_label("Run from line 30").click();
+    h.run_steps(2);
+    assert!(calls(&h, "job_run").is_empty());
+    h.get_by_label_contains("Before line 30 the program set: units mm (G21)");
+    h.get_by_label("Start at line 30").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_run"), json!({ "start_line": 30 }));
     h.get_by_label("Dismiss").click();
@@ -197,19 +385,46 @@ fn override_sliders_and_one_percent_steps() {
     h.get_by_label("Spindle override").set_value_accesskit(80.0);
     h.run_steps(3);
     assert_eq!(last(&h, "override"), json!({ "target": "spindle", "value": 80 }));
-    h.get_all_by_label("+1").next().unwrap().click();
+    // ±1 % sits behind "Fine".
+    assert!(h.query_by_label("Feed +1 %").is_none());
+    reveal(&mut h, "Fine");
+    h.get_by_label("Fine").click();
+    h.run_steps(2);
+    h.get_by_label("Feed +1 %").click();
     h.run_steps(2);
     assert_eq!(last(&h, "override"), json!({ "target": "feed", "action": "plus1" }));
+    h.get_by_label("Spindle back to 100 %").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "override"), json!({ "target": "spindle", "action": "reset" }));
     h.get_by_label("25").click();
     h.run_steps(2);
     assert_eq!(last(&h, "override"), json!({ "target": "rapid", "action": "25" }));
 }
 
 #[test]
+fn override_value_follows_the_drag() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = job_harness(&running(10));
+    reveal(&mut h, "Feed override");
+    let r = h.get_by_label("Feed override").rect();
+    let (from, to) = (r.center(), egui::pos2(r.max.x + 40.0, r.center().y));
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(2);
+    // While dragging, the value shows where it will land; nothing is sent yet.
+    h.get_by_label("200 %");
+    assert!(calls(&h, "override").is_empty());
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(last(&h, "override"), json!({ "target": "feed", "value": 200 }));
+}
+
+#[test]
 fn job_settings_check_on_load_and_automations() {
     let mut h = harness(Tab::Settings, status(&machine("Idle")));
-    h.get_by_role_and_label(Role::Button, "xsender").click();
-    h.run_steps(2);
+    settings_page(&mut h, "Jobs and files");
     h.get_by_label("Test every file in check mode when it loads").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "check_on_load": true } }));
