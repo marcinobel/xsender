@@ -26,8 +26,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | conn-auto-reconnect | Reconnect automatically to the last-used machine on startup | done | apps/xsender/tests/daemon.rs::daemon_reconnects_to_last_machine_on_start |
 | conn-firmware-autodetect | Detect grbl vs grblHAL automatically on connect (banner, `0x87` probe, status report) | done | crates/xsender-core/tests/parity_connection.rs::grbl_banner_is_detected_and_silent_board_uses_fallback;crates/xsender-core/tests/parity_connection.rs::connect_disconnect_and_status_badge |
 | conn-firmware-fallback | Choose fallback firmware type if the controller never identifies itself | done | crates/xsender-core/tests/parity_connection.rs::grbl_banner_is_detected_and_silent_board_uses_fallback |
-| conn-disconnect | Disconnect from the controller | done | crates/xsender-core/tests/parity_connection.rs::connect_disconnect_and_status_badge;apps/xsender-ui/tests/ui_connection.rs::top_bar_shows_target_firmware_and_state |
-| conn-state-indicator | Connection status indicator and connection info (port, firmware) in top bar | done | apps/xsender-ui/tests/ui_connection.rs::top_bar_shows_target_firmware_and_state |
+| conn-disconnect | Disconnect from the controller | done | crates/xsender-core/tests/parity_connection.rs::connect_disconnect_and_status_badge;apps/xsender-ui/tests/ui_connection.rs::connection_pill_shows_target_firmware_and_holds_disconnect |
+| conn-state-indicator | Connection status indicator and connection info (port, firmware) in top bar | done | apps/xsender-ui/tests/ui_connection.rs::connection_pill_shows_target_firmware_and_holds_disconnect |
 | conn-port-disconnected-alert | Alert when the port is lost unexpectedly | done | crates/xsender-core/tests/parity_connection.rs::lost_port_is_reported_as_event;apps/xsender-ui/tests/ui_connection.rs::lost_connection_shows_an_alert |
 | conn-initial-config-read | On connect, read `$$`, `$#`, `$I`, `$G` to populate settings/state | done | crates/xsender-core/tests/parity_connection.rs::initial_read_and_grblhal_descriptions |
 | conn-grblhal-setting-descriptions | Fetch and cache setting descriptions/groups from firmware (`$ES`/`$EG`-style) for the Config UI | done | crates/xsender-core/tests/parity_connection.rs::initial_read_and_grblhal_descriptions;crates/xsender-core/src/fwinfo.rs::parses_grblhal_enumerations |
@@ -37,7 +37,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
-| status-state-badge | Show machine state (Idle, Running, Hold, Jogging, Check, Homing, Sleep, Alarm, Tool Change, Door) | done | apps/xsender-ui/tests/ui_info.rs::state_chip_names_every_controller_state;apps/xsender-ui/tests/ui_connection.rs::top_bar_shows_target_firmware_and_state |
+| status-state-badge | Show machine state (Idle, Running, Hold, Jogging, Check, Homing, Sleep, Alarm, Tool Change, Door) | done | apps/xsender-ui/tests/ui_info.rs::state_chip_names_every_controller_state;apps/xsender-ui/tests/ui_connection.rs::connection_pill_shows_target_firmware_and_holds_disconnect |
 | status-alarm-description | Show alarm code with plain-language description | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
 | status-unlock | Unlock button for Alarm/Hold (`$X` or cycle start) | done | crates/xsender-core/tests/parity_position.rs::soft_limit_alarm_has_plain_description_and_unlock;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home;apps/xsender-ui/tests/ui_info.rs::hold_offers_resume |
 | status-home-on-homing-alarm | When alarm requires homing, button offers Home instead of Unlock | done | crates/xsender-core/tests/parity_position.rs::homing_required_alarm_is_reported;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home |
@@ -52,7 +52,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | status-sleep | Put controller to sleep (`$SLP`) | done | crates/xsender-core/tests/parity_connection.rs::sleep_is_sent_to_a_grbl_board;apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
 | status-reboot | Reboot controller (`$REBOOT`) | done | crates/xsender-core/tests/parity_connection.rs::steppers_lock_sleep_full_report_and_reboot;apps/xsender-ui/tests/ui_info.rs::reboot_needs_grblhal |
 | dro-work-machine-pos | DRO shows work position and machine position for X/Y/Z(/A) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants |
-| dro-decimal-places | Configure DRO decimal places (1–4) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
+| dro-decimal-places | Configure DRO decimal places (1–4) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;apps/xsender-ui/tests/ui_prefs.rs::general_options_are_saved |
 | dro-units-toggle | Switch display units mm/inch from the DRO unit badge | done | apps/xsender-ui/tests/ui_position.rs::units_badge_switches_and_converts_display |
 | dro-a-axis | Show A-axis row when a 4th axis/rotary is present | done | apps/xsender-ui/tests/ui_position.rs::a_axis_row_and_jog_buttons_appear_with_a_fourth_axis |
 
@@ -67,12 +67,12 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | jog-continuous-hold | Press and hold = continuous jog after a configurable delay (default 250 ms) | done | apps/xsender-ui/tests/ui_jog.rs::holding_a_button_jogs_until_release;crates/xsender-core/tests/parity_jog.rs::diagonal_continuous_jog_moves_two_axes_and_stops;crates/xsender-core/tests/sim_service.rs::continuous_jog_stops_without_keepalive |
 | jog-distance-feed-inputs | Edit XY/Z/A step distance and jog feed rate with +/- inputs | done | apps/xsender-ui/tests/ui_jog.rs::presets_and_step_inputs_change_the_jog |
 | jog-presets | Rapid / Normal / Precise speed presets (distance + feed per preset) | done | apps/xsender-ui/tests/ui_jog.rs::presets_and_step_inputs_change_the_jog |
-| jog-presets-config | Configure per-preset XY/Z/A distances and feed rates | done | apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
+| jog-presets-config | Configure per-preset XY/Z/A distances and feed rates | done | apps/xsender-ui/tests/ui_prefs.rs::machine_safe_height_and_jog_presets_are_saved |
 | jog-stop-button | Stop jog button (cancels continuous jog) | done | apps/xsender-ui/tests/ui_jog.rs::pad_buttons_step_in_every_direction |
 | jog-keyboard | Jog with keyboard (Shift+arrows, Shift+PgUp/PgDn; Ctrl+4/6 for A); hold for continuous | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_tap_steps_and_hold_jogs_continuously;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
 | jog-keyboard-diagonals | Bindable keyboard diagonal jogs and "stop continuous jog" | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_diagonals_and_presets_are_bindable |
 | jog-preset-shortcuts | Shortcuts to select Rapid/Normal/Precise and cycle presets (Shift+V/C/X/Z) | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_diagonals_and_presets_are_bindable |
-| jog-prevent-past-limits | "Stop jogging past limits": clamp jogs to machine travel | done | crates/xsender-core/tests/sim_service.rs::jog_is_clamped_to_travel;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| jog-prevent-past-limits | "Stop jogging past limits": clamp jogs to machine travel | done | crates/xsender-core/tests/sim_service.rs::jog_is_clamped_to_travel;apps/xsender-ui/tests/ui_prefs.rs::safety_rules_turn_on_at_once_and_off_after_a_confirm |
 | jog-keepout-warning | Warn when jogging inside the ATC keep-out zone | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
 | jog-imperial-conversion | Jog values follow chosen display units | done | apps/xsender-ui/tests/ui_jog.rs::inch_mode_converts_jog_steps |
 
@@ -85,14 +85,14 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | zero-set-typed-value | Type a value into the DRO to set the current work position to it | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::typed_value_sets_the_current_position |
 | zero-goto-axis-zero | Go to X, Y, Z, A or XY zero (with safe Z retract) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
 | zero-goto-location | "Go To" dialog: move to typed coordinates, absolute or relative | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::goto_dialog_sends_absolute_and_relative_moves |
-| zero-safe-height | Safe height Z retract before XY go-tos (offset from top when homing enabled) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_prefs.rs::numbers_decimals_safe_height_and_presets_are_saved |
-| zero-warn-on-zero | Optional confirmation before setting zero | done | apps/xsender-ui/tests/ui_position.rs::zero_asks_first_when_that_option_is_on;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| zero-safe-height | Safe height Z retract before XY go-tos (offset from top when homing enabled) | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_prefs.rs::machine_safe_height_and_jog_presets_are_saved |
+| zero-warn-on-zero | Optional confirmation before setting zero | done | apps/xsender-ui/tests/ui_position.rs::zero_asks_first_when_that_option_is_on;apps/xsender-ui/tests/ui_prefs.rs::safety_rules_turn_on_at_once_and_off_after_a_confirm |
 | zero-wcs-select | Select work coordinate system G54–G59 | done | crates/xsender-core/tests/parity_position.rs::work_offsets_select_and_restore_after_m30;apps/xsender-ui/tests/ui_position.rs::work_offset_menu_selects_g55 |
-| zero-revert-workspace | Let M2/M30 reset the workspace back to G54 at job end | done | crates/xsender-core/tests/parity_position.rs::work_offsets_select_and_restore_after_m30;apps/xsender-ui/tests/ui_prefs.rs::display_and_safety_options_are_saved |
+| zero-revert-workspace | Let M2/M30 reset the workspace back to G54 at job end | done | crates/xsender-core/tests/parity_position.rs::work_offsets_select_and_restore_after_m30;apps/xsender-ui/tests/ui_prefs.rs::general_options_are_saved |
 | home-all | Home the machine (`$H`; shortcut Ctrl+Alt+Cmd+H) | done | crates/xsender-core/tests/parity_position.rs::homing_required_alarm_is_reported;apps/xsender-ui/tests/ui_info.rs::alarm_shows_description_and_offers_unlock_or_home;apps/xsender-ui/tests/ui_keys.rs::default_bindings_follow_gsender |
-| home-single-axis | Toggle DRO into "Home" mode to home individual axes (`$HX` etc.) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
-| home-corner-rapids | Rapid to machine corners (back-left, back-right, front-left, front-right) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
-| home-park | Go to a saved park location; set it in Config | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::home_mode_homes_single_axes_and_corners_rapid |
+| home-single-axis | Toggle DRO into "Home" mode to home individual axes (`$HX` etc.) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_row_homes_single_axes_and_corners_rapid |
+| home-corner-rapids | Rapid to machine corners (back-left, back-right, front-left, front-right) | done | crates/xsender-core/tests/parity_position.rs::single_axis_homing_and_corners;apps/xsender-ui/tests/ui_position.rs::home_row_homes_single_axes_and_corners_rapid |
+| home-park | Go to a saved park location; set it in Config | done | crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants;apps/xsender-ui/tests/ui_position.rs::home_row_homes_single_axes_and_corners_rapid |
 
 ## 5. Probing
 
@@ -110,7 +110,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | probe-connection-test | Continuity check: confirm probe circuit before running | done | crates/xsender-core/tests/parity_probe.rs::plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin;apps/xsender-ui/tests/ui_probe.rs::circuit_test_reports_and_pin_state_shows |
 | probe-pin-status | Live probe pin indicator in Config | done | apps/xsender-ui/tests/ui_probe.rs::circuit_test_reports_and_pin_state_shows;apps/xsender-ui/tests/ui_info.rs::info_tab_shows_modes_pins_tool_and_controller_actions |
 | probe-settings | Fast/slow find feed, retraction, probe distance, movement speed, final Z retract | done | crates/xsender-core/tests/parity_probe.rs::probe_settings_travel_feed_and_final_lift;apps/xsender-ui/tests/ui_probe.rs::probe_settings_are_saved |
-| probe-preview-animation | Animated preview of the selected routine before running | done | crates/xsender-core/tests/parity_probe.rs::plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin;apps/xsender-ui/tests/ui_probe.rs::preview_animates_through_the_moves |
+| probe-preview-animation | Animated preview of the selected routine before running | done | crates/xsender-core/tests/parity_probe.rs::plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin;apps/xsender-ui/tests/ui_probe.rs::preview_plays_once_then_rests_on_numbered_steps |
 | probe-run-confirm | Run/confirm probe dialog; probe-related keyboard shortcuts | done | apps/xsender-ui/tests/ui_probe.rs::routines_corners_and_bits_go_into_the_probe_call;apps/xsender-ui/tests/ui_probe.rs::probe_shortcuts_open_and_start |
 | probe-invert-pin | Probe pin invert and related firmware settings in Config | done | apps/xsender-ui/tests/ui_probe.rs::probe_pin_invert_is_a_firmware_checkbox |
 
