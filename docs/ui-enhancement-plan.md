@@ -12,6 +12,8 @@ Status: applied on branch `feature/ui-enhancement` (2026-12-09). Covers all 159 
 | P6 – Tools, settings, info pages, visual regression | 7 | applied | structural snapshots only, see P2 |
 | Declined parts | 18 | declined with reason | section 3 |
 
+Coverage check (2026-12-09): all 159 review finding IDs (ux-flows 48, shop-floor 34, visual-craft 42, accessibility 35) appear on a package `Findings:` line; 18 of them also have a part declined, each with its reason in section 3. No finding is unassigned.
+
 Scope rules for every package:
 
 - Changes stay inside `apps/xsender-ui` (plus `scripts/ui-screenshots.sh` and `docs/`).
