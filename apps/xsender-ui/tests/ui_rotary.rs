@@ -200,3 +200,21 @@ fn rotary_page_shows_for_a_rotary_profile_or_a_rotary_file() {
     set_status(&mut h, st);
     h.get_by_label("Rotary");
 }
+
+#[test]
+fn rotary_page_cannot_be_hidden_with_rotary_on_during_a_job() {
+    // Hiding the page turns rotary mode off; not while a job runs (L8).
+    let mut m = a_axis_machine();
+    m.status.state = "Run".into();
+    m.job.state = xsender_core::state::JobState::Running;
+    let mut h = harness(Tab::Settings, status(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true, "enabled": true } }));
+    settings_page(&mut h, "Machine");
+    clear(&h);
+    reveal(&mut h, "Show the Rotary page in Tools");
+    h.get_by_label("Show the Rotary page in Tools").click_accesskit();
+    h.run_steps(2);
+    assert!(calls(&h, "rotary_mode").is_empty(), "rotary mode stays on during a job");
+    assert!(calls(&h, "config_set").is_empty(), "the page stays");
+    h.get_by_label_contains("Rotary mode is on and cannot be turned off now");
+}

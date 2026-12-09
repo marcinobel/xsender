@@ -366,3 +366,45 @@ fn wide_card_lists_the_pages_down_the_side() {
     h.run_steps(3);
     h.get_by_label("Play sounds");
 }
+
+#[test]
+fn firmware_writes_and_section_tests_wait_for_a_quiet_machine() {
+    // A job runs (UX-11, M11): nothing that writes the firmware or moves the
+    // machine is offered.
+    let mut m = machine("Run");
+    m.job.state = xsender_core::state::JobState::Running;
+    let mut h = page(&m);
+    for b in ["Reset $112 to the snapshot value 1500.000", "Restore firmware defaults…"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits for the job");
+    }
+    h.get_by_label("Invert probe pin on or off").click_accesskit();
+    h.run_steps(2);
+    assert!(h.get_by_label("Apply all").accesskit_node().is_disabled(), "Apply all waits for the job");
+    clear(&h);
+    h.get_by_label("Apply all").click();
+    h.run_steps(2);
+    assert!(calls(&h, "settings_set_many").is_empty());
+    group(&mut h, "Spindle");
+    assert!(h.get_by_label("Test CW").accesskit_node().is_disabled());
+    group(&mut h, "X-axis");
+    for b in ["Test jog X+", "Movement tuning…", "XY squaring…"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits for the job");
+    }
+}
+
+#[test]
+fn helper_moves_wait_while_the_machine_is_busy() {
+    let mut h = page(&machine("Idle"));
+    group(&mut h, "X-axis");
+    h.get_by_label("Movement tuning…").click();
+    h.run_steps(2);
+    // An agent homes the machine while the helper is open: its moves wait.
+    set_status(&mut h, status(&machine("Home")));
+    for b in ["Helper jog X+", "2. Move X by 100 mm"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits while the machine moves");
+    }
+    clear(&h);
+    h.get_by_label("2. Move X by 100 mm").click();
+    h.run_steps(2);
+    assert!(calls(&h, "jog").is_empty());
+}

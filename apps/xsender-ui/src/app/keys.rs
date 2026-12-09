@@ -4,11 +4,17 @@
 //! - Hold, Stop job and Stop now bound to a chord with a modifier or an F-key
 //!   work while typing, before the settings load, and with shortcuts off –
 //!   except the text-editing chords (cut, copy, paste, select all, undo),
-//!   which stay with the text box while typing.
+//!   which stay with the text box while typing. The hold toggle gets this
+//!   only for its hold half: resuming goes through the normal checks.
 //! - Other shortcuts wait while a text box has the keyboard or a dialog is
 //!   open.
-//! - Escape belongs to an open menu, dialog or focused control first.
-//! - A bare Space or Enter belongs to the focused control.
+//! - Escape belongs to an open menu, dialog or focused control first. A bare
+//!   Escape stops the job only when pressed twice within a second.
+//! - A bare Space or Enter belongs to the focused control – except Space
+//!   while a job runs, which always pauses.
+//! - Space only pauses; it never resumes.
+//! - One key press runs one action (the safety action first when a key is
+//!   bound twice), and capturing a key that is already bound is refused.
 //! - A key that ran a shortcut is taken, so no control also reacts to it.
 
 use super::control::HoldSource;
@@ -19,10 +25,15 @@ use crate::keymap::{self, jog_dirs};
 use crate::viewport::View;
 use egui::{Key, Modifiers};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 use xsender_core::state::{JobState, MachineState};
 
 /// Actions that stop or pause motion.
 const SAFETY_ACTIONS: [&str; 4] = ["feed_hold", "hold_toggle", "soft_reset", "job_stop"];
+/// A bare Escape stops the job only with a second press within this time.
+const ESCAPE_AGAIN: Duration = Duration::from_secs(1);
+/// The toast after the first Escape.
+pub const ESCAPE_AGAIN_TEXT: &str = "Press Escape again to stop the job";
 
 /// Where the keyboard is this frame, for deciding which shortcuts may run.
 struct KeyContext {
@@ -34,6 +45,10 @@ struct KeyContext {
     modal: bool,
     /// A menu, combo box, window or dialog that Escape should close is open.
     overlay: bool,
+    /// The hold toggle would resume now (something is paused).
+    resumes: bool,
+    /// A job is running (Space pauses even over a focused control).
+    running: bool,
 }
 
 /// The chord uses a modifier or an F-key, so it cannot be typed by accident.
@@ -80,6 +95,8 @@ impl App {
             focus: ctx.memory(|mem| mem.focused().is_some()) || self.focus_last,
             modal: ctx.memory(|mem| mem.top_modal_layer().is_some()) || self.confirm_zero.is_some() || self.run_from_confirm,
             overlay: egui::Popup::is_any_open(ctx) || self.notices_open || self.editor.is_some() || self.key_map_open,
+            resumes: m.as_ref().is_some_and(|m| !matches!(self.go_on(m), GoOn::Nothing)),
+            running: m.as_ref().is_some_and(|m| m.job.state == JobState::Running),
         };
         let pressed: Vec<(Key, Modifiers)> = ctx.input(|i| {
             i.events
@@ -91,16 +108,21 @@ impl App {
                 .collect()
         });
         for (key, mods) in pressed {
-            for (action, chord) in &map {
-                let Some((want, k)) = keymap::parse_chord(chord) else { continue };
-                if k != key || !keymap::matches(want, mods) || disabled.contains(action) {
-                    continue;
-                }
-                if !Self::key_allowed(action, want, key, loaded, enabled, &kc) || (kc.typing && text_editing(mods, key)) {
-                    continue;
-                }
+            // One press runs one action. If a key is bound twice (from an
+            // older settings file), the safety action wins.
+            let mut hits: Vec<&String> = map
+                .iter()
+                .filter(|(action, chord)| {
+                    let Some((want, k)) = keymap::parse_chord(chord) else { return false };
+                    let off = disabled.contains(action) && action.as_str() != "shortcuts_toggle";
+                    k == key && keymap::matches(want, mods) && !off && Self::key_allowed(action, want, key, loaded, enabled, &kc) && !(kc.typing && text_editing(mods, key))
+                })
+                .map(|(action, _)| action)
+                .collect();
+            hits.sort_by_key(|a| !SAFETY_ACTIONS.contains(&a.as_str()));
+            if let Some(action) = hits.first().map(|a| a.to_string()) {
                 consume(ctx, key, mods);
-                self.run_action(action, m, Some(key));
+                self.run_action(&action, m, Some(key));
             }
         }
     }
@@ -115,7 +137,7 @@ impl App {
         let disabled: Vec<String> = serde_json::from_value(cfg["shortcuts_disabled"].clone()).unwrap_or_default();
         let defaults = xsender_core::config::default_shortcuts();
         actions.iter().find_map(|action| {
-            if disabled.iter().any(|d| d == action) {
+            if disabled.iter().any(|d| d == action) && *action != "shortcuts_toggle" {
                 return None;
             }
             let chord = match cfg["shortcuts"].as_object() {
@@ -130,7 +152,10 @@ impl App {
 
     /// Whether a matched shortcut may run in this keyboard context.
     fn key_allowed(action: &str, want: Modifiers, key: Key, loaded: bool, enabled: bool, kc: &KeyContext) -> bool {
-        let strong_safety = SAFETY_ACTIONS.contains(&action) && deliberate(want, key);
+        // The hold toggle bypasses the checks only to hold; when it would
+        // resume, it waits like any other shortcut.
+        let holds = action != "hold_toggle" || !kc.resumes;
+        let strong_safety = SAFETY_ACTIONS.contains(&action) && deliberate(want, key) && holds;
         if !strong_safety {
             if kc.typing || !loaded {
                 return false;
@@ -147,8 +172,10 @@ impl App {
         if key == Key::Escape && (kc.overlay || kc.modal || kc.focus) {
             return false;
         }
-        // A bare Space or Enter presses the focused control.
-        if matches!(key, Key::Space | Key::Enter) && !want.any() && kc.focus {
+        // A bare Space or Enter presses the focused control – but while a
+        // job runs, Space (pause) wins over a focused slider or button.
+        let pause_wins = action == "job_pause" && kc.running && key == Key::Space;
+        if matches!(key, Key::Space | Key::Enter) && !want.any() && kc.focus && !pause_wins {
             return false;
         }
         true
@@ -166,10 +193,26 @@ impl App {
         if let Some((k, mods)) = got {
             if k != Key::Escape || mods.any() {
                 let chord = keymap::format_chord(mods, k);
-                self.cfg_set(json!({ "shortcuts": { action: chord } }));
+                match self.chord_owner(&chord, &action) {
+                    Some(other) => self.refuse(&format!("{chord} is already the key for {other}. Remove it there first.")),
+                    None => self.cfg_set(json!({ "shortcuts": { action: chord } })),
+                }
             }
             self.key_capture = None;
         }
+    }
+
+    /// The action (in plain words) other than `action` that `chord` already
+    /// runs, if any.
+    fn chord_owner(&self, chord: &str, action: &str) -> Option<String> {
+        let norm = |c: &str| keymap::parse_chord(c).map(|(m, k)| keymap::format_chord(m, k));
+        let want = norm(chord)?;
+        let cfg = self.cfg();
+        let (id, _) = cfg["shortcuts"].as_object()?.iter().find(|(id, c)| id.as_str() != action && norm(c.as_str().unwrap_or("")).as_deref() == Some(want.as_str()))?;
+        Some(match id.strip_prefix("macro:") {
+            Some(name) => format!("the macro {name}"),
+            None => keymap::ACTIONS.iter().find(|a| a.id == id).map(|a| a.label.to_string()).unwrap_or_else(|| id.clone()),
+        })
     }
 
     /// Refuses a file action while a job is being sent.
@@ -222,14 +265,13 @@ impl App {
                 self.probe_confirm = true;
             }
             "probe_confirm" => {
-                if self.probe_confirm && self.tab == Tab::Probe && self.gated(free()) {
+                // The same start as the button, so the result card and its
+                // Undo belong to this probe.
+                if let Some(m) = m.as_ref().filter(|_| self.probe_confirm && self.tab == Tab::Probe)
+                    && self.gated(free())
+                {
                     self.probe_confirm = false;
-                    let mut a = json!({ "kind": self.probe_kind });
-                    if self.probe_kind != "z" {
-                        a["corner"] = json!(self.probe_corner);
-                        a["bit_diameter"] = json!(self.probe_bit);
-                    }
-                    self.be.call_toast("probe", a, "Probing done; work zero set");
+                    self.start_probe(m);
                 }
             }
             "jog_stop" => {
@@ -275,7 +317,7 @@ impl App {
             "unlock" => call(self, "unlock", json!({})),
             "soft_reset" => call(self, "soft_reset", json!({})),
             "status_report" => self.be.fetch("status_full", "status_full", json!({})),
-            "feed_hold" => call(self, "feed_hold", json!({})),
+            "feed_hold" => self.hold(),
             "cycle_start" => call(self, "cycle_start", json!({})),
             "job_run" => {
                 if let Some(m) = m.as_ref()
@@ -285,17 +327,24 @@ impl App {
                 }
             }
             "job_pause" => {
-                // Space: pause a running job, or go on from a pause – the
-                // same single call as the Resume button.
+                // Space pauses a running job. It never resumes: a stray
+                // press must not restart the spindle and motion.
                 if let Some(m) = m.as_ref() {
                     if m.job.state == JobState::Running {
                         call(self, "job_pause", json!({}));
-                    } else {
-                        self.resume_key(m);
+                    } else if !matches!(self.go_on(m), GoOn::Nothing) {
+                        let key = self.key_hint(&["hold_toggle"]).map(|k| format!(" or {k}")).unwrap_or_default();
+                        self.be.shared.lock().unwrap().toast(format!("Space only pauses. Resume with the Resume button{key}."), false);
                     }
                 }
             }
-            "job_stop" => call(self, "job_stop", json!({})),
+            "job_stop" => {
+                if key == Some(Key::Escape) {
+                    self.escape_stop(m);
+                } else {
+                    call(self, "job_stop", json!({}));
+                }
+            }
             "spindle_cw" if self.gated(free()) => call(self, "spindle", json!({ "state": "cw", "rpm": self.rpm })),
             "spindle_ccw" if self.gated(free()) => call(self, "spindle", json!({ "state": "ccw", "rpm": self.rpm })),
             "spindle_off" => call(self, "spindle", json!({ "state": "off" })),
@@ -307,7 +356,7 @@ impl App {
                 // moves: exactly one call – resume what is paused, else hold.
                 match m.as_ref() {
                     Some(m) if !matches!(self.go_on(m), GoOn::Nothing) => self.resume_key(m),
-                    _ => call(self, "feed_hold", json!({})),
+                    _ => self.hold(),
                 }
             }
             "clear_error" => {
@@ -367,14 +416,33 @@ impl App {
         }
     }
 
-    /// Resumes from the keyboard; at a tool change whose steps are not done
-    /// it says why instead.
-    fn resume_key(&self, m: &MachineState) {
-        if let GoOn::ToolChange(g) = self.go_on(m)
-            && !self.gated(g)
+    /// Resumes from the keyboard through the one resume function; when it
+    /// may not go on now (steps not done, alarm, door) it says why instead.
+    fn resume_key(&mut self, m: &MachineState) {
+        if let Some(g) = self.go_on(m).gate()
+            && !g.allowed()
         {
+            self.refuse(g.reason());
             return;
         }
         self.resume(m);
+    }
+
+    /// A bare Escape stops the job only when pressed again within a second
+    /// (it is the reflex key for "close"); the first press says so. With no
+    /// job it does nothing.
+    fn escape_stop(&mut self, m: &Option<MachineState>) {
+        if !m.as_ref().is_some_and(gate::job_active) {
+            self.escape_at = None;
+            return;
+        }
+        let now = Instant::now();
+        if self.escape_at.is_some_and(|t| now.duration_since(t) <= ESCAPE_AGAIN) {
+            self.escape_at = None;
+            self.be.call("job_stop", json!({}));
+        } else {
+            self.escape_at = Some(now);
+            self.be.shared.lock().unwrap().toast(ESCAPE_AGAIN_TEXT, false);
+        }
     }
 }

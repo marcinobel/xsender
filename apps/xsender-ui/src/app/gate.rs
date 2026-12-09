@@ -84,6 +84,59 @@ pub fn machine_free(m: &MachineState) -> Gate {
     }
 }
 
+/// The controller is connected and idle; nothing else is checked. The
+/// tool-change helper's steps move the machine, so they wait for this.
+pub fn controller_idle(m: &MachineState) -> Gate {
+    controller_busy(m).map_or_else(Gate::open, Gate::closed)
+}
+
+/// The safety door's sub-state (`Door:0` is closed and ready to resume),
+/// from the parsed field or from the state text.
+fn door_substate(m: &MachineState) -> Option<i32> {
+    m.status.substate.or_else(|| m.status.state.split(':').nth(1).and_then(|s| s.trim().parse().ok()))
+}
+
+/// A paused job or a hold may go on: connected, not in alarm, the safety
+/// door closed, and the job not already stopping.
+pub fn can_resume(m: &MachineState) -> Gate {
+    if !connected(m) {
+        return Gate::closed("Connect a machine first");
+    }
+    let st = m.status.state.as_str();
+    if st.starts_with("Alarm") {
+        return Gate::closed("The machine is in alarm – the job cannot go on; stop it");
+    }
+    if st.starts_with("Door") && door_substate(m) != Some(0) {
+        return Gate::closed("Close the safety door first");
+    }
+    if m.job.state == JobState::Stopping {
+        return Gate::closed("The job is stopping");
+    }
+    Gate::open()
+}
+
+/// Controller commands that move nothing – firmware settings, sleep,
+/// reboot: connected, no job is being sent and nothing moves. Alarm and an
+/// open door are fine, because these are how they get fixed.
+pub fn machine_quiet(m: &MachineState) -> Gate {
+    if !connected(m) {
+        return Gate::closed("Connect a machine first");
+    }
+    match m.job.state {
+        JobState::Running => return Gate::closed("A job is running"),
+        JobState::Paused => return Gate::closed("A job is paused – stop it first"),
+        JobState::Stopping => return Gate::closed("The job is stopping"),
+        _ => {}
+    }
+    let st = m.status.state.as_str();
+    match st.split(':').next().unwrap_or("") {
+        "Run" | "Jog" | "Home" => Gate::closed("Wait until the machine stops moving"),
+        "Hold" => Gate::closed("The machine is on hold – resume or stop first"),
+        "" => Gate::closed("The machine state is not known yet"),
+        _ => Gate::open(),
+    }
+}
+
 /// Zero or a work position may change: the machine is free, or the job waits
 /// at a tool change (re-zeroing Z is part of the change).
 pub fn can_set_zero(m: &MachineState) -> Gate {
@@ -122,6 +175,11 @@ pub fn can_jog(m: &MachineState) -> Gate {
 pub fn tc_ready(tc: &Value) -> Gate {
     let names = |k: &str| -> Vec<String> { serde_json::from_value(tc[k].clone()).unwrap_or_default() };
     let (steps, done) = (names("steps"), names("done"));
+    // "choose" is never marked done: the helper replaces it with the real
+    // steps once the person picks. While it is listed, nothing is measured.
+    if steps.iter().any(|s| s == "choose") {
+        return Gate::closed("Choose how to measure the first tool");
+    }
     let left = steps.iter().filter(|s| *s != "choose" && !done.contains(s)).count();
     match left {
         0 => Gate::open(),
@@ -277,7 +335,9 @@ mod tests {
     #[test]
     fn tool_change_ready_counts_open_steps() {
         assert!(tc_ready(&json!({})).allowed());
-        assert!(tc_ready(&json!({ "steps": ["choose", "change"], "done": ["change"] })).allowed());
+        // A pending first-tool choice is an open step (it is never "done").
+        assert_eq!(tc_ready(&json!({ "steps": ["choose"], "done": [] })).reason(), "Choose how to measure the first tool");
+        assert!(!tc_ready(&json!({ "steps": ["choose", "change"], "done": ["change"] })).allowed());
         assert_eq!(tc_ready(&json!({ "steps": ["change", "set_z"], "done": ["change"] })).reason(), "Finish the last tool-change step first");
         assert_eq!(tc_ready(&json!({ "steps": ["change", "set_z"], "done": [] })).reason(), "Finish the 2 tool-change steps first");
     }
@@ -290,5 +350,39 @@ mod tests {
         let d = json!({ "ok": false, "blocking": [{ "message": "X leaves the travel" }, { "message": "second" }] });
         assert_eq!(run_blocked(&idle, Some(&d)).reason(), "X leaves the travel");
         assert_eq!(run_blocked(&m("Run", JobState::Running, None), None).reason(), "A job is running");
+    }
+
+    #[test]
+    fn resume_waits_for_alarm_door_and_stopping() {
+        let paused = || m("Idle", JobState::Paused, Some(PauseReason::User));
+        assert!(can_resume(&paused()).allowed());
+        let mut a = paused();
+        a.status.state = "Alarm".into();
+        assert!(can_resume(&a).reason().contains("alarm"));
+        let mut d = paused();
+        d.status.state = "Door".into();
+        d.status.substate = Some(1);
+        assert_eq!(can_resume(&d).reason(), "Close the safety door first");
+        d.status.substate = Some(0);
+        assert!(can_resume(&d).allowed(), "Door:0 is closed and ready to resume");
+        assert!(can_resume(&m("Door:0", JobState::Running, None)).allowed());
+        assert!(!can_resume(&m("Door:1", JobState::Running, None)).allowed());
+        assert!(!can_resume(&m("Idle", JobState::Stopping, None)).allowed());
+        let mut off = paused();
+        off.connection.state = ConnState::Disconnected;
+        assert!(!can_resume(&off).allowed());
+    }
+
+    #[test]
+    fn quiet_allows_alarm_but_not_a_job_or_motion() {
+        assert!(machine_quiet(&m("Idle", JobState::None, None)).allowed());
+        assert!(machine_quiet(&m("Alarm", JobState::None, None)).allowed());
+        assert!(machine_quiet(&m("Door", JobState::None, None)).allowed());
+        for (st, job) in [("Run", JobState::None), ("Jog", JobState::None), ("Home", JobState::None), ("Hold:0", JobState::None), ("Idle", JobState::Paused), ("Run", JobState::Running), ("", JobState::None)] {
+            let g = machine_quiet(&m(st, job, None));
+            assert!(!g.allowed() && !g.reason().is_empty(), "{st} / {job:?}");
+        }
+        assert!(controller_idle(&m("Idle", JobState::Paused, None)).allowed());
+        assert!(!controller_idle(&m("Hold", JobState::Paused, None)).allowed());
     }
 }

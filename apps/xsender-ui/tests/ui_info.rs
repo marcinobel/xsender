@@ -2,7 +2,7 @@
 
 mod common;
 use common::*;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_core::state::AlarmInfo;
 use xsender_ui::app::Tab;
@@ -68,8 +68,16 @@ fn info_tab_shows_modes_pins_tool_and_controller_actions() {
     assert_eq!(h.get_all_by_label("on").count(), 2);
     // Top bar and info tab.
     assert_eq!(h.get_all_by_label_contains("GrblHal 1.1f").count(), 2);
-    for (b, op) in [("Full report", "status_full"), ("Sleep", "sleep"), ("Reboot", "reboot")] {
+    h.get_by_label("Full report").click_accesskit();
+    h.run_steps(2);
+    last(&h, "status_full");
+    // Sleep and Reboot lose the position: each asks first (UX-05).
+    for (b, title, yes, op) in [("Sleep", "Put the controller to sleep?", "Yes, sleep", "sleep"), ("Reboot", "Restart the controller?", "Yes, restart", "reboot")] {
         h.get_by_label(b).click_accesskit();
+        h.run_steps(2);
+        assert!(calls(&h, op).is_empty(), "{b} asks before it is sent");
+        h.get_by_label(title);
+        h.get_by_label(yes).click();
         h.run_steps(2);
         last(&h, op);
     }
@@ -93,6 +101,32 @@ fn info_tab_is_machine_info_and_links_the_motor_setting() {
     h.get_by_label("Keep motors powered when idle").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "steppers_lock"), json!({ "enabled": true }));
+}
+
+#[test]
+fn sleep_and_reboot_wait_for_the_job_and_can_be_cancelled() {
+    let mut m = machine("Run");
+    m.connection.firmware = Some(xsender_core::protocol::Firmware::GrblHal);
+    m.job.state = xsender_core::state::JobState::Running;
+    let mut h = harness(Tab::Info, status(&m));
+    for b in ["Sleep", "Reboot"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is off while a job runs");
+    }
+    // Idle: the dialog's safe answer sends nothing.
+    let mut idle = machine("Idle");
+    idle.connection.firmware = Some(xsender_core::protocol::Firmware::GrblHal);
+    set_status(&mut h, status(&idle));
+    h.get_by_label("Reboot").click();
+    h.run_steps(2);
+    h.get_by_label("Keep running").click();
+    h.run_steps(2);
+    assert!(calls(&h, "reboot").is_empty());
+    assert!(h.query_by_label("Restart the controller?").is_none());
+    // Alarm is fine: a reboot or settings change is how it gets fixed.
+    let mut alarm = idle.clone();
+    alarm.status.state = "Alarm".into();
+    set_status(&mut h, status(&alarm));
+    assert!(!h.get_by_label("Reboot").accesskit_node().is_disabled());
 }
 
 #[test]

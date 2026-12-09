@@ -44,7 +44,8 @@ impl App {
         let list = self.be.shared.lock().unwrap().slots.get("spindles").cloned().unwrap_or(Value::Null);
         if let Some(sp) = list.as_array().filter(|l| l.len() > 1) {
             let cur = sp.iter().find(|s| s["current"] == json!(true)).and_then(|s| s["name"].as_str()).unwrap_or("–").to_string();
-            egui::ComboBox::from_label("Active spindle").selected_text(cur).show_ui(ui, |ui| {
+            // Switching spindles (M104) changes the machine: only when free.
+            let combo = ui.add_enabled_ui(free.allowed(), |ui| egui::ComboBox::from_label("Active spindle").selected_text(cur).show_ui(ui, |ui| {
                 for s in sp {
                     let name = s["name"].as_str().unwrap_or("");
                     if ui.selectable_label(s["current"] == json!(true), name).clicked() {
@@ -55,7 +56,8 @@ impl App {
                         self.spindles_asked = false;
                     }
                 }
-            });
+            }));
+            free.explain(combo.inner.response);
         }
 
         if laser {

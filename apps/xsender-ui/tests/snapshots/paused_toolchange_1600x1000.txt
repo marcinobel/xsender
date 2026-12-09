@@ -1,10 +1,10 @@
 rail #E8_A9_3C_FF
 Button "tcp://127.0.0.1:23" [126 12 250 40]
-Button "Home" [266 10 338 42]
-Button "Continue job" [1188 6 1300 46]
+Button "Home" [274 10 346 42]
+Button "Notifications (0)" [1564 14 1588 38]
+Button "Continue job" [1184 6 1296 46]
 Button "Stop job" [1308 6 1420 46]
 Button "Stop now" [1436 6 1548 46]
-Button "Notifications (0)" [1564 14 1588 38]
 Button "Open…" [222 82 288 110]
 Button "More program actions" [296 84 320 108]
 Button "Continue job" [26 138 128 170]

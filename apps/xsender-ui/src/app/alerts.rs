@@ -39,11 +39,11 @@ enum Banner {
     Tip(&'static str),
 }
 
-/// A key pressed while the approval dialog is open.
+/// A key pressed while the approval dialog is open. There is no Allow key:
+/// allowing a move takes a click (or Space on the focused Allow button).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ApprovalKey {
     Deny,
-    Allow,
 }
 
 fn pending_approvals(status: &Option<Value>) -> Vec<Value> {
@@ -85,6 +85,19 @@ pub(super) fn approval_action(a: &Value) -> String {
     } else {
         label.to_string()
     }
+}
+
+/// How a requested move gets to its target, when it is not a straight
+/// line: `goto` (and `goto_zero`) with X or Y lifts to the safe height
+/// first, then moves in X and Y, then Z.
+pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
+    let args = &a["args"];
+    let xy = match a["op"].as_str()? {
+        "goto" => !args["x"].is_null() || !args["y"].is_null(),
+        "goto_zero" => args["axes"].as_str().unwrap_or("XY").to_uppercase().contains(['X', 'Y']),
+        _ => false,
+    };
+    xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
 }
 
 impl App {
@@ -189,7 +202,17 @@ impl App {
                 // One correct next step per alarm.
                 match code {
                     11 => {
-                        if tone_btn(ui, "Home now", Tone::Primary, true).on_hover_text("Home the machine; keep clear").clicked() {
+                        // Homing clears this alarm, but not while a job is
+                        // being sent (the same rule as the top bar and keys).
+                        let m = self.frame_machine.clone();
+                        let g = match m.as_ref() {
+                            Some(m) if gate::job_active(m) => gate::Gate::closed("Stop the job first"),
+                            Some(_) => gate::Gate::open(),
+                            None => gate::Gate::closed("Connect a machine first"),
+                        };
+                        let r = tone_btn(ui, "Home now", Tone::Primary, g.allowed());
+                        let r = if g.allowed() { r.on_hover_text("Home the machine; keep clear") } else { g.explain(r) };
+                        if r.clicked() {
                             self.be.call("home", json!({}));
                         }
                     }
@@ -244,9 +267,11 @@ impl App {
     /// action bar in the narrow layout. Errors are never lost: with pop-ups
     /// off they go to the banner, and every notice stays in the Notifications
     /// list.
-    pub(super) fn toasts(&mut self, ctx: &egui::Context) {
+    pub(super) fn toasts(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
         let now = Instant::now();
-        self.undo.retain(|u| !u.expired(now));
+        self.undo.retain(|u| !u.toast.expired(now));
+        // A zero undo waits while zero may not change, and says why.
+        let zero_gate = m.as_ref().map(gate::can_set_zero).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
         let cfg = self.cfg();
         let mode = cfg["toast_mode"].as_str().unwrap_or("timed").to_string();
         let secs = cfg["toast_seconds"].as_f64().unwrap_or(5.0) as f32;
@@ -281,10 +306,15 @@ impl App {
             ui.set_width(width);
             let mut i = 0;
             while i < self.undo.len() {
-                match ui_kit::undo_toast(ui, &self.undo[i], width - 2.0 * space::M) {
+                let g = if self.undo[i].zero.is_some() { zero_gate.clone() } else { gate::Gate::open() };
+                match ui_kit::undo_toast(ui, &self.undo[i].toast, width - 2.0 * space::M, &g) {
                     UndoAction::Undo => {
                         let u = self.undo.remove(i);
-                        self.be.call(u.op, u.args);
+                        match (&u.zero, m.as_ref()) {
+                            (Some(z), Some(m)) => self.undo_zero(z, m),
+                            (Some(_), None) => {}
+                            (None, _) => self.be.call(u.toast.op, u.toast.args),
+                        }
                     }
                     UndoAction::Dismiss => {
                         self.undo.remove(i);
@@ -356,19 +386,22 @@ impl App {
         ui_kit::a11y::live(&r, t.error);
     }
 
-    /// Takes Enter / Shift+Enter while an approval is waiting, before the
-    /// shortcuts run, so they answer the dialog (Shift+Enter is also the Run
-    /// shortcut and must not start a job from here).
+    /// Takes Enter while an approval is waiting, before the shortcuts run:
+    /// with nothing focused, Enter denies; a focused dialog button gets Enter
+    /// itself. Shift+Enter (the Run key) is taken so it never starts a job
+    /// from here, and allows nothing. While a text box has the keyboard the
+    /// keys stay with it (Enter sends the console line, not a Deny).
     pub(super) fn approval_keys(&mut self, ctx: &egui::Context, status: &Option<Value>) {
         self.approval_key = None;
-        if pending_approvals(status).is_empty() {
+        if pending_approvals(status).is_empty() || ctx.text_edit_focused() || self.typing {
             return;
         }
+        let focused = ctx.memory(|mem| mem.focused().is_some());
         self.approval_key = ctx.input_mut(|i| {
             // Shift first: the plain pattern also matches Shift+Enter.
             if i.consume_key(Modifiers::SHIFT, Key::Enter) {
-                Some(ApprovalKey::Allow)
-            } else if i.consume_key(Modifiers::NONE, Key::Enter) {
+                None
+            } else if !focused && i.consume_key(Modifiers::NONE, Key::Enter) {
                 Some(ApprovalKey::Deny)
             } else {
                 None
@@ -382,9 +415,10 @@ impl App {
         approval_preview(&a, m.as_ref()?)
     }
 
-    /// Agent requests as a modal dialog on a scrim. Deny has the focus and is
-    /// on the left; Allow arms after `APPROVAL_ARM` and only while the machine
-    /// is free. Enter denies, Shift+Enter allows.
+    /// Agent requests as a modal dialog on a scrim (the safety buttons stay
+    /// above it). Deny has the focus and is on the left; Allow arms after
+    /// `APPROVAL_ARM` and only while the machine is free, and has no key.
+    /// Enter denies.
     pub(super) fn approvals(&mut self, ctx: &egui::Context, status: &Option<Value>, m: &Option<MachineState>) {
         let pending = pending_approvals(status);
         let ids: Vec<u64> = pending.iter().filter_map(|a| a["id"].as_u64()).collect();
@@ -403,16 +437,9 @@ impl App {
         let op = a["op"].as_str().unwrap_or("");
         let title = if MOVE_OPS.contains(&op) { "Agent wants to move the machine".to_string() } else { format!("Agent wants to: {}", crate::backend::op_label(op)) };
 
-        match self.approval_key.take() {
-            Some(ApprovalKey::Deny) => {
-                self.be.call("deny", json!({ "id": id }));
-                return;
-            }
-            Some(ApprovalKey::Allow) if can_allow => {
-                self.be.call("approve", json!({ "id": id }));
-                return;
-            }
-            _ => {}
+        if let Some(ApprovalKey::Deny) = self.approval_key.take() {
+            self.be.call("deny", json!({ "id": id }));
+            return;
         }
 
         let mid = Id::unique("approval_modal");
@@ -458,7 +485,7 @@ impl App {
                     }
                 }
             });
-            ui.label(RichText::new("Enter denies · Shift+Enter allows").small().color(T.dim));
+            ui.label(RichText::new("Enter denies · Allow needs a click").small().color(T.dim));
         });
     }
 
@@ -491,9 +518,14 @@ impl App {
                     xyz(ui, from, false);
                     ui.end_row();
                     let d = (0..3).map(|i| (p.target[i] - from[i]).powi(2)).sum::<f64>().sqrt();
-                    key(ui, "Distance");
+                    key(ui, "Straight-line distance");
                     ui.label(RichText::new(format!("{d:.3} mm")).monospace().color(T.text));
                     ui.end_row();
+                    if let Some(path) = approval_path(a) {
+                        key(ui, "Path");
+                        ui.label(RichText::new(path).color(T.text));
+                        ui.end_row();
+                    }
                 }
             }
             key(ui, "Action");

@@ -3,6 +3,7 @@
 use crate::backend::{Backend, Shared};
 use crate::theme::{self, card_frame, section, space, T};
 use crate::ui_kit::{self, btn, icons::Icon, UndoToast};
+use control::PendingUndo;
 use crate::viewport::{Scene, View, Viewport};
 use egui::{Align2, Color32, Id, Order, Rect, RichText, Stroke};
 use serde_json::{json, Value};
@@ -151,6 +152,8 @@ pub struct App {
     step_a: f64,
     preset: String,
     jog_hold: Option<control::JogHold>,
+    /// `jog_tick` ended a hold this frame (its release step is sent).
+    jog_released: bool,
     // Position.
     dro_edit: Option<control::DroEdit>,
     /// The DRO shows the work position in large digits.
@@ -247,7 +250,7 @@ pub struct App {
     /// This frame's layout.
     rects: layout::LayoutRects,
     /// Changes that can still be taken back.
-    undo: Vec<UndoToast>,
+    undo: Vec<PendingUndo>,
     /// This frame uses the stacked (tablet) layout.
     narrow: bool,
     /// Measured width of the top bar's right group and the action bar's
@@ -300,9 +303,19 @@ pub struct App {
     skip_ask: bool,
     /// Recent files were asked for once for the empty program card.
     recent_asked: bool,
-    /// The work position and routine before a probe started, kept for the
-    /// result card's Undo.
-    probe_before: Option<([f64; 3], String)>,
+    /// The last probe's routine and what its result card's Undo restores.
+    probe_before: Option<probe::ProbeUndo>,
+    /// The tool-change pause (tool, line) the cached helper state is for.
+    tc_key: Option<(u32, usize)>,
+    /// When the helper state was last asked for.
+    tc_fetched: Option<Instant>,
+    /// When a bare Escape last asked to stop the job (a second press within
+    /// a second stops it).
+    escape_at: Option<Instant>,
+    /// "sleep" or "reboot" waits for its confirm dialog.
+    confirm_power: Option<&'static str>,
+    /// This frame's machine state, parsed once (for code that has no `m`).
+    frame_machine: Option<MachineState>,
     /// The saved plate corner was read from the config.
     probe_corner_synced: bool,
     /// When the probe preview started its loop (window time), or `None` when
@@ -334,7 +347,7 @@ impl App {
     /// Offers to take a change back for a few seconds: the toast's Undo
     /// button calls `op` with `args`.
     pub fn offer_undo(&mut self, text: impl Into<String>, op: &'static str, args: Value) {
-        self.undo.push(UndoToast::new(text, op, args));
+        self.undo.push(PendingUndo { toast: UndoToast::new(text, op, args), zero: None });
     }
 
     /// Works out this frame's layout from the window rect.
@@ -374,6 +387,7 @@ impl App {
             step_a: 5.0,
             preset: String::new(),
             jog_hold: None,
+            jog_released: false,
             dro_edit: None,
             big_dro: false,
             goto_open: false,
@@ -487,6 +501,11 @@ impl App {
             skip_ask: false,
             recent_asked: false,
             probe_before: None,
+            tc_key: None,
+            tc_fetched: None,
+            escape_at: None,
+            confirm_power: None,
+            frame_machine: None,
             probe_corner_synced: false,
             probe_play_from: Some(0.0),
         }
@@ -627,8 +646,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let (status, machine) = self.snapshot();
+        self.frame_machine = machine.clone();
         self.sync_program(&status);
         self.sync_config();
+        self.sync_toolchange(&ctx, &machine);
+        self.track_undo(&machine);
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);
@@ -688,7 +710,8 @@ impl eframe::App for App {
         self.action_bar(&ctx, &machine);
         // After the cards, so a Zero click opens the dialog in the same frame.
         self.zero_modal(&ctx, &machine);
-        self.toasts(&ctx);
+        self.power_modal(&ctx, &machine);
+        self.toasts(&ctx, &machine);
         self.status_bar(&ctx, &status, &machine);
         self.file_drop(&ctx, &machine);
         self.play_cues();

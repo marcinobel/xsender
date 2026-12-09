@@ -97,6 +97,16 @@ fn probed_axes(kind: &str) -> &'static [usize] {
     }
 }
 
+/// Slot with the status report count at the probe's answer.
+pub(super) const PROBE_SEQ: &str = "probe_result_seq";
+
+/// The last probe: its routine (which axes it set) and what Undo restores.
+/// `undo` is dropped once the context changes (see `ZeroUndo`).
+pub(super) struct ProbeUndo {
+    pub kind: String,
+    pub undo: Option<super::control::ZeroUndo>,
+}
+
 impl App {
     /// Arguments for `probe` / `probe_plan` from the tab's choices.
     fn probe_args(&self) -> Value {
@@ -306,31 +316,51 @@ impl App {
     /// Runs the probe and keeps the work position from before it, so the
     /// result card can offer Undo.
     pub(super) fn start_probe(&mut self, m: &MachineState) {
-        self.probe_before = Some((m.status.wpos, self.probe_kind.clone()));
-        self.be.shared.lock().unwrap().slots.remove("probe_result");
-        self.be.call_then("probe", self.probe_args(), Some("probe_result".into()), Some(|s: &mut Shared, _: &Value| s.toast_ok("Probing done; work zero set".to_string())));
+        self.offsets_changed_here();
+        let axes = probed_axes(&self.probe_kind).to_vec();
+        // The probe moves and retracts: its position is taken once it ends.
+        let undo = super::control::ZeroUndo::new(m, axes, None, false);
+        self.probe_before = Some(ProbeUndo { kind: self.probe_kind.clone(), undo: Some(undo) });
+        {
+            let mut sh = self.be.shared.lock().unwrap();
+            sh.slots.remove("probe_result");
+            sh.slots.remove(PROBE_SEQ);
+        }
+        self.be.call_then("probe", self.probe_args(), Some("probe_result".into()), Some(|s: &mut Shared, _: &Value| {
+            // The status report count when the probe answered: the machine
+            // position counts only from a report after this one.
+            let seq = s.status.as_ref().and_then(|v| v["machine"]["status"]["seq"].as_u64()).unwrap_or(0);
+            s.slots.insert(PROBE_SEQ.into(), json!(seq));
+            s.toast_ok("Probing done; work zero set".to_string())
+        }));
     }
 
     /// "Zero set: X … Y … Z … · Undo" after a probe that worked.
     fn probe_result_card(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let Some((before, kind)) = self.probe_before.clone() else { return };
+        let Some(kind) = self.probe_before.as_ref().map(|p| p.kind.clone()) else { return };
         if !self.be.shared.lock().unwrap().slots.contains_key("probe_result") {
             return;
         }
         let axes = probed_axes(&kind);
         let unit = self.unit();
         let text: Vec<String> = axes.iter().map(|i| format!("{} {:.3}", ["X", "Y", "Z"][*i], m.status.wpos[*i] / unit)).collect();
+        let undo = self.probe_before.as_ref().and_then(|p| p.undo.clone());
+        // Undo restores the offset from before the probe; it goes once the
+        // machine moves or the offset changes, and waits while zero may not
+        // change.
+        let g = match &undo {
+            Some(_) => gate::can_set_zero(m),
+            None => gate::Gate::closed("Undo is no longer possible: the machine moved or the work offset changed"),
+        };
         ui_kit::inset(ui, Tone::Ok, |ui| {
             let r = ui.label(RichText::new(format!("Zero set: {}", text.join(" "))).color(T.ok));
             ui_kit::a11y::live(&r, false);
             ui.horizontal(|ui| {
-                let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(80.0, crate::theme::layout::current().small_h), gate::can_set_zero(m).allowed());
-                if gate::can_set_zero(m).explain(r).clicked() {
-                    let mut a = json!({});
-                    for i in axes {
-                        a[["x", "y", "z"][*i]] = json!(before[*i]);
+                let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(80.0, crate::theme::layout::current().small_h), g.allowed());
+                if g.explain(r).clicked() {
+                    if let Some(z) = &undo {
+                        self.undo_zero(z, m);
                     }
-                    self.be.call("set_position", a);
                     self.probe_before = None;
                 }
                 if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {

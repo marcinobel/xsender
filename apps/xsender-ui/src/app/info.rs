@@ -1,8 +1,9 @@
 //! Info tab: what the controller reports about itself, its active modes and
 //! input pins, plus controller actions (full report, sleep, reboot, motor lock).
 
-use crate::ui_kit::badge;
-use super::{btn, App};
+use crate::ui_kit::{self, badge, Choice, Confirm};
+use super::{btn, gate, App};
+use crate::theme::Tone;
 use crate::theme::{section, T};
 use egui::{vec2, RichText};
 use serde_json::{json, Value};
@@ -121,12 +122,16 @@ impl App {
             if btn(ui, "Full report", connected) {
                 self.be.fetch("status_full", "status_full", json!({}));
             }
-            if btn(ui, "Sleep", connected) {
-                self.be.call_toast("sleep", json!({}), "Sleep sent");
+            // Both drop the motors and lose the position: never during a
+            // job or a move, and only after a confirm.
+            let quiet = gate::machine_quiet(m);
+            if super::control::gated_btn(ui, "Sleep", &quiet).clicked() {
+                self.confirm_power = Some("sleep");
             }
             let hal = c.firmware == Some(xsender_core::protocol::Firmware::GrblHal);
-            if ui.add_enabled(connected && hal, egui::Button::new("Reboot").min_size(vec2(0.0, 26.0))).on_hover_text("Restart the controller ($REBOOT, grblHAL)").clicked() {
-                self.be.call_toast("reboot", json!({}), "Reboot sent");
+            let reboot = if hal { quiet.clone() } else { gate::Gate::closed("Only grblHAL boards can be restarted from here") };
+            if super::control::gated_btn(ui, "Reboot", &reboot).on_hover_text("Restart the controller ($REBOOT, grblHAL)").clicked() {
+                self.confirm_power = Some("reboot");
             }
         });
         // The motor hold is a machine setting; it lives in Settings › Machine.
@@ -181,5 +186,35 @@ mod tests {
         assert_eq!(get("Coolant"), "M8 flood");
         assert_eq!(get("Tool"), "T2");
         assert_eq!(get("Speed"), "12000");
+    }
+}
+
+impl App {
+    /// "Put the controller to sleep?" / "Restart the controller?" – asked
+    /// before either is sent, and checked again on the answer. Keep is
+    /// focused.
+    pub(super) fn power_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        let Some(what) = self.confirm_power else { return };
+        let Some(m) = m.as_ref().filter(|m| gate::machine_quiet(m).allowed()) else {
+            // A job started or the link dropped: drop the question.
+            self.confirm_power = None;
+            return;
+        };
+        let (title, body, risky, op, done) = if what == "reboot" {
+            ("Restart the controller?", "The controller restarts ($REBOOT). The machine position is lost: home again before the next job.", "Yes, restart", "reboot", "Reboot sent")
+        } else {
+            ("Put the controller to sleep?", "The motors and the spindle switch off ($SLP). The machine position is lost: reset and home before the next job.", "Yes, sleep", "sleep", "Sleep sent")
+        };
+        let c = Confirm { id: "power", title, body, safe: "Keep running", risky, risky_tone: Tone::Danger };
+        match ui_kit::confirm_modal(ctx, &c) {
+            Choice::Open => {}
+            Choice::Safe => self.confirm_power = None,
+            Choice::Risky => {
+                self.confirm_power = None;
+                if gate::machine_quiet(m).allowed() {
+                    self.be.call_toast(op, json!({}), done);
+                }
+            }
+        }
     }
 }

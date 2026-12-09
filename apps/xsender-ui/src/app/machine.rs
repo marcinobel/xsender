@@ -86,11 +86,20 @@ impl App {
 
     /// Shows or hides the Rotary page; hiding it leaves rotary mode (like
     /// gSender).
+    /// Hiding it while rotary mode is on needs the mode off first, which is
+    /// a machine change: refused with the reason when the machine is not
+    /// free, so the page never hides with rotary still on.
     pub(super) fn set_rotary_shown(&mut self, show: bool) {
-        self.cfg_set(json!({ "rotary": { "show_tab": show } }));
-        if !show && self.cfg()["rotary"]["enabled"].as_bool().unwrap_or(false) {
+        let on = self.cfg()["rotary"]["enabled"].as_bool().unwrap_or(false);
+        if !show && on {
+            let g = self.frame_machine.as_ref().map(super::gate::machine_free).unwrap_or_else(|| super::gate::Gate::closed("Connect a machine first"));
+            if !g.allowed() {
+                self.be.shared.lock().unwrap().toast(format!("Rotary mode is on and cannot be turned off now: {}", g.reason()), true);
+                return;
+            }
             self.be.call_toast("rotary_mode", json!({ "on": false }), "Rotary mode off");
         }
+        self.cfg_set(json!({ "rotary": { "show_tab": show } }));
     }
 
     /// The chosen profile: work area, rotary, notes and the firmware values

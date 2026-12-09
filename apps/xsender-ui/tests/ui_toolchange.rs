@@ -175,3 +175,69 @@ fn acknowledge_shortcut_only_in_tool_state() {
     chord(&mut h, egui::Modifiers { ctrl: true, alt: true, mac_cmd: true, command: true, shift: false }, egui::Key::A);
     assert_eq!(calls(&h, "toolchange_ack").len(), 1);
 }
+
+#[test]
+fn step_buttons_and_go_on_anyway_wait_while_busy_or_held() {
+    let mut h = paused(json!(["change", "set_z"]), json!(["change"]));
+    h.get_by_label("Skip the steps…").click();
+    h.run_steps(2);
+    // A step is still running (M4): nothing new starts.
+    h.state().be.shared.lock().unwrap().busy.insert("toolchange_step".into(), std::time::Instant::now());
+    h.run_steps(2);
+    for b in ["Go on anyway", "Probe the work surface", "Zero Z here (paper method)"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits for the running step");
+    }
+    h.get_by_label("Go on anyway").click();
+    h.run_steps(2);
+    assert!(calls(&h, "toolchange_continue").is_empty());
+    // The controller holds (M5): the same.
+    h.state().be.shared.lock().unwrap().busy.clear();
+    let mut held = machine("Hold:0");
+    held.job.state = JobState::Paused;
+    held.job.total_lines = 20;
+    held.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 9 });
+    let mut st = status(&held);
+    st["file"] = json!({ "name": "two-tools.nc", "revision": 7, "info": { "total_lines": 20 } });
+    set_status(&mut h, st);
+    for b in ["Go on anyway", "Probe the work surface", "Zero Z here (paper method)"] {
+        assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits while the controller holds");
+    }
+}
+
+#[test]
+fn an_old_tool_change_answer_never_opens_continue() {
+    // The daemon's answer is from the last tool change (T1 at line 3), or
+    // from this one before it began (count 0): Continue stays shut (H2).
+    for stale in [
+        json!({ "active": true, "tool": 1, "line": 3, "count": 1, "steps": ["change"], "done": ["change"] }),
+        json!({ "active": true, "tool": 2, "line": 9, "count": 0, "steps": ["change"], "done": ["change"] }),
+        json!({ "active": false, "tool": 2, "line": 9, "count": 1, "steps": ["change"], "done": ["change"] }),
+    ] {
+        let mut h = paused(json!(["change", "set_z"]), json!([]));
+        {
+            let mut s = h.state().be.shared.lock().unwrap();
+            s.slots.insert("canned:toolchange_status".into(), stale.clone());
+            s.slots.insert("tc".into(), stale.clone());
+        }
+        h.run_steps(3);
+        assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled(), "{stale}");
+        h.get_by_label("Continue the job").click();
+        h.run_steps(2);
+        assert!(calls(&h, "toolchange_continue").is_empty(), "{stale}");
+    }
+    // The answer for this change with its steps done does open it.
+    let mut h = paused(json!(["change"]), json!([]));
+    canned(&mut h, json!(["change"]), json!(["change"]));
+    h.get_by_label("Continue the job").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "toolchange_continue"), json!({}));
+}
+
+#[test]
+fn a_first_tool_choice_keeps_continue_shut() {
+    let mut h = paused(json!(["choose", "change"]), json!(["change"]));
+    assert!(get_within(&h, "Program panel", "Continue job").accesskit_node().is_disabled(), "choose is never done, so it gates (L1)");
+    h.get_by_label("Continue the job").click();
+    h.run_steps(2);
+    assert!(calls(&h, "toolchange_continue").is_empty());
+}

@@ -10,6 +10,8 @@ fn at(wpos: [f64; 3], mpos: [f64; 3]) -> xsender_core::MachineState {
     let mut m = machine("Idle");
     m.status.wpos = wpos;
     m.status.mpos = mpos;
+    // As the controller reports it: work = machine − offset.
+    m.status.wco = std::array::from_fn(|i| mpos[i] - wpos[i]);
     m.modal = Some("G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0".into());
     m
 }
@@ -278,6 +280,94 @@ fn zero_and_typed_values_can_be_undone() {
     type_into_dro(&mut h, "1.500", "4");
     assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
     h.get_by_label("Z changed (was 1.500)");
+    // Undo puts the old offset back: Z read 1.5 at machine −10, so the
+    // offset was −11.5 (the harness does not apply the change).
+    clear(&h);
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "z": 1.5 }));
+}
+
+#[test]
+fn zero_undo_restores_the_old_offset_and_goes_when_the_machine_moves() {
+    // X reads −12.4 at machine −150: offset −137.6.
+    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Set X zero").click();
+    h.run_steps(2);
+    // The daemon zeroes X: the offset becomes the machine position.
+    let mut zeroed = m.clone();
+    zeroed.status.wco[0] = -150.0;
+    zeroed.status.wpos[0] = 0.0;
+    set_status(&mut h, status(&zeroed));
+    h.get_by_label("X zeroed (was −12.400)");
+    // Still where it was: Undo restores the offset, so X reads −12.4 again.
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "x": -12.4 }));
+
+    // Zero again, then jog X+5: the offer goes. (The old Undo would have
+    // called the new spot −12.4 and moved zero by 5 mm.)
+    set_status(&mut h, status(&m));
+    h.get_by_label("Set X zero").click();
+    h.run_steps(2);
+    set_status(&mut h, status(&zeroed));
+    h.get_by_label("X zeroed (was −12.400)");
+    let mut moved = zeroed.clone();
+    moved.status.mpos[0] = -145.0;
+    moved.status.wpos[0] = 5.0;
+    set_status(&mut h, status(&moved));
+    assert!(h.query_by_label("X zeroed (was −12.400)").is_none(), "a move drops the undo");
+
+    // Another work offset (G55) drops it too.
+    set_status(&mut h, status(&m));
+    h.get_by_label("Set X zero").click();
+    h.run_steps(2);
+    h.get_by_label("X zeroed (was −12.400)");
+    let mut g55 = m.clone();
+    g55.modal = Some("G0 G55 G17 G21 G90 G94 M5 M9 T0 F0 S0".into());
+    set_status(&mut h, status(&g55));
+    assert!(h.query_by_label("X zeroed (was −12.400)").is_none(), "an offset switch drops the undo");
+
+    // A job state change drops it, and a reconnect does.
+    set_status(&mut h, status(&m));
+    h.get_by_label("Set Y zero").click();
+    h.run_steps(2);
+    h.get_by_label("Y zeroed (was 3.000)");
+    let mut loaded = m.clone();
+    loaded.job.state = xsender_core::state::JobState::Loaded;
+    set_status(&mut h, status(&loaded));
+    assert!(h.query_by_label("Y zeroed (was 3.000)").is_none(), "a job state change drops the undo");
+    set_status(&mut h, status(&m));
+    h.get_by_label("Set Z zero").click();
+    h.run_steps(2);
+    let mut off = m.clone();
+    off.connection.state = xsender_core::state::ConnState::Disconnected;
+    set_status(&mut h, status(&off));
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label("Z zeroed (was 1.500)").is_none(), "a reconnect drops the undo");
+}
+
+#[test]
+fn zero_undo_waits_while_zero_may_not_change() {
+    let mut m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    m.job.state = xsender_core::state::JobState::Paused;
+    m.job.pause_reason = Some(xsender_core::state::PauseReason::ToolChange { tool: 2, line: 9 });
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label("Set Z zero").click();
+    h.run_steps(2);
+    h.get_by_label("Z zeroed (was 1.500)");
+    // The controller holds: zero may not change, so Undo is off …
+    let mut hold = m.clone();
+    hold.status.state = "Hold:0".into();
+    set_status(&mut h, status(&hold));
+    let undo = h.get_by_role_and_label(egui::accesskit::Role::Button, "Undo");
+    assert!(undo.accesskit_node().is_disabled(), "Undo waits while zero may not change");
+    // … and a click there sends nothing.
+    clear(&h);
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert!(calls(&h, "set_position").is_empty());
 }
 
 #[test]

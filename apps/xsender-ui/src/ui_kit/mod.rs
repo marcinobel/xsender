@@ -530,8 +530,9 @@ pub enum UndoAction {
     Dismiss,
 }
 
-/// Draws one undo toast: text, an Undo button and a close button.
-pub fn undo_toast(ui: &mut Ui, t: &UndoToast, width: f32) -> UndoAction {
+/// Draws one undo toast: text, an Undo button (off when `undo` is closed,
+/// with its reason) and a close button.
+pub fn undo_toast(ui: &mut Ui, t: &UndoToast, width: f32, undo: &crate::app::gate::Gate) -> UndoAction {
     let mut action = UndoAction::None;
     let r = egui::Frame::new()
         .fill(T.panel)
@@ -547,7 +548,7 @@ pub fn undo_toast(ui: &mut Ui, t: &UndoToast, width: f32) -> UndoAction {
                     if icon_btn(ui, Icon::Close, "Dismiss notification", true).clicked() {
                         action = UndoAction::Dismiss;
                     }
-                    if btn_sm(ui, "Undo", true).clicked() {
+                    if undo.explain(btn_sm(ui, "Undo", undo.allowed())).clicked() {
                         action = UndoAction::Undo;
                     }
                 });

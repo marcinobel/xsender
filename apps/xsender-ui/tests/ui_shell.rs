@@ -75,11 +75,28 @@ fn hold_and_stops_call_the_right_operations() {
         h.run_steps(2);
         assert_eq!(calls(&h, op).len(), 1, "{label}");
     }
-    // At rest Hold is there but off, and Stop job is gone.
+    // At rest Stop job is gone. Hold stays enabled: a feed hold is always
+    // safe, also between a move starting and the next status report (UX-09).
     set_status(&mut h, status(&machine("Idle")));
-    assert!(h.get_by_label("Hold").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Hold").accesskit_node().is_disabled());
+    h.get_by_label("Hold").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "feed_hold").len(), 2);
     assert!(h.query_by_label("Stop job").is_none());
     h.get_by_label("Stop now");
+    // Disconnected: Hold is off.
+    let mut off = machine("Idle");
+    off.connection.state = ConnState::Disconnected;
+    set_status(&mut h, status(&off));
+    assert!(h.get_by_label("Hold").accesskit_node().is_disabled());
+}
+
+#[test]
+fn hold_and_stop_job_keep_a_12_px_gap() {
+    let h = harness(Tab::Control, status(&running()));
+    let hold = get_within(&h, "Top bar", "Hold").rect();
+    let stop = get_within(&h, "Top bar", "Stop job").rect();
+    assert!(stop.min.x - hold.max.x >= 12.0 - 0.5, "Hold {hold:?} and Stop job {stop:?} are closer than 12 px (UX-08)");
 }
 
 #[test]
@@ -131,6 +148,15 @@ fn alarm_banner_offers_the_one_right_action() {
     h.get_by_label("Home now").click();
     h.run_steps(2);
     last(&h, "home");
+    // An alarm while a job is still being sent: Home waits (L4).
+    let mut busy = m.clone();
+    busy.job.state = JobState::Running;
+    set_status(&mut h, status(&busy));
+    assert!(h.get_by_label("Home now").accesskit_node().is_disabled());
+    clear(&h);
+    h.get_by_label("Home now").click();
+    h.run_steps(2);
+    assert!(calls(&h, "home").is_empty(), "no Home now during a job");
     // Any other alarm: Unlock.
     m.alarm = Some(AlarmInfo { code: 9, title: "Homing fail".into(), help: String::new() });
     set_status(&mut h, status(&m));
@@ -446,6 +472,79 @@ fn approval_reads_in_plain_words_and_keeps_the_raw_call_in_details() {
     h.get_by_label("Details").click();
     h.run_steps(3);
     h.get_by_label(summary);
+    // A go-to lifts first: the dialog says the path, and that the distance
+    // is a straight line (UX-29).
+    h.get_by_label("Path");
+    h.get_by_label("Lifts to the safe height, then moves in X and Y, then Z");
+    h.get_by_label("Straight-line distance");
+}
+
+#[test]
+fn the_keyboard_never_allows_an_agent_request() {
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    set_status(&mut h, with_approvals(&machine("Idle"), json!([jog_request(5)])));
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    // Allow is armed and the machine is free, yet Shift+Enter does nothing
+    // (UX-12): only a click allows.
+    assert!(!h.get_by_label("Allow").accesskit_node().is_disabled());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Enter);
+    h.run_steps(2);
+    assert!(calls(&h, "approve").is_empty(), "no keyboard Allow");
+    assert!(calls(&h, "deny").is_empty(), "Shift+Enter is not Deny either");
+    h.get_by_label("Enter denies · Allow needs a click");
+    // A click allows.
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "approve"), vec![json!({ "id": 5 })]);
+}
+
+#[test]
+fn a_request_that_arrives_while_typing_keeps_the_console_line() {
+    // UX-28: someone is typing a console line when an agent asks. The dialog
+    // takes the keyboard (Deny has the focus), so their Enter answers with
+    // the safe choice; the half-typed line is kept, not sent and not lost.
+    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    field.type_text("$G");
+    h.run_steps(2);
+    set_status(&mut h, with_approvals(&machine("Idle"), json!([jog_request(4)])));
+    assert!(h.get_by_label("Deny").is_focused(), "the dialog has the keyboard");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(calls(&h, "deny"), vec![json!({ "id": 4 })], "Enter is the safe answer, once");
+    assert!(calls(&h, "approve").is_empty());
+    assert!(calls(&h, "console_send").is_empty(), "the line is not sent behind the dialog");
+    set_status(&mut h, status(&machine("Idle")));
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Console command").value().as_deref(), Some("$G"), "the typed line is kept");
+}
+
+#[test]
+fn disconnect_asks_while_the_machine_moves_without_a_job() {
+    // A jog or a home, no job (L2): still a question first, with the words
+    // for a moving machine (L3).
+    for state in ["Jog", "Home"] {
+        let mut h = harness(Tab::Control, status(&machine(state)));
+        h.get_by_label_contains("127.0.0.1:23").click();
+        h.run_steps(2);
+        h.get_by_label("Disconnect").click();
+        h.run_steps(3);
+        assert!(calls(&h, "disconnect").is_empty(), "{state}: asks first");
+        h.get_by_label("Disconnect while the machine moves?");
+        h.get_by_label("Keep connected").click();
+        h.run_steps(2);
+    }
+    // A paused job has its own words.
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Hold:0".into();
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label_contains("127.0.0.1:23").click();
+    h.run_steps(2);
+    h.get_by_label("Disconnect").click();
+    h.run_steps(3);
+    h.get_by_label("Disconnect from a paused job?");
 }
 
 #[test]

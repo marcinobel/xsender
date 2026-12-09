@@ -1,10 +1,10 @@
 rail #22_A6_C8_FF
 Button "tcp://127.0.0.1:23" [126 12 248 52]
-Button "Home" [264 10 336 54]
-Button "Hold" [1132 6 1260 58]
+Button "Home" [272 10 344 54]
+Button "Notifications (0)" [1556 16 1588 48]
+Button "Hold" [1128 6 1256 58]
 Button "Stop job" [1268 6 1396 58]
 Button "Stop now" [1412 6 1540 58]
-Button "Notifications (0)" [1556 16 1588 48]
 Button "Open…" [236 96 300 136]
 Button "More program actions" [308 100 340 132]
 Button "Hold" [26 164 98 208]

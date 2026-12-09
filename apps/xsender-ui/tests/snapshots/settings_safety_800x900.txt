@@ -1,6 +1,6 @@
 rail #46_C0_8A_FF
 Button "tcp://127.0.0.1:23" [62 12 186 40]
-Button "Home" [202 10 274 42]
+Button "Home" [210 10 282 42]
 Button "Notifications (0)" [764 14 788 38]
 Button "Got it" [450 196 498 224]
 Button "Open…" [292 82 356 110]

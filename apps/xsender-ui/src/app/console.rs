@@ -35,14 +35,29 @@ impl ConsoleGate {
     }
 }
 
-/// A line that can move the machine or change settings (G, M or $), apart
-/// from the read-only status queries.
+/// A line that can move the machine or change something on it. Only the
+/// read-only reports pass: anything else – G, M, $ settings, but also a bare
+/// axis word (`X100` moves in the current motion mode), `S`, `T`, a line
+/// number or a leading comment – counts.
 fn changes_machine(line: &str) -> bool {
     let l = line.trim().to_ascii_uppercase();
-    if matches!(l.as_str(), "?" | "$G" | "$#" | "$I" | "$$") {
-        return false;
+    const READ_ONLY: [&str; 9] = ["", "?", "$", "$G", "$#", "$I", "$$", "$HELP", "$E"];
+    !READ_ONLY.contains(&l.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes_machine;
+
+    #[test]
+    fn only_read_only_reports_skip_the_question() {
+        for l in ["?", "$G", "$#", "$I", "$$", " $g "] {
+            assert!(!changes_machine(l), "{l}");
+        }
+        for l in ["X100", "N10 G0 X5", "(c) G0 Z-5", "S12000", "T2", "G10 L20 P0 X0", "$X", "$H", "M3", "G0 X1", "$100=80", "z-5"] {
+            assert!(changes_machine(l), "{l}");
+        }
     }
-    l.starts_with('G') || l.starts_with('M') || l.starts_with('$')
 }
 
 impl App {

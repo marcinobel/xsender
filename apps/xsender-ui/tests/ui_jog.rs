@@ -248,3 +248,23 @@ fn jog_feed_shows_whole_or_tenth_units() {
     let v = h.get_by_label("Jog feed").accesskit_node().numeric_value();
     assert_eq!(v, Some(118.1));
 }
+
+#[test]
+fn a_mouse_tap_on_a_jog_key_sends_one_step() {
+    // A real tap: the press and the release in separate frames, as a mouse
+    // or touch screen gives them (the accessibility click has no press).
+    let mut h = h();
+    let pos = h.get_by_label("Jog X plus").rect().center();
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(calls(&h, "jog").len(), 1, "one tap, one step (H5)");
+    // A press and release in one frame (a fast tap at a low frame rate) is
+    // still one step.
+    clear(&h);
+    h.get_by_label("Jog X plus").click();
+    h.run_steps(3);
+    assert_eq!(calls(&h, "jog").len(), 1);
+}

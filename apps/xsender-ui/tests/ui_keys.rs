@@ -115,6 +115,35 @@ fn shortcut_table_filters_records_clears_and_toggles() {
 }
 
 #[test]
+fn a_key_that_is_taken_is_refused_when_recording() {
+    let mut h = idle();
+    h.get_by_label("Settings").click();
+    h.run_steps(2);
+    settings_page(&mut h, "Keyboard");
+    h.get_by_label("All").click_accesskit();
+    h.run_steps(2);
+    // Shift+W is Zero Y by default: giving it to Zero X too is refused (UX-20).
+    h.get_by_label("Shift+Q").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::W);
+    h.run_steps(2);
+    assert!(calls(&h, "config_set").is_empty(), "a taken key is not saved twice");
+    h.get_by_label_contains("Shift+W is already the key for Zero Y");
+    assert!(calls(&h, "zero").is_empty(), "recording does not run the action");
+}
+
+#[test]
+fn the_shortcuts_toggle_key_works_even_when_switched_off() {
+    // The key that turns shortcuts back on must not be turned off itself
+    // (L9): it ignores the off list.
+    let mut h = idle();
+    patch_config(&mut h, json!({ "shortcuts": { "shortcuts_toggle": "Ctrl+Shift+K" }, "shortcuts_disabled": ["shortcuts_toggle"] }));
+    clear(&h);
+    chord(&mut h, Modifiers::CTRL | Modifiers::SHIFT, Key::K);
+    assert_eq!(last(&h, "config_set"), json!({ "patch": { "shortcuts_enabled": false } }));
+}
+
+#[test]
 fn window_actions_are_bindable() {
     let mut h = idle();
     patch_config(&mut h, json!({ "shortcuts": { "tab_info": "Ctrl+I", "tab_probe": "Ctrl+P", "toggle_console": "Ctrl+J" } }));

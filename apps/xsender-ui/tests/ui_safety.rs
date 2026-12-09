@@ -134,8 +134,10 @@ fn tool_change_continues_only_when_ready() {
     for op in ["job_resume", "cycle_start", "toolchange_continue"] {
         assert!(calls(&h, op).is_empty(), "no {op} before the steps are done");
     }
-    // Each refused key says why.
-    assert_eq!(h.get_all_by_label_contains("Finish the last tool-change step first").count(), 2);
+    // Each refused key says why: Space never resumes, Ctrl+8 waits for the
+    // steps.
+    h.get_by_label_contains("Space only pauses");
+    assert_eq!(h.get_all_by_label_contains("Finish the last tool-change step first").count(), 1);
 
     tc(&mut h, json!(["change", "set_z"]), json!(["change", "set_z"]));
     get_within(&h, "Program panel", "Continue job").click();
@@ -177,9 +179,14 @@ fn space_on_a_focused_button_presses_the_button_not_the_shortcut() {
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert!(calls(&h, "job_stop").is_empty());
-    // … and without focus, Space is the pause/resume key.
+    // … and without focus, Space still never resumes (UX-04): it only
+    // pauses, and says how to resume.
     h.key_press(Key::Space);
     h.run_steps(3);
+    assert!(calls(&h, "job_resume").is_empty(), "a bare Space never resumes");
+    h.get_by_label("Space only pauses. Resume with the Resume button or Ctrl+8.");
+    // The hold toggle resumes, through the same resume function.
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
     assert_eq!(calls(&h, "job_resume").len(), 1);
 }
 
@@ -192,10 +199,38 @@ fn escape_closes_an_open_menu_without_stopping_the_job() {
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert!(calls(&h, "job_stop").is_empty(), "Escape closed the menu");
-    // With nothing open, Escape is the stop key.
+    // With nothing open and a job running, Escape is the stop key – pressed
+    // twice (UX-18).
+    set_status(&mut h, status(&running()));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(calls(&h, "job_stop").is_empty(), "one Escape does not stop the job");
+    h.get_by_label("Press Escape again to stop the job");
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert_eq!(calls(&h, "job_stop").len(), 1);
+}
+
+#[test]
+fn escape_stops_only_with_a_second_press_within_a_second() {
+    let mut h = loaded(Tab::Control, &running(), fits());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(calls(&h, "job_stop").is_empty(), "two presses more than a second apart do not stop");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "job_stop").len(), 1, "the third press is the second within a second");
+    // With no job, Escape does nothing at all.
+    clear(&h);
+    set_status(&mut h, with_file(&machine("Idle")));
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    assert!(calls(&h, "job_stop").is_empty());
 }
 
 #[test]
@@ -244,6 +279,9 @@ fn safety_keys_work_before_the_settings_load() {
 fn zero_x_can_be_undone_and_zero_all_asks_first() {
     let mut m = machine("Idle");
     m.status.wpos = [-12.4, 3.0, 1.5];
+    // As the controller reports it: work = machine − offset.
+    m.status.mpos = [10.0, 20.0, 5.0];
+    m.status.wco = [22.4, 17.0, 3.5];
     let mut h = harness(Tab::Control, status(&m));
     h.get_by_label("Set X zero").click();
     h.run_steps(2);
@@ -353,3 +391,147 @@ fn a_four_axis_file_cannot_run_on_a_y_port_rotary() {
     assert!(h.query_by_label("Run without rotary…").is_none());
 }
 
+
+fn tool_change_paused() -> MachineState {
+    paused(PauseReason::ToolChange { tool: 2, line: 9 })
+}
+
+fn jog_request() -> Value {
+    json!({ "id": 3, "op": "jog", "summary": "jog X+10", "args": { "x": 10.0 }, "age_s": 1.0, "state": "pending" })
+}
+
+/// Clicks Stop now (and Stop job when a job is active) in the safety
+/// cluster while the dialog `title` is open, and checks each call went out.
+fn stops_work_over(h: &mut Harness<'static, App>, bar: &str, title: &str, job: bool) {
+    assert!(h.get_all_by_label(title).count() >= 1, "the dialog {title:?} is open");
+    clear(h);
+    if job {
+        get_within(h, bar, "Stop job").click();
+        h.run_steps(2);
+        assert_eq!(calls(h, "job_stop").len(), 1, "{title}: Stop job under the dialog (UX-02)");
+    }
+    get_within(h, bar, "Stop now").click();
+    h.run_steps(2);
+    assert_eq!(calls(h, "soft_reset").len(), 1, "{title}: Stop now under the dialog (UX-02)");
+}
+
+#[test]
+fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
+    for (w, hh, bar) in [(1600.0, 1000.0, "Top bar"), (800.0, 900.0, "Safety actions")] {
+        // Agent approval during a job.
+        let mut st = with_file(&running());
+        st["approvals"] = json!([jog_request()]);
+        let mut h = harness_sized(Tab::Control, st, w, hh);
+        stops_work_over(&mut h, bar, "Agent wants to move the machine", true);
+
+        // Zero all, at a tool change.
+        let mut h = harness_sized(Tab::Control, with_file(&tool_change_paused()), w, hh);
+        h.state_mut().run_action("zero_all", &Some(tool_change_paused()), None);
+        h.run_steps(2);
+        stops_work_over(&mut h, bar, "Set work zero for all axes here?", true);
+
+        // Disconnect during a job.
+        let mut h = harness_sized(Tab::Control, with_file(&running()), w, hh);
+        h.get_by_label_contains("127.0.0.1:23").click();
+        h.run_steps(2);
+        h.get_by_label("Disconnect").click();
+        h.run_steps(3);
+        stops_work_over(&mut h, bar, "Disconnect while a job runs?", true);
+
+        // Sleep (Info tab), with nothing running.
+        let mut h = harness_sized(Tab::Info, status(&machine("Idle")), w, hh);
+        h.get_by_label("Sleep").click_accesskit();
+        h.run_steps(2);
+        stops_work_over(&mut h, bar, "Put the controller to sleep?", false);
+    }
+    // Run from line N (the "Start at line N?" question), and unsaved
+    // firmware settings, at the wide size.
+    // The last job stopped at line 13: the card offers a restart at line 3.
+    let mut h = loaded(Tab::Control, &running(), fits());
+    let mut stopped = running();
+    stopped.job.state = JobState::Stopped;
+    stopped.status.state = "Idle".into();
+    stopped.job.current_line = 13;
+    set_status(&mut h, with_file(&stopped));
+    reveal(&mut h, "Line 3");
+    h.get_by_label("Line 3").click();
+    h.run_steps(2);
+    h.get_by_label("Run from line 3").click();
+    h.run_steps(2);
+    assert!(calls(&h, "job_run").is_empty());
+    stops_work_over(&mut h, "Top bar", "Run from line 3?", false);
+
+    let mut h = harness(Tab::Settings, status(&machine("Idle")));
+    h.state().be.shared.lock().unwrap().slots.insert("settings".into(), json!([{ "key": 6, "value": "0", "name": "Invert probe pin", "unit": "", "kind": "bool", "group": "Probing" }]));
+    settings_page(&mut h, "Firmware");
+    h.get_by_label("Invert probe pin on or off").click_accesskit();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Tab, "Control").click();
+    h.run_steps(2);
+    stops_work_over(&mut h, "Top bar", "1 setting changes are not applied", false);
+}
+
+#[test]
+fn hold_toggle_resumes_only_through_the_normal_checks() {
+    // A dialog is open: Ctrl+8 does not resume through it (M2).
+    let m = paused(PauseReason::User);
+    let mut st = with_file(&m);
+    st["approvals"] = json!([jog_request()]);
+    let mut h = harness(Tab::Control, st);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert!(calls(&h, "job_resume").is_empty(), "no resume through a dialog");
+    // Typing in the console: Ctrl+8 does not resume either …
+    let mut h = loaded(Tab::Control, &m, fits());
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    field.type_text("G0");
+    h.run_steps(2);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert!(calls(&h, "job_resume").is_empty(), "no resume while typing");
+    // … nor with shortcuts off.
+    let mut h = loaded(Tab::Control, &m, fits());
+    patch_config(&mut h, json!({ "shortcuts_enabled": false }));
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert!(calls(&h, "job_resume").is_empty(), "no resume with shortcuts off");
+    // The hold half still works in all of these.
+    let mut st = with_file(&running());
+    st["approvals"] = json!([jog_request()]);
+    let mut h = harness(Tab::Control, st);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    assert_eq!(calls(&h, "feed_hold").len(), 1, "Ctrl+8 holds through a dialog");
+}
+
+#[test]
+fn space_pauses_a_running_job_even_with_a_focused_slider() {
+    let mut h = loaded(Tab::Control, &running(), fits());
+    reveal(&mut h, "Feed override");
+    h.get_by_label("Feed override").focus();
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "job_pause").len(), 1, "Space pauses over a focused control (M9)");
+    // In a text box Space is a space.
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    h.run_steps(1);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "job_pause").len(), 1, "no pause while typing");
+}
+
+#[test]
+fn console_asks_before_an_axis_word_during_a_paused_job() {
+    let mut h = loaded(Tab::Control, &paused(PauseReason::User), fits());
+    for line in ["X100", "N10 G0 X5"] {
+        let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+        field.focus();
+        field.type_text(line);
+        h.run_steps(2);
+        h.get_by_label("Send").click();
+        h.run_steps(2);
+        assert!(calls(&h, "console_send").is_empty(), "{line} waits for Send anyway (M10)");
+        h.get_by_label(&format!("Send {line} now?"));
+        h.get_by_label("Don't send").click();
+        h.run_steps(2);
+    }
+}

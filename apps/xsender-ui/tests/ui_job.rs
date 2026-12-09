@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{json, Value};
 use xsender_core::state::{JobState, MachineState, PauseReason};
 use xsender_ui::app::Tab;
@@ -149,6 +149,11 @@ fn run_outline_style_and_speed() {
     h.get_by_label("Outline").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_outline"), json!({ "style": "detailed", "feed": 500.0 }));
+    // The outline moves the machine: not while it jogs or holds (UX-17).
+    for state in ["Jog", "Hold:0"] {
+        set_status(&mut h, with_file(&machine(state)));
+        assert!(h.get_by_label("Outline").accesskit_node().is_disabled(), "{state}");
+    }
 }
 
 #[test]
@@ -198,10 +203,12 @@ fn pause_panels_explain_m0_errors_and_tool_changes() {
 #[test]
 fn run_row_has_one_action_set_per_state() {
     let mut h = job_harness(&running(10));
-    // "Hold", the same word as the top bar.
+    // "Hold", the same word and the same feed hold as the top bar (UX-07).
     get_within(&h, "Program panel", "Hold").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_pause").len(), 1);
+    assert_eq!(calls(&h, "feed_hold").len(), 1);
+    assert!(calls(&h, "job_pause").is_empty(), "both Holds make the same call");
+    assert!(h.query_by_label("Pause after this move").is_none(), "no soft pause without a pause routine");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Run").is_none(), "no Run while running");
     get_within(&h, "Program panel", "Stop job");
     let mut idle = machine("Idle");
@@ -211,6 +218,83 @@ fn run_row_has_one_action_set_per_state() {
     let panel = rect_of(&h, "Program panel");
     let in_card = |label: &str| h.query_all_by_label(label).any(|n| panel.contains_rect(n.rect()));
     assert!(!in_card("Hold") && !in_card("Pause") && h.query_by_label("Stop job").is_none(), "only Run at rest");
+}
+
+#[test]
+fn soft_pause_has_its_own_name_and_a_held_job_offers_resume() {
+    let mut h = job_harness(&running(10));
+    patch_config(&mut h, json!({ "automations": { "on_pause": "G0 Z20" } }));
+    // With a pause routine, the soft pause is a separate, named action.
+    get_within(&h, "Program panel", "Pause after this move").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_pause").len(), 1);
+    // After a feed hold the job still runs: the card offers Resume (cycle
+    // start), like the top bar – and Big progress does too (UX-13).
+    let mut held = running(10);
+    held.status.state = "Hold:0".into();
+    set_status(&mut h, with_file(&held));
+    get_within(&h, "Program panel", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "cycle_start").len(), 1);
+    h.get_by_label("Big progress").click();
+    h.run_steps(2);
+    get_within(&h, "Distance view", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "cycle_start").len(), 2);
+}
+
+#[test]
+fn every_resume_path_asks_before_skipping_a_rejected_line() {
+    let mut m = running(4);
+    m.job.state = JobState::Paused;
+    m.status.state = "Idle".into();
+    m.job.pause_reason = Some(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() });
+    let mut h = job_harness(&m);
+    patch_config(&mut h, json!({ "shortcuts": { "hold_toggle": "Ctrl+8" } }));
+    let ask = "Skip line 4? The next moves run without it.";
+    // Top bar Resume, Ctrl+8 and Big progress open the question; none
+    // resumes (H1). A bare Space does not even ask.
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert!(h.query_by_label(ask).is_none(), "Space never resumes");
+    get_within(&h, "Top bar", "Resume").click();
+    h.run_steps(2);
+    h.get_by_label(ask);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    chord(&mut h, Modifiers::CTRL, Key::Num8);
+    h.get_by_label(ask);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    h.get_by_label("Big progress").click();
+    h.run_steps(2);
+    get_within(&h, "Distance view", "Resume").click();
+    h.run_steps(2);
+    assert!(calls(&h, "job_resume").is_empty(), "no resume without the second step");
+    // The second step resumes, once.
+    h.get_all_by_label("Yes, skip it").next().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_resume").len(), 1);
+}
+
+#[test]
+fn resume_waits_in_alarm_and_with_the_door_open() {
+    let mut m = running(4);
+    m.job.state = JobState::Paused;
+    m.job.pause_reason = Some(PauseReason::User);
+    m.status.state = "Alarm".into();
+    let mut h = job_harness(&m);
+    assert!(get_within(&h, "Program panel", "Resume").accesskit_node().is_disabled(), "no Resume in alarm (L5)");
+    assert!(get_within(&h, "Top bar", "Resume").accesskit_node().is_disabled());
+    m.status.state = "Door".into();
+    m.status.substate = Some(1);
+    set_status(&mut h, with_file(&m));
+    assert!(get_within(&h, "Top bar", "Resume").accesskit_node().is_disabled(), "door still open");
+    m.status.substate = Some(0);
+    set_status(&mut h, with_file(&m));
+    get_within(&h, "Top bar", "Resume").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_resume").len(), 1, "door closed: Resume works");
 }
 
 #[test]

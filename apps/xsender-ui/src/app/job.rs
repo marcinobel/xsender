@@ -401,7 +401,7 @@ impl App {
         }
         let d_slot = self.be.shared.lock().unwrap().slots.get("dry_run").cloned();
         // The fit check is for the next run: hide it while a job runs.
-        let busy = self.snapshot().1.is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
+        let busy = self.frame_machine.as_ref().is_some_and(|m| matches!(m.job.state, JobState::Running | JobState::Paused));
         if let Some(d) = d_slot.filter(|d| d.is_object() && !busy) {
             self.fit_check(ui, &d);
         }
@@ -460,7 +460,7 @@ impl App {
 
     /// The direct fix for a blocking fit-check problem, if there is one.
     fn fit_fix(&mut self, ui: &mut egui::Ui, id: &str) {
-        let m = self.snapshot().1;
+        let m = self.frame_machine.clone();
         if matches!(id, "not_homed" | "alarm") {
             // Homing clears an alarm, so it is offered there too.
             let alarm = m.as_ref().is_some_and(|m| m.status.state == "Alarm" && !gate::job_active(m));
@@ -504,7 +504,10 @@ impl App {
                 (JobState::Paused, Some(line)) => {
                     self.stop_job_btn(ui);
                     ui.add_space(gap);
-                    if !self.skip_ask && ui_kit::tip(ui_kit::motion_btn(ui, "Skip this line and continue…", true), format!("Leave line {line} out and go on")).clicked() {
+                    let g = gate::can_resume(m);
+                    let r = ui_kit::motion_btn(ui, "Skip this line and continue…", g.allowed());
+                    let r = if g.allowed() { ui_kit::tip(r, format!("Leave line {line} out and go on")) } else { g.explain(r) };
+                    if !self.skip_ask && r.clicked() {
                         self.skip_ask = true;
                     }
                 }
@@ -512,12 +515,13 @@ impl App {
                     match self.go_on(m) {
                         GoOn::ToolChange(g) => {
                             if g.explain(tone_btn(ui, "Continue job", Tone::Ok, g.allowed())).on_hover_text("Leave the tool change and go on with the job").clicked() {
-                                self.continue_job();
+                                self.resume(m);
                             }
                         }
-                        _ => {
-                            if tone_btn(ui, "Resume", Tone::Ok, true).clicked() {
-                                self.be.call("job_resume", json!({}));
+                        go => {
+                            let g = go.gate().cloned().unwrap_or_else(Gate::open);
+                            if g.explain(tone_btn(ui, "Resume", Tone::Ok, g.allowed())).clicked() {
+                                self.resume(m);
                             }
                         }
                     }
@@ -525,8 +529,20 @@ impl App {
                     self.stop_job_btn(ui);
                 }
                 (JobState::Running, _) => {
-                    // "Hold", the same word as the top bar's safety cluster.
-                    if tone_btn(ui, "Hold", Tone::Warn, true).on_hover_text("Hold the job after the current moves").clicked() {
+                    // After a feed hold the job still runs: Resume (cycle
+                    // start), the same as the top bar.
+                    if let GoOn::Cycle(g) = self.go_on(m) {
+                        if g.explain(tone_btn(ui, "Resume", Tone::Ok, g.allowed())).on_hover_text("Resume from the hold (cycle start)").clicked() {
+                            self.resume(m);
+                        }
+                    } else if tone_btn(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: slow down and pause").clicked() {
+                        // The same Hold as the top bar.
+                        self.hold();
+                    }
+                    // With a pause routine set, the soft pause has its own
+                    // name: it lets the sent lines finish first.
+                    let pause_code = !self.cfg()["automations"]["on_pause"].as_str().unwrap_or("").trim().is_empty();
+                    if pause_code && ui_kit::btn_sm(ui, "Pause after this move", true).on_hover_text("Stop sending, let the sent lines finish, then run the pause routine").clicked() {
                         self.be.call("job_pause", json!({}));
                     }
                     ui.add_space(gap);
@@ -549,8 +565,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("Skip line {line}? The next moves run without it.")).color(T.warn));
                 if tone_btn(ui, "Yes, skip it", Tone::Warn, true).clicked() {
-                    self.skip_ask = false;
-                    self.be.call("job_resume", json!({}));
+                    self.skip_line(m);
                 }
                 if ui_kit::btn_sm(ui, "Cancel", true).clicked() {
                     self.skip_ask = false;
@@ -654,6 +669,8 @@ impl App {
         let active = gate::job_active(m);
         let total = file["info"]["total_lines"].as_u64().unwrap_or(1) as usize;
         let idle_gate = if !connected { Gate::closed("Connect a machine first") } else if active { Gate::closed("Wait until the job ends") } else { Gate::open() };
+        // The outline moves the machine: the same rule as Tools › Outline.
+        let outline_gate = gate::machine_free(m);
         ui.horizontal_wrapped(|ui| {
             let l = ui.label(RichText::new("Start at line").text_style(egui::TextStyle::Small).color(T.dim));
             // Typed, not dragged: a drag would change the start by accident.
@@ -675,7 +692,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let r = idle_gate.explain(ui_kit::motion_btn(ui, "Outline", idle_gate.allowed()));
+            let r = outline_gate.explain(ui_kit::motion_btn(ui, "Outline", outline_gate.allowed()));
             if r.on_hover_text("Trace the program's outline at safe height").clicked() {
                 let feed = self.outline_feed;
                 self.be.call("job_outline", json!({ "style": self.outline_style, "feed": feed }));

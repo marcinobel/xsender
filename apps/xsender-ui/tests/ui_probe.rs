@@ -127,8 +127,11 @@ fn reduce_motion_keeps_the_preview_still() {
 
 #[test]
 fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
+    // Z reads 12.5 at machine −20: offset −32.5.
     let mut m = machine("Idle");
     m.status.wpos = [0.0, 0.0, 12.5];
+    m.status.mpos = [0.0, 0.0, -20.0];
+    m.status.wco = [0.0, 0.0, -32.5];
     let mut h = harness(Tab::Probe, status(&m));
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
     h.get_by_label("Test circuit").click_accesskit();
@@ -146,14 +149,56 @@ fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
     h.get_by_label("Start probing").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
+    // The probe touched at machine −30 (the new zero) and lifted 3 mm.
     let mut after = m.clone();
-    after.status.wpos = [0.0, 0.0, 0.0];
+    after.status.mpos = [0.0, 0.0, -27.0];
+    after.status.wco = [0.0, 0.0, -30.0];
+    after.status.wpos = [0.0, 0.0, 3.0];
+    after.status.seq = 5;
     set_status(&mut h, status(&after));
-    h.get_by_label("Zero set: Z 0.000");
+    h.get_by_label("Zero set: Z 3.000");
     h.get_by_label("Undo the probe zero").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "set_position"), json!({ "z": 12.5 }));
-    assert!(h.query_by_label("Zero set: Z 0.000").is_none());
+    // The old offset back: here (−27) reads −27 − (−32.5) = 5.5. The old
+    // reading (12.5) would put zero 7 mm off – the probe travel.
+    assert_eq!(last(&h, "set_position"), json!({ "z": 5.5 }));
+    assert!(h.query_by_label("Zero set: Z 3.000").is_none());
+}
+
+#[test]
+fn probe_undo_goes_once_the_machine_moves_and_the_key_start_has_an_undo() {
+    let mut m = machine("Idle");
+    m.status.wpos = [0.0, 0.0, 12.5];
+    m.status.mpos = [0.0, 0.0, -20.0];
+    m.status.wco = [0.0, 0.0, -32.5];
+    m.status.seq = 1;
+    let mut h = harness(Tab::Probe, status(&m));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
+    // Started from the keyboard (L6): the same start as the button, so the
+    // result card and its Undo belong to this probe.
+    patch_config(&mut h, json!({ "shortcuts": { "probe_start": "Ctrl+P", "probe_confirm": "Ctrl+Enter" } }));
+    chord(&mut h, Modifiers::CTRL, Key::P);
+    chord(&mut h, Modifiers::CTRL, Key::Enter);
+    assert_eq!(last(&h, "probe"), json!({ "kind": "z" }));
+    let mut after = m.clone();
+    after.status.mpos = [0.0, 0.0, -27.0];
+    after.status.wco = [0.0, 0.0, -30.0];
+    after.status.wpos = [0.0, 0.0, 3.0];
+    after.status.seq = 6;
+    set_status(&mut h, status(&after));
+    h.get_by_label("Zero set: Z 3.000");
+    assert!(!h.get_by_label("Undo the probe zero").accesskit_node().is_disabled());
+    // A jog after the probe: Undo is gone (the card stays, Undo is off).
+    let mut moved = after.clone();
+    moved.status.mpos = [0.0, 0.0, -22.0];
+    moved.status.wpos = [0.0, 0.0, 8.0];
+    moved.status.seq = 9;
+    set_status(&mut h, status(&moved));
+    assert!(h.get_by_label("Undo the probe zero").accesskit_node().is_disabled(), "a move drops the probe undo");
+    clear(&h);
+    h.get_by_label("Undo the probe zero").click();
+    h.run_steps(2);
+    assert!(calls(&h, "set_position").is_empty());
 }
 
 #[test]

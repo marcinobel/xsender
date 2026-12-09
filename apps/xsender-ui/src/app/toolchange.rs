@@ -2,7 +2,7 @@
 
 use super::control::right_aligned;
 use super::gate::{self, Gate};
-use super::{btn, App};
+use super::App;
 use crate::backend::Shared;
 use crate::theme::{card_frame, elevation, space, ty, Tone, T};
 use crate::ui_kit;
@@ -21,20 +21,50 @@ const TC_DOT: f32 = 12.0;
 /// measured height, so the top edge stays put when a step adds a line.
 const TC_EST_H: f32 = 360.0;
 
-/// What "go on" (Resume, Space, Ctrl+8) means in the current state. Every
-/// resume path – the run row, the top bar, distance mode and the keys – asks
-/// here, so they all make the same single call.
+/// Shortest time between two `toolchange_status` fetches while the helper's
+/// state does not match the pause yet (the daemon may take up to 30 s to
+/// start the change).
+const TC_REFETCH: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// What "go on" means in the current state. Every resume path – the run
+/// row, the top bar, the action bar, distance mode, Ctrl+8 – asks here and
+/// goes through `App::resume`, so they all do the same thing. Each case
+/// carries the gate that decides whether it may happen now.
 pub(super) enum GoOn {
     /// The job waits at a tool change: continue through the helper, only
     /// when its steps are done.
     ToolChange(Gate),
-    /// A paused job: `job_resume`.
-    Job,
+    /// A paused job (by the person or by M0/M1): `job_resume`.
+    Job(Gate),
+    /// The controller rejected `line`: going on leaves it out, so it first
+    /// asks the two-step "Skip this line?" question.
+    Skip { line: usize, gate: Gate },
     /// The controller holds (feed hold or door) without a paused job:
     /// `cycle_start`.
-    Cycle,
+    Cycle(Gate),
     /// Nothing is paused.
     Nothing,
+}
+
+impl GoOn {
+    /// The gate of the case; `None` when nothing is paused.
+    pub(super) fn gate(&self) -> Option<&Gate> {
+        match self {
+            GoOn::ToolChange(g) | GoOn::Job(g) | GoOn::Cycle(g) | GoOn::Skip { gate: g, .. } => Some(g),
+            GoOn::Nothing => None,
+        }
+    }
+}
+
+/// The helper state belongs to this pause: active, the same tool and line,
+/// and written by the daemon for this change (`count` is reset to 0 when a
+/// job starts and goes up when a change begins, so an entry left over from
+/// an earlier job reads 0). A reply without `count` is taken as it is.
+pub(super) fn tc_matches(t: &Value, tool: u32, line: usize) -> bool {
+    t["active"] == json!(true)
+        && t["tool"].as_u64() == Some(u64::from(tool))
+        && t["line"].as_u64() == Some(line as u64)
+        && t["count"].as_u64().is_none_or(|c| c >= 1)
 }
 
 /// Plain text for each step: (title, what to do, button).
@@ -61,24 +91,47 @@ fn refresh(s: &mut Shared, _: &Value) {
 }
 
 impl App {
-    /// The tool-change helper's state from the daemon, fetched again while
-    /// it is missing or stale.
-    fn tc_status(&self) -> Option<Value> {
-        let have = self.be.shared.lock().unwrap().slots.get("tc").cloned();
-        if (have.is_none() || have.as_ref().is_some_and(|t| t["active"] != json!(true))) && !self.be.busy("toolchange_status") && !self.be.busy("toolchange_step") {
+    /// Keeps the cached tool-change helper state in step with the pause:
+    /// cleared when a tool-change pause begins or ends, and fetched again –
+    /// at most once a second – while it is missing or belongs to another
+    /// change. Runs once per frame, before anything reads the cache.
+    pub(super) fn sync_toolchange(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
+        let key = m.as_ref().filter(|m| gate::tool_change_pause(m)).and_then(|m| match m.job.pause_reason {
+            Some(PauseReason::ToolChange { tool, line }) => Some((tool, line)),
+            _ => None,
+        });
+        if key != self.tc_key {
+            self.tc_key = key;
+            self.tc_fetched = None;
+            self.be.shared.lock().unwrap().slots.remove("tc");
+        }
+        let Some((tool, line)) = key else { return };
+        let fresh = self.be.shared.lock().unwrap().slots.get("tc").is_some_and(|t| tc_matches(t, tool, line));
+        let waiting = self.tc_fetched.is_some_and(|t| t.elapsed() < TC_REFETCH);
+        if !fresh && !waiting && !self.be.busy("toolchange_status") && !self.be.busy("toolchange_step") {
+            self.tc_fetched = Some(std::time::Instant::now());
             self.be.fetch("tc", "toolchange_status", json!({}));
         }
-        have
+        if !fresh {
+            ctx.request_repaint_after(TC_REFETCH);
+        }
+    }
+
+    /// The tool-change helper's state for the current pause, or `None`
+    /// while it is not known (see `sync_toolchange`).
+    fn tc_status(&self, m: &MachineState) -> Option<Value> {
+        let Some(PauseReason::ToolChange { tool, line }) = m.job.pause_reason.as_ref().filter(|_| gate::tool_change_pause(m)) else { return None };
+        self.be.shared.lock().unwrap().slots.get("tc").filter(|t| tc_matches(t, *tool, *line)).cloned()
     }
 
     /// Whether the job may go on from the tool change: the helper's steps
     /// are done and nothing is still being sent. Until the helper's state is
     /// known the answer is no.
-    pub(super) fn tc_gate(&self) -> Gate {
+    pub(super) fn tc_gate(&self, m: &MachineState) -> Gate {
         if self.be.busy("toolchange_step") || self.be.busy("toolchange_continue") {
             return Gate::closed("Wait for the tool-change step to finish");
         }
-        match self.tc_status().filter(|t| t["active"] == json!(true)) {
+        match self.tc_status(m) {
             Some(t) => gate::tc_ready(&t),
             None => Gate::closed("Checking the tool-change steps…"),
         }
@@ -86,27 +139,57 @@ impl App {
 
     /// What resuming means now (see `GoOn`).
     pub(super) fn go_on(&self, m: &MachineState) -> GoOn {
+        let resume = gate::can_resume(m);
         if gate::tool_change_pause(m) {
-            GoOn::ToolChange(self.tc_gate())
+            GoOn::ToolChange(if resume.allowed() { self.tc_gate(m) } else { resume })
         } else if m.job.state == JobState::Paused {
-            GoOn::Job
-        } else if m.status.state.starts_with("Hold") || m.status.state == "Door" {
-            GoOn::Cycle
+            match m.job.pause_reason {
+                Some(PauseReason::Error { line, .. }) => GoOn::Skip { line, gate: resume },
+                _ => GoOn::Job(resume),
+            }
+        } else if m.status.state.starts_with("Hold") || m.status.state.starts_with("Door") {
+            GoOn::Cycle(resume)
         } else {
             GoOn::Nothing
         }
     }
 
-    /// Makes the one call that resumes, if anything is paused and may go on.
-    /// Returns whether a call was made.
-    pub(super) fn resume(&self, m: &MachineState) -> bool {
+    /// The one resume function behind every resume button and key. Makes
+    /// the single call that goes on – or, after a rejected line, opens the
+    /// two-step skip question instead of resuming. Returns whether
+    /// something happened.
+    pub(super) fn resume(&mut self, m: &MachineState) -> bool {
         match self.go_on(m) {
             GoOn::ToolChange(g) if g.allowed() => self.continue_job(),
-            GoOn::Job => self.be.call("job_resume", json!({})),
-            GoOn::Cycle => self.be.call("cycle_start", json!({})),
-            GoOn::ToolChange(_) | GoOn::Nothing => return false,
+            GoOn::Job(g) if g.allowed() => self.be.call("job_resume", json!({})),
+            GoOn::Cycle(g) if g.allowed() => self.be.call("cycle_start", json!({})),
+            GoOn::Skip { line, gate } if gate.allowed() => self.ask_skip(line),
+            _ => return false,
         }
         true
+    }
+
+    /// Opens the "Skip line N?" question in the program card (the first of
+    /// the two steps), and says where it is when it was opened from
+    /// elsewhere.
+    pub(super) fn ask_skip(&mut self, line: usize) {
+        if !self.skip_ask {
+            self.skip_ask = true;
+            self.be.shared.lock().unwrap().toast(format!("Line {line} was rejected. To leave it out, answer \"Yes, skip it\" in the program card."), false);
+        }
+    }
+
+    /// The second step of skipping a rejected line: resumes without it,
+    /// if the job is still paused on that error and may go on.
+    pub(super) fn skip_line(&mut self, m: &MachineState) {
+        self.skip_ask = false;
+        if let GoOn::Skip { gate, .. } = self.go_on(m) {
+            if gate.allowed() {
+                self.be.call("job_resume", json!({}));
+            } else {
+                self.be.shared.lock().unwrap().toast(gate.reason(), true);
+            }
+        }
     }
 
     /// Leaves the tool change and lets the job go on.
@@ -154,11 +237,18 @@ impl App {
     }
 
     fn toolchange_body(&mut self, ui: &mut egui::Ui, m: &MachineState, tool: u32, line: usize) {
-        let t = self.tc_status().unwrap_or(json!({}));
+        let t = self.tc_status(m).unwrap_or(json!({}));
         let steps: Vec<String> = serde_json::from_value(t["steps"].clone()).unwrap_or_default();
         let done: Vec<String> = serde_json::from_value(t["done"].clone()).unwrap_or_default();
         let busy = self.be.busy("toolchange_step") || self.be.busy("toolchange_continue");
-        let go = self.tc_gate();
+        // The steps move the machine (or set Z): only while it is idle and
+        // no step is still running.
+        let step_gate = if busy { Gate::closed("Wait for the tool-change step to finish") } else { gate::controller_idle(m) };
+        let can_step = step_gate.allowed();
+        let go = match self.go_on(m) {
+            GoOn::ToolChange(g) => g,
+            _ => Gate::closed("No tool change is waiting"),
+        };
         ui.horizontal(|ui| {
             let h = ui.label(RichText::new(format!("Tool change · T{tool} · line {line}")).text_style(ty::title()).color(T.warn));
             ui_kit::a11y::heading_named(&h, 2, &format!("Tool change · T{tool} · line {line}"));
@@ -185,15 +275,17 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if s == "choose" {
                     for (b, step) in [("Measure both tools", "choose_full"), ("Only the new tool's length", "choose_probe_only")] {
-                        if ui_kit::tone_btn_sized(ui, b, Tone::Primary, !busy, size).clicked() {
+                        if step_gate.explain(ui_kit::tone_btn_sized(ui, b, Tone::Primary, can_step, size)).clicked() {
                             self.be.call_then("toolchange_step", json!({ "step": step }), None, Some(refresh));
                         }
                     }
                 } else {
-                    if ui_kit::tone_btn_sized(ui, button, Tone::Primary, !busy, size).clicked() {
+                    if step_gate.explain(ui_kit::tone_btn_sized(ui, button, Tone::Primary, can_step, size)).clicked() {
+                        self.offsets_changed_here();
                         self.be.call_then("toolchange_step", json!({ "step": step_op(&s) }), None, Some(refresh));
                     }
-                    if s == "set_z" && btn(ui, "Zero Z here (paper method)", !busy) {
+                    if s == "set_z" && step_gate.explain(ui_kit::btn_sm(ui, "Zero Z here (paper method)", can_step)).clicked() {
+                        self.offsets_changed_here();
                         self.be.call_then("toolchange_step", json!({ "step": "zero_here" }), None, Some(refresh));
                     }
                 }
@@ -209,8 +301,10 @@ impl App {
         };
         if let Some(p) = prev.filter(|p| steps[*p] != "choose") {
             let (title, _, _) = step_text(&steps[p], tool);
-            let r = ui_kit::btn_sm(ui, "Redo previous step", !busy);
-            if ui_kit::tip(r, format!("Do \"{title}\" again")).clicked() {
+            let r = ui_kit::btn_sm(ui, "Redo previous step", can_step);
+            let r = if can_step { ui_kit::tip(r, format!("Do \"{title}\" again")) } else { step_gate.explain(r) };
+            if r.clicked() {
+                self.offsets_changed_here();
                 self.be.call_then("toolchange_step", json!({ "step": step_op(&steps[p]) }), None, Some(refresh));
             }
         }
@@ -230,7 +324,9 @@ impl App {
             if !ready {
                 if self.tc_force_ask {
                     ui.label(RichText::new("Z may be wrong for the new tool.").text_style(egui::TextStyle::Small).color(T.err));
-                    if ui_kit::btn_sm(ui, "Go on anyway", true).clicked() {
+                    // Not while a step still runs: a forced continue would
+                    // move off while a probe is moving.
+                    if step_gate.explain(ui_kit::btn_sm(ui, "Go on anyway", can_step)).clicked() {
                         self.tc_force_ask = false;
                         self.be.call_then("toolchange_continue", json!({ "force": true }), None, Some(refresh));
                     }

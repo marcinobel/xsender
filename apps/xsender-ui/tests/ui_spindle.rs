@@ -116,6 +116,27 @@ fn active_spindle_choice_on_grblhal() {
 }
 
 #[test]
+fn active_spindle_choice_waits_for_the_job() {
+    // Switching the spindle output mid-job would change what the running
+    // program drives (M6).
+    let mut m = idle();
+    m.connection.firmware = Some(Firmware::GrblHal);
+    let mut h = harness(Tab::Control, status(&idle()));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:spindles_list".into(), json!([{ "number": 0, "name": "PWM", "current": true }, { "number": 1, "name": "Huanyang VFD", "current": false }]));
+    set_status(&mut h, status(&m));
+    h.run_steps(2);
+    // The list was read at rest; then a job starts.
+    m.status.state = "Run".into();
+    m.job.state = xsender_core::state::JobState::Running;
+    set_status(&mut h, status(&m));
+    show(&mut h, "Active spindle");
+    h.get_by_label("Active spindle").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Huanyang VFD").is_none(), "the list does not open during a job");
+    assert!(calls(&h, "spindle_select").is_empty());
+}
+
+#[test]
 fn coolant_buttons_and_state() {
     let mut h = harness(Tab::Control, status(&idle()));
     show(&mut h, "Coolant off");

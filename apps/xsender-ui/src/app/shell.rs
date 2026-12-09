@@ -106,7 +106,7 @@ impl App {
                         if !self.narrow {
                             ui.add_space(space::S);
                             let size = metrics::current().safety_btn;
-                            self.safety_cluster(ui, m, size);
+                            self.safety_overlay(ctx, ui, "top_safety", m, size);
                         }
                         ui.add_space(space::S);
                         self.notice_button(ui);
@@ -116,7 +116,7 @@ impl App {
             });
             node_bounds(ui, bar);
         });
-        self.disconnect_modal(ctx);
+        self.disconnect_modal(ctx, m);
     }
 
     fn brand(&mut self, ui: &mut egui::Ui, compact: bool) {
@@ -155,7 +155,9 @@ impl App {
             egui::Popup::menu(&r).show(|ui| {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
                 if ui_kit::btn_sm(ui, "Disconnect", true).clicked() {
-                    if job_on {
+                    // Anything but a quiet idle machine asks first: a job, a
+                    // jog, homing or a probe would carry on without xsender.
+                    if job_on || m.status.state != "Idle" {
                         self.confirm_disconnect = true;
                     } else {
                         self.be.call("disconnect", json!({}));
@@ -166,19 +168,27 @@ impl App {
         });
     }
 
-    /// The disconnect-while-running dialog; Keep connected has the focus.
-    fn disconnect_modal(&mut self, ctx: &egui::Context) {
+    /// The disconnect-while-busy dialog; Keep connected has the focus. The
+    /// text says what is going on: a running job, a paused job, or a move.
+    fn disconnect_modal(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
         if !self.confirm_disconnect {
             return;
         }
-        let c = Confirm {
-            id: "disconnect",
-            title: "Disconnect while a job runs?",
-            body: "A job is running. Disconnecting stops sending G-code: the machine finishes the few lines it already has and then stops, mid-cut.",
-            safe: "Keep connected",
-            risky: "Disconnect anyway",
-            risky_tone: Tone::Danger,
+        let (title, body) = match m.as_ref().map(|m| (m.job.state, m.status.state.as_str())) {
+            Some((JobState::Running | JobState::Stopping, _)) => (
+                "Disconnect while a job runs?",
+                "A job is running. Disconnecting stops sending G-code: the machine finishes the few lines it already has and then stops, mid-cut.",
+            ),
+            Some((JobState::Paused, _)) => (
+                "Disconnect from a paused job?",
+                "A job is paused. Disconnecting ends it: it cannot be resumed afterwards, and the spindle state is left as it is.",
+            ),
+            _ => (
+                "Disconnect while the machine moves?",
+                "The machine is not idle (jogging, homing or probing). After a disconnect xsender cannot stop it: a jog may run on to the end of travel.",
+            ),
         };
+        let c = Confirm { id: "disconnect", title, body, safe: "Keep connected", risky: "Disconnect anyway", risky_tone: Tone::Danger };
         match ui_kit::confirm_modal(ctx, &c) {
             Choice::Open => {}
             Choice::Safe => self.confirm_disconnect = false,
@@ -215,7 +225,8 @@ impl App {
     }
 
     fn home_and_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        ui.add_space(space::S);
+        // Kept apart from the often-clicked connection pill: one click homes.
+        ui.add_space(space::L);
         // Homing is how an alarm 11 is cleared, so it stays allowed in alarm.
         let alarm = m.status.state == "Alarm" && !gate::job_active(m);
         let g = gate::machine_free(m);
@@ -233,6 +244,31 @@ impl App {
         }
     }
 
+    /// The one Hold behind every Hold button and the hold half of the hold
+    /// toggle: a feed hold, which stops at once and is always safe to send.
+    pub(super) fn hold(&self) {
+        self.be.call("feed_hold", json!({}));
+    }
+
+    /// Draws the safety cluster on its own layer above every dialog's
+    /// backdrop, where the cursor of `ui` is, and keeps its room in `ui`. A
+    /// modal dialog blocks clicks to everything under it; Stop job and Stop
+    /// now must never be under it.
+    fn safety_overlay(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, id: &str, m: &Option<MachineState>, size: egui::Vec2) {
+        let row = ui.max_rect();
+        let at = egui::pos2(ui.cursor().min.x, row.center().y - size.y / 2.0);
+        let spacing = ui.spacing().clone();
+        let r = egui::Area::new(Id::unique(("safety_overlay", id)))
+            .order(Order::Tooltip)
+            .fixed_pos(at)
+            .accessible_name("Safety buttons")
+            .show(ctx, |ui| {
+                *ui.spacing_mut() = spacing;
+                ui.horizontal(|ui| self.safety_cluster(ui, m, size)).response.rect
+            });
+        ui.allocate_exact_size(r.inner.size(), egui::Sense::hover());
+    }
+
     /// Hold ⇄ Resume, Stop job (only while a job is active), a 16 px gap,
     /// then Stop now – the same order in every state and layout. In Shop
     /// floor each label has its key chord under it.
@@ -243,35 +279,52 @@ impl App {
         let gap = ui.spacing().item_spacing.x;
         let shop_floor = theme::density() == theme::Density::ShopFloor;
         let keys = |actions: &[&str]| if shop_floor { self.key_hint(actions) } else { None };
+        let (k_toggle, k_cycle, k_hold, k_stop, k_reset) =
+            (keys(&["hold_toggle"]), keys(&["hold_toggle", "cycle_start"]), keys(&["hold_toggle", "feed_hold"]), keys(&["job_stop"]), keys(&["soft_reset"]));
         // Hold or Resume (Continue job at a tool change): the same branch as
-        // the run row and the keys, so each makes exactly one call.
+        // the run row and the keys, all through `resume`.
         let go_on = connected.map(|m| (m, self.go_on(m)));
-        if let Some((m, GoOn::ToolChange(g))) = &go_on {
-            let k = keys(&["hold_toggle"]);
-            let r = g.explain(tone_btn_hint(ui, "Continue job", k.as_deref(), Tone::Ok, g.allowed(), size)).on_hover_text("Leave the tool change and go on with the job");
-            if r.clicked() {
-                self.resume(m);
+        match go_on {
+            Some((m, GoOn::ToolChange(g))) => {
+                let r = g.explain(tone_btn_hint(ui, "Continue job", k_toggle.as_deref(), Tone::Ok, g.allowed(), size)).on_hover_text("Leave the tool change and go on with the job");
+                if r.clicked() {
+                    self.resume(m);
+                }
             }
-        } else if let Some((m, go @ (GoOn::Job | GoOn::Cycle))) = &go_on {
-            let hint = if js == JobState::Paused { "Resume the job" } else { "Resume from the hold (cycle start)" };
-            let k = keys(if matches!(go, GoOn::Job) { &["hold_toggle", "job_pause"] } else { &["hold_toggle", "cycle_start"] });
-            if tone_btn_hint(ui, "Resume", k.as_deref(), Tone::Ok, true, size).on_hover_text(hint).clicked() {
-                self.resume(m);
+            Some((m, go @ (GoOn::Job(_) | GoOn::Cycle(_) | GoOn::Skip { .. }))) => {
+                let hint = match &go {
+                    GoOn::Skip { line, .. } => format!("Line {line} was rejected: asks before skipping it"),
+                    _ if js == JobState::Paused => "Resume the job".to_string(),
+                    _ => "Resume from the hold (cycle start)".to_string(),
+                };
+                let k = if matches!(go, GoOn::Cycle(_)) { k_cycle } else { k_toggle };
+                let g = go.gate().cloned().unwrap_or_else(gate::Gate::open);
+                let r = tone_btn_hint(ui, "Resume", k.as_deref(), Tone::Ok, g.allowed(), size);
+                let r = if g.allowed() { r.on_hover_text(hint) } else { g.explain(r) };
+                if r.clicked() {
+                    self.resume(m);
+                }
             }
-        } else {
-            let moving = matches!(st, "Run" | "Jog" | "Home") || js == JobState::Running;
-            let why = if connected.is_none() { "Connect a machine first" } else { "Nothing is moving" };
-            let k = keys(&["hold_toggle", "feed_hold"]);
-            let r = tone_btn_hint(ui, "Hold", k.as_deref(), Tone::Warn, moving, size);
-            let r = if moving { r.on_hover_text("Feed hold: slow down and pause") } else { ui_kit::tip(r, why) };
-            if r.clicked() {
-                self.be.call("feed_hold", json!({}));
+            _ => {
+                // A feed hold is always safe to send, also in the gap
+                // between a move starting and the next status report. At
+                // rest it keeps the quiet look.
+                let moving = matches!(st, "Run" | "Jog" | "Home") || js == JobState::Running;
+                let k = k_hold;
+                let tone = if moving { Tone::Warn } else { Tone::Neutral };
+                let r = tone_btn_hint(ui, "Hold", k.as_deref(), tone, connected.is_some(), size);
+                let r = if connected.is_some() { r.on_hover_text("Feed hold: slow down and pause") } else { ui_kit::tip(r, "Connect a machine first") };
+                if r.clicked() {
+                    self.hold();
+                }
             }
         }
         if let Some(m) = connected.filter(|m| gate::job_active(m)) {
+            // At least `space::M` between Hold and Stop job: a slip must not
+            // end the job.
+            ui.add_space((space::M - gap).max(0.0));
             let stopping = m.job.state == JobState::Stopping;
-            let k = keys(&["job_stop"]);
-            let r = tone_btn_hint(ui, "Stop job", k.as_deref(), Tone::Danger, !stopping, size);
+            let r = tone_btn_hint(ui, "Stop job", k_stop.as_deref(), Tone::Danger, !stopping, size);
             let r = if stopping { ui_kit::tip(r, "The job is stopping") } else { r.on_hover_text("Stop the job and lift clear") };
             if r.clicked() {
                 self.be.call("job_stop", json!({}));
@@ -279,8 +332,7 @@ impl App {
         }
         ui.add_space((space::L - gap).max(0.0));
         let loud = matches!(st, "Alarm" | "Door");
-        let k = keys(&["soft_reset"]);
-        let r = tone_btn_hint(ui, "Stop now", k.as_deref(), if loud { Tone::Danger } else { Tone::DangerOutline }, connected.is_some(), size);
+        let r = tone_btn_hint(ui, "Stop now", k_reset.as_deref(), if loud { Tone::Danger } else { Tone::DangerOutline }, connected.is_some(), size);
         let r = if connected.is_some() { r.on_hover_text("Soft reset: stops all motion at once. Zero may need setting again.") } else { ui_kit::tip(r, "Connect a machine first") };
         if r.clicked() {
             self.be.call("soft_reset", json!({}));
@@ -407,7 +459,7 @@ impl App {
                     let h = ACTION_BTN_H.min(rect.height() - 2.0 * space::XS);
                     let size = vec2(metrics::current().safety_btn.x, h);
                     let mut w = self.action_right_w;
-                    right_group(ui, &mut w, |ui| self.safety_cluster(ui, m, size));
+                    right_group(ui, &mut w, |ui| self.safety_overlay(ctx, ui, "action_safety", m, size));
                     self.action_right_w = w;
                 });
             });
@@ -579,7 +631,7 @@ impl App {
         let at = egui::pos2((left + right) / 2.0, self.rects.view.center().y);
         let frame = theme::card_frame().shadow(elevation::e2()).inner_margin(egui::Margin::same(space::L as i8));
         egui::Area::new(Id::unique("distance")).fixed_pos(at).pivot(Align2::CENTER_CENTER).order(Order::Middle).accessible_name("Distance view").show(ctx, |ui| {
-            frame.show(ui, |ui| {
+            let r = frame.show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     let total = m.job.total_lines.max(1);
                     let f = m.job.current_line.min(total) as f32 / total as f32;
@@ -589,24 +641,43 @@ impl App {
                     ui.add_space(space::S);
                     ui.horizontal(|ui| {
                         let size = vec2(metrics::current().safety_btn.x, DISTANCE_BTN_H);
-                        if m.job.state == JobState::Paused {
-                            let (label, g) = match self.go_on(m) {
-                                GoOn::ToolChange(g) => ("Continue job", g),
-                                _ => ("Resume", gate::Gate::open()),
-                            };
-                            if g.explain(tone_btn_sized(ui, label, Tone::Ok, g.allowed(), size)).clicked() {
-                                self.resume(m);
+                        // The same go-on as the top bar: Resume after a
+                        // pause or a feed hold, Continue at a tool change.
+                        match self.go_on(m) {
+                            GoOn::Nothing => {
+                                if tone_btn_sized(ui, "Hold", Tone::Warn, true, size).clicked() {
+                                    self.hold();
+                                }
                             }
-                        } else if tone_btn_sized(ui, "Hold", Tone::Warn, true, size).clicked() {
-                            self.be.call("feed_hold", json!({}));
+                            go => {
+                                let label = if matches!(go, GoOn::ToolChange(_)) { "Continue job" } else { "Resume" };
+                                let g = go.gate().cloned().unwrap_or_else(gate::Gate::open);
+                                if g.explain(tone_btn_sized(ui, label, Tone::Ok, g.allowed(), size)).clicked() {
+                                    self.resume(m);
+                                }
+                            }
                         }
                         ui.add_space(space::L);
                         if tone_btn_sized(ui, "Stop job", Tone::Danger, m.job.state != JobState::Stopping, size).clicked() {
                             self.be.call("job_stop", json!({}));
                         }
                     });
+                    // After a rejected line, the skip question shows here too.
+                    if let (true, GoOn::Skip { line, .. }) = (self.skip_ask, self.go_on(m)) {
+                        ui.add_space(space::S);
+                        ui.label(RichText::new(format!("Skip line {line}? The next moves run without it.")).color(T.warn));
+                        ui.horizontal(|ui| {
+                            if tone_btn(ui, "Yes, skip it", Tone::Warn, true).clicked() {
+                                self.skip_line(m);
+                            }
+                            if ui_kit::btn_sm(ui, "Cancel", true).clicked() {
+                                self.skip_ask = false;
+                            }
+                        });
+                    }
                 });
             });
+            node_bounds(ui, r.response.rect);
         });
     }
 

@@ -273,10 +273,13 @@ impl App {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
         let tip = self.jog_tip(k.dirs);
         let r = ui_kit::tip(r, tip);
+        // A pointer press is a hold: `jog_tick` (earlier this frame) sends
+        // its step on release, so that click must not step again. A click
+        // without a press phase of its own – keyboard, screen reader, or a
+        // press and release within one frame – steps here.
         if r.is_pointer_button_down_on() {
             self.start_hold(k.dirs, HoldSource::Pointer(rect));
-        } else if r.clicked() && self.jog_hold.is_none() {
-            // Keyboard or screen-reader activation has no press phase.
+        } else if r.clicked() && self.jog_hold.is_none() && !self.jog_released {
             self.jog_step(k.dirs);
         }
     }

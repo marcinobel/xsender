@@ -5,7 +5,8 @@
 
 use crate::ui_kit;
 use crate::ui_kit::badge;
-use super::{btn, App, Tab};
+use super::control::gated_btn;
+use super::{btn, gate, App, Tab};
 use crate::backend::Shared;
 use crate::theme::{section, space, Tone, T};
 use egui::{vec2, Align, Layout, RichText};
@@ -33,6 +34,9 @@ impl App {
         }
         let list = self.be.shared.lock().unwrap().slots.get("settings").cloned().unwrap_or(json!([]));
         let rows: Vec<Value> = list.as_array().cloned().unwrap_or_default();
+        // Writing firmware settings waits for a quiet machine: no job, no
+        // move (alarm is fine – settings are often how it gets fixed).
+        let write = gate::machine_quiet(m);
 
         // Tools row.
         ui.horizontal_wrapped(|ui| {
@@ -44,7 +48,7 @@ impl App {
                     self.be.call_toast("settings_export", json!({ "path": p.to_string_lossy() }), "Settings saved to a file");
                 }
             }
-            if btn(ui, "Import…", true) {
+            if gated_btn(ui, "Import…", &write).clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file() {
                     self.be.call_then("settings_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut Shared, _: &Value| {
                         s.slots.remove("settings");
@@ -57,7 +61,7 @@ impl App {
                     s.toast("Snapshot saved: changes now count from here", false);
                 }));
             }
-            if btn(ui, "Restore firmware defaults…", true) {
+            if gated_btn(ui, "Restore firmware defaults…", &write).clicked() {
                 self.confirm_fw_reset = true;
             }
         });
@@ -71,7 +75,7 @@ impl App {
                         self.confirm_fw_reset = false;
                     }
                     ui.add_space(space::M);
-                    if ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, true).clicked() {
+                    if write.explain(ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, write.allowed())).clicked() {
                         self.confirm_fw_reset = false;
                         self.be.call_then("settings_restore_defaults", json!({}), None, Some(|s: &mut Shared, _: &Value| {
                             s.slots.remove("settings");
@@ -119,7 +123,7 @@ impl App {
                 if self.settings_changed_only && row["changed"] != json!(true) {
                     continue;
                 }
-                self.setting_row(ui, row);
+                self.setting_row(ui, row, &write);
             }
         });
 
@@ -129,7 +133,7 @@ impl App {
             ui_kit::inset(ui, Tone::Warn, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("{n} changes not applied")).color(T.warn));
-                    if ui_kit::tone_btn(ui, "Apply all", Tone::Primary, true).clicked() {
+                    if write.explain(ui_kit::tone_btn(ui, "Apply all", Tone::Primary, write.allowed())).clicked() {
                         self.apply_pending();
                     }
                     if btn(ui, "Discard", true) {
@@ -158,11 +162,12 @@ impl App {
     pub(super) fn leave_settings_guard(&mut self, ctx: &egui::Context) {
         let Some(next) = self.leave_to.clone() else { return };
         let n = self.settings_pending.len();
+        let write = self.frame_machine.as_ref().map(gate::machine_quiet).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
         egui::Modal::new(egui::Id::unique("unsaved_settings")).show(ctx, |ui| {
             ui.label(RichText::new(format!("{n} setting changes are not applied")).strong());
             ui.label("Apply them to the machine, or throw them away?");
             ui.horizontal(|ui| {
-                if btn(ui, "Apply and leave", true) {
+                if gated_btn(ui, "Apply and leave", &write).clicked() {
                     self.apply_pending();
                     self.go(next.clone());
                 }
@@ -185,7 +190,7 @@ impl App {
         }
     }
 
-    fn setting_row(&mut self, ui: &mut egui::Ui, row: &Value) {
+    fn setting_row(&mut self, ui: &mut egui::Ui, row: &Value, write: &gate::Gate) {
         let key = row["key"].as_u64().unwrap_or(0) as u32;
         let cur = row["value"].as_str().unwrap_or("").to_string();
         let shown = self.settings_pending.get(&key).cloned().unwrap_or_else(|| cur.clone());
@@ -279,8 +284,9 @@ impl App {
             if row["changed"] == json!(true) {
                 badge(ui, "changed", T.warn);
                 let label = format!("Reset ${key} to the snapshot value {}", row["snapshot"].as_str().unwrap_or(""));
-                let r = ui_kit::btn_sm(ui, "Reset", true).on_hover_text(&label);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                let r = ui_kit::btn_sm(ui, "Reset", write.allowed());
+                let r = if write.allowed() { r.on_hover_text(&label) } else { write.explain(r) };
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, write.allowed(), &label));
                 if r.clicked() {
                     self.settings_pending.remove(&key);
                     self.settings_edit.remove(&(key as u64));
@@ -302,7 +308,10 @@ impl App {
     /// Tools that belong to the open section.
     fn section_tools(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let g = self.settings_group.clone();
-        let idle = m.status.state == "Idle";
+        // Test moves and outputs go through the same gates as the Control
+        // tab: a paused job reports Idle, but nothing may run then.
+        let free = gate::machine_free(m);
+        let jog = gate::can_jog(m);
         match g.as_str() {
             "Spindle" => {
                 ui.horizontal_wrapped(|ui| {
@@ -310,14 +319,14 @@ impl App {
                     let l = ui.label(RichText::new("at").small().color(T.dim));
                     ui.add(egui::DragValue::new(&mut self.rpm).range(0.0..=60000.0).speed(100).suffix(" rpm")).labelled_by(l.id);
                     for (t, s) in [("Test CW", "cw"), ("Test CCW", "ccw")] {
-                        if btn(ui, t, idle) {
+                        if gated_btn(ui, t, &free).clicked() {
                             self.be.call("spindle", json!({ "state": s, "rpm": self.rpm }));
                         }
                     }
                     if btn(ui, "Test stop", true) {
                         self.be.call("spindle", json!({ "state": "off" }));
                     }
-                    if m.settings.get(&32).is_some_and(|v| v.trim() == "1") && btn(ui, "Test laser", idle) {
+                    if m.settings.get(&32).is_some_and(|v| v.trim() == "1") && gated_btn(ui, "Test laser", &free).clicked() {
                         self.be.call_toast("laser_test", json!({ "power": self.laser_power, "seconds": self.laser_secs }), "Test fire done");
                     }
                 });
@@ -354,19 +363,19 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.axis_test_step).range(0.1..=100.0).speed(0.5).suffix(unit)).labelled_by(l.id);
                     for (t, s) in [(format!("{axis}−"), -1.0), (format!("{axis}+"), 1.0)] {
                         let label = format!("Test jog {t}");
-                        let r = ui.add_enabled(idle, egui::Button::new(t));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, &label));
-                        if r.clicked() {
+                        let r = ui.add_enabled(jog.allowed(), egui::Button::new(t));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, jog.allowed(), &label));
+                        if jog.explain(r).clicked() {
                             let d = self.axis_test_step * s;
                             let mut a = json!({ "feed": 500.0 });
                             a[axis.to_ascii_lowercase().to_string()] = json!(d);
                             self.be.call("jog", a);
                         }
                     }
-                    if axis != 'A' && btn(ui, "Movement tuning…", idle) {
+                    if axis != 'A' && gated_btn(ui, "Movement tuning…", &free).clicked() {
                         self.open_calibration(Some(axis));
                     }
-                    if (axis == 'X' || axis == 'Y') && btn(ui, "XY squaring…", idle) {
+                    if (axis == 'X' || axis == 'Y') && gated_btn(ui, "XY squaring…", &free).clicked() {
                         self.open_squaring();
                     }
                 });

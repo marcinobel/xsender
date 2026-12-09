@@ -11,7 +11,7 @@ use egui::text::LayoutJob;
 use egui::{pos2, vec2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
-use xsender_core::state::{ConnState, MachineState};
+use xsender_core::state::{ConnState, JobState, MachineState};
 
 /// Where a jog hold comes from: the pointer on a jog key (its rect), or a
 /// held key.
@@ -36,6 +36,89 @@ pub(super) struct DroEdit {
     pub focused: bool,
     /// The last Enter found no number.
     pub error: bool,
+}
+
+/// What it takes to put a work zero back after a zero, a typed position or
+/// a probe: the work offset (WCO) from before the change and the context it
+/// belongs to. Undo restores that offset – `set_position` with the current
+/// machine position minus the old offset – so it is right wherever the
+/// machine is now. It is dropped (see `still_valid`) as soon as the context
+/// changes: another job state, offset (G54…), connection, or a move.
+#[derive(Clone, Debug)]
+pub(super) struct ZeroUndo {
+    /// Changed axes (0–2; `set_position` has no A).
+    pub axes: Vec<usize>,
+    /// Work offset before the change.
+    pub wco_old: [f64; 3],
+    /// Offset the change sets on `axes`, when known up front (a probe sets
+    /// it from the touch point, so it is `None` there).
+    pub wco_new: Option<[f64; 3]>,
+    /// Active work offset (G54…) at the change.
+    pub wcs: Option<String>,
+    pub job: JobState,
+    pub target: Option<xsender_core::Target>,
+    /// Machine position once the change settled; `None` while a probe still
+    /// moves.
+    pub mpos: Option<[f64; 3]>,
+}
+
+/// Positions and offsets closer than this count as the same (the
+/// controller reports three decimals).
+const SAME_POS: f64 = 0.002;
+
+impl ZeroUndo {
+    pub(super) fn new(m: &MachineState, axes: Vec<usize>, wco_new: Option<[f64; 3]>, settled: bool) -> ZeroUndo {
+        ZeroUndo {
+            axes: axes.into_iter().filter(|i| *i < 3).collect(),
+            wco_old: m.status.wco,
+            wco_new,
+            wcs: xsender_core::service::active_wcs(m),
+            job: m.job.state,
+            target: m.connection.target.clone(),
+            mpos: settled.then_some(m.status.mpos),
+        }
+    }
+
+    /// Takes the machine position as settled (a probe that has finished).
+    pub(super) fn settle(&mut self, m: &MachineState) {
+        if self.mpos.is_none() {
+            self.mpos = Some(m.status.mpos);
+        }
+    }
+
+    /// The undo still means what it meant when it was offered: same
+    /// connection, job state and work offset; no move since the change
+    /// settled; and each changed axis shows the old offset or the one the
+    /// change set (nobody else re-zeroed it).
+    pub(super) fn still_valid(&self, m: &MachineState) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= SAME_POS;
+        let moving = matches!(m.status.state.split(':').next().unwrap_or(""), "Run" | "Jog" | "Home");
+        m.connection.state == ConnState::Connected
+            && m.connection.target == self.target
+            && m.job.state == self.job
+            && xsender_core::service::active_wcs(m) == self.wcs
+            && self.mpos.is_none_or(|p| !moving && (0..3).all(|i| same(m.status.mpos[i], p[i])))
+            && self.axes.iter().all(|&i| same(m.status.wco[i], self.wco_old[i]) || self.wco_new.is_none_or(|n| same(m.status.wco[i], n[i])))
+    }
+
+    /// `set_position` arguments that put the old offset back: for each axis,
+    /// the work position the machine would read now with the old offset.
+    pub(super) fn restore_args(&self, m: &MachineState) -> Value {
+        let mut a = json!({});
+        // Rounded to 0.1 µm, far below what the controller resolves, so the
+        // subtraction leaves no float noise in the G-code.
+        let round = |v: f64| (v * 1e4).round() / 1e4;
+        for &i in &self.axes {
+            a[AXES[i].to_lowercase()] = json!(round(m.status.mpos[i] - self.wco_old[i]));
+        }
+        a
+    }
+}
+
+/// An undo toast and, for zero changes, what restores the old offset.
+pub(super) struct PendingUndo {
+    pub toast: ui_kit::UndoToast,
+    pub zero: Option<ZeroUndo>,
 }
 
 pub(super) const AXES: [&str; 4] = ["X", "Y", "Z", "A"];
@@ -280,6 +363,7 @@ impl App {
         let delay = Duration::from_millis(self.cfg()["jog_hold_ms"].as_u64().unwrap_or(250));
         let feed = self.jog_feed;
         let be = self.be.clone();
+        self.jog_released = false;
         let Some(h) = self.jog_hold.as_mut() else { return };
         let (down, inside) = ctx.input(|i| {
             if !i.focused {
@@ -308,6 +392,8 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else {
             let Some(h) = self.jog_hold.take() else { return };
+            // The key's own click this frame must not step again.
+            self.jog_released = true;
             if h.continuous {
                 self.be.call("jog_stop", json!({}));
             } else if inside && !down {
@@ -358,22 +444,34 @@ impl App {
         (0..n).map(|i| (i, if i == 3 { super::rotary::current_a(&cfg, m) } else { m.status.wpos[i] })).collect()
     }
 
-    /// Sends `zero` for `axes` ("" = all), offers to undo it through
-    /// `set_position` with the old values, and flashes the changed rows.
+    /// Sends `zero` for `axes` ("" = X, Y and Z, as the daemon reads it),
+    /// offers to undo it and flashes the changed rows.
     fn apply_zero(&mut self, m: &MachineState, axes: &str) {
         if !gate::can_set_zero(m).allowed() {
             return;
         }
-        let rows: Vec<(usize, f64)> = self.dro_values(m).into_iter().filter(|(i, _)| axes.is_empty() || axes.contains(AXES[*i])).collect();
+        // `zero` without axes zeroes X, Y and Z, never A.
+        let rows: Vec<(usize, f64)> = self.dro_values(m).into_iter().filter(|(i, _)| if axes.is_empty() { *i < 3 } else { axes.contains(AXES[*i]) }).collect();
+        self.offsets_changed_here();
         self.be.call("zero", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
         let was: Vec<(usize, f64)> = rows.iter().copied().filter(|(i, _)| *i < 3).collect();
-        self.offer_position_undo(&was, "zeroed");
+        // Zeroing makes the work position 0 here: the new offset is the
+        // machine position.
+        let mut wco_new = m.status.wco;
+        for (i, _) in &was {
+            wco_new[*i] = m.status.mpos[*i];
+        }
+        self.offer_position_undo(m, &was, wco_new, "zeroed");
+        if rows.iter().any(|(i, _)| *i == 3) {
+            self.be.shared.lock().unwrap().toast("A zeroed. A zero cannot be undone.", false);
+        }
         self.flash_rows(rows.iter().map(|(i, _)| *i).collect());
     }
 
-    /// Offers "X zeroed (was −12.400) · Undo". `set_position` only knows X,
-    /// Y and Z, so an A change has no undo.
-    pub(super) fn offer_position_undo(&mut self, was: &[(usize, f64)], what: &str) {
+    /// Offers "X zeroed (was −12.400) · Undo"; Undo restores the work offset
+    /// from before (see `ZeroUndo`). `set_position` only knows X, Y and Z, so
+    /// an A change has no undo.
+    pub(super) fn offer_position_undo(&mut self, m: &MachineState, was: &[(usize, f64)], wco_new: [f64; 3], what: &str) {
         if was.is_empty() {
             return;
         }
@@ -381,11 +479,55 @@ impl App {
         let unit = self.unit();
         let names: Vec<&str> = was.iter().map(|(i, _)| AXES[*i]).collect();
         let olds: Vec<String> = was.iter().map(|(_, v)| fmt_pos(*v, unit, dec)).collect();
-        let mut args = json!({});
-        for (i, v) in was {
-            args[AXES[*i].to_lowercase()] = json!(v);
+        let zero = ZeroUndo::new(m, was.iter().map(|(i, _)| *i).collect(), Some(wco_new), true);
+        let args = zero.restore_args(m);
+        let toast = ui_kit::UndoToast::new(format!("{} {what} (was {})", and_list(&names), olds.join(", ")), "set_position", args);
+        self.undo.push(PendingUndo { toast, zero: Some(zero) });
+    }
+
+    /// A zero or offset change made from this window: an earlier probe's
+    /// Undo no longer knows which offset to restore, so it is dropped.
+    pub(super) fn offsets_changed_here(&mut self) {
+        if let Some(p) = self.probe_before.as_mut() {
+            p.undo = None;
         }
-        self.offer_undo(format!("{} {what} (was {})", and_list(&names), olds.join(", ")), "set_position", args);
+    }
+
+    /// Drops the undo offers whose context changed (see
+    /// `ZeroUndo::still_valid`), and settles a finished probe's. Runs every
+    /// frame.
+    pub(super) fn track_undo(&mut self, m: &Option<MachineState>) {
+        let valid = |z: &ZeroUndo| m.as_ref().is_some_and(|m| z.still_valid(m));
+        self.undo.retain(|u| u.zero.as_ref().is_none_or(valid));
+        // The probe moves; its position counts once it has answered and a
+        // newer status report than the one at the answer says Idle (a
+        // report from the same moment may still show the old position).
+        let answered = self.be.shared.lock().unwrap().slots.get(super::probe::PROBE_SEQ).and_then(Value::as_u64);
+        if let (Some(p), Some(m)) = (self.probe_before.as_mut(), m.as_ref()) {
+            if let Some(z) = p.undo.as_mut() {
+                if answered.is_some_and(|seq| m.status.seq > seq) && m.status.state == "Idle" {
+                    z.settle(m);
+                }
+            }
+            if p.undo.as_ref().is_some_and(|z| !z.still_valid(m)) {
+                p.undo = None;
+            }
+        }
+    }
+
+    /// Undo on a zero change: checked again now, and computed from where the
+    /// machine is now.
+    pub(super) fn undo_zero(&self, z: &ZeroUndo, m: &MachineState) {
+        let g = gate::can_set_zero(m);
+        if !g.allowed() {
+            self.be.shared.lock().unwrap().toast(g.reason(), true);
+            return;
+        }
+        if !z.still_valid(m) {
+            self.be.shared.lock().unwrap().toast("Nothing to undo: the machine moved or the offset changed", true);
+            return;
+        }
+        self.be.call("set_position", z.restore_args(m));
     }
 
     pub(super) fn flash_rows(&mut self, rows: Vec<usize>) {
@@ -417,7 +559,8 @@ impl App {
             self.confirm_zero = None;
             return;
         };
-        let what = if axes.is_empty() { "all axes".to_string() } else { axes.clone() };
+        // Without axes the daemon zeroes X, Y and Z (never A).
+        let what = if axes.is_empty() { (if Self::has_a(m) { "X, Y and Z" } else { "all axes" }).to_string() } else { axes.clone() };
         let title = format!("Set work zero for {what} here?");
         let body = format!("The current position becomes 0 for {what}. You can undo it for {} seconds.", ui_kit::UNDO_SECS as u32);
         let c = Confirm { id: "zero", title: &title, body: &body, safe: "Cancel", risky: "Yes, set zero", risky_tone: Tone::Primary };
@@ -438,9 +581,12 @@ impl App {
         }
         let mut a = json!({});
         a[AXES[row].to_lowercase()] = json!(value_mm);
+        self.offsets_changed_here();
         self.be.call("set_position", a);
         if row < 3 {
-            self.offer_position_undo(&[(row, m.status.wpos[row])], "changed");
+            let mut wco_new = m.status.wco;
+            wco_new[row] = m.status.mpos[row] - value_mm;
+            self.offer_position_undo(m, &[(row, m.status.wpos[row])], wco_new, "changed");
         }
         self.flash_rows(vec![row]);
     }
@@ -505,6 +651,7 @@ impl App {
                             None => n.to_string(),
                         };
                         if ui.selectable_label(wcs == *n, text).clicked() {
+                            self.offsets_changed_here();
                             self.be.call("wcs_select", json!({ "wcs": i + 1 }));
                         }
                     }
