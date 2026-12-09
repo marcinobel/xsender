@@ -15,7 +15,7 @@ desktop window.
 | `apps/xsender-ui` | `xsender-ui` desktop window (egui + wgpu); talks to the daemon |
 | `sim/patches/` | Patch for the grblHAL simulator (virtual switches and probe) |
 | `scripts/` | Reference fetch, parity table tool, screenshot script, gSender reader oracle |
-| `docs/` | Parity, hazards, licenses, TwoTrees machines, screenshots |
+| `docs/` | Parity, hazards, licenses, TwoTrees machines, UI plan, core follow-ups, screenshots |
 
 The daemon owns the machine connection. The window, the CLI and MCP agents all
 talk to it over a local socket (`$XSENDER_SOCKET`, default
@@ -26,6 +26,14 @@ talk to it over a local socket (`$XSENDER_SOCKET`, default
 
 Needs a Rust toolchain (edition 2024, Rust 1.85 or newer), plus git, cmake and a
 C compiler for the simulator.
+
+Platforms:
+
+- macOS: supported and tested.
+- Linux: type-checks (`cargo check --target x86_64-unknown-linux-gnu`), not yet
+  built or run.
+- Windows: does not build (the daemon socket is a Unix socket, in
+  `crates/xsender-core/src/rpc.rs`; the scripts need a Unix shell).
 
 ```sh
 scripts/fetch-refs.sh            # simulator (3- and 4-axis) + gSender checkout into .refs/; both are needed for the full test run
@@ -69,6 +77,10 @@ target/debug/xsender-ui                               # desktop window
 - `xsender sim` has no 4-axis option. For the A axis, run
   `.refs/Simulator/build4/grblHAL_sim` directly.
 
+Stop the simulator: `grblHAL_sim` ignores SIGTERM, so a plain `kill` leaves it
+running. `pkill -KILL -f grblHAL_sim` stops every simulator on the machine,
+including ones a test run is using, so run it only when no tests run.
+
 For an agent, register `xsender mcp` as a stdio MCP server (MCP – Model Context
 Protocol, the standard way AI agents call tools). Agent motion waits for a
 person's approval by default. Agents cannot approve: a person runs
@@ -83,6 +95,8 @@ person's approval by default. Agents cannot approve: a person runs
 | [`docs/hazards.md`](docs/hazards.md) | What can go wrong on a real machine, the guard, and its test |
 | [`docs/licenses.md`](docs/licenses.md) | gSender, SolidCraft and grblHAL license check and how each is used |
 | [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
+| [`docs/core-followups.md`](docs/core-followups.md) | Core changes still waiting for the owner; read before changing tool-change, zeroing or `set_position` code |
+| [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
 
 ## License

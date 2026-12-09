@@ -1,14 +1,14 @@
 # xsender UI enhancement plan
 
-Status: applied on branch `feature/ui-enhancement` (2026-12-09). Covers all 159 findings from the UX flows, visual craft, accessibility and shop-floor reviews (ids are quoted as written in the review JSON).
+Status: applied and merged to `main` with PR #1 (2026-12-09). Covers all 159 findings from the UX flows, visual craft, accessibility and shop-floor reviews (ids are quoted as written in the review JSON).
 
-| Package | Findings | Status | Open points (owner queue in `.local/autopilot.md`) |
+| Package | Findings | Status | Open points (open core work: [`docs/core-followups.md`](core-followups.md)) |
 |---|---|---|---|
-| P1 – Theme tokens and visual foundation | 21 | applied | `ui_density`, `vis_background`, `reduce_motion` need `Config` fields in `crates/xsender-core` to persist with the daemon |
+| P1 – Theme tokens and visual foundation | 21 | applied | none (`Config` fields added in PR #1) |
 | P2 – Component kit, layout rects, permission helpers | 18 | applied | pixel snapshots need the `egui_kittest` `snapshot`/`wgpu` features (new crates) |
-| P3 – Window shell, safety cluster, state rail, alerts | 44 | applied | `big_progress` needs a `Config` field |
+| P3 – Window shell, safety cluster, state rail, alerts | 44 | applied | none (`Config` field added in PR #1) |
 | P4 – Safety gating and keyboard safety | 28 | applied | daemon-side guards and default-key changes are declined (section 3) |
-| P5 – Control and program card redesign | 41 | applied | `probe.corner` needs a `Config` field; overrides sit below the fold at 1600×1000 |
+| P5 – Control and program card redesign | 41 | applied | overrides sit below the fold at 1600×1000 |
 | P6 – Tools, settings, info pages, visual regression | 7 | applied | structural snapshots only, see P2 |
 | Declined parts | 18 | declined with reason | section 3 |
 
@@ -199,7 +199,7 @@ Order is foundation-first. Each package ends with `cargo test -p xsender-ui` gre
 
 ### P1 – Theme tokens and visual foundation
 
-Status: applied. Open points: `ui_density`, `vis_background` and an unset `reduce_motion` need matching fields in `crates/xsender-core` `Config` before the daemon keeps them (today it drops unknown keys, so these settings only persist with the offline backend); the outline disabled style for every button lands with `tone_btn` in P2 (egui applies disabled as an opacity fade).
+Status: applied. Open points: `ui_density`, `vis_background` and an unset `reduce_motion` needed matching fields in `crates/xsender-core` `Config` (resolved: the fields were added in the PR #1 review fixes, so the daemon keeps them); the outline disabled style for every button lands with `tone_btn` in P2 (egui applies disabled as an opacity fade).
 
 Files: `apps/xsender-ui/src/theme.rs`, `apps/xsender-ui/src/viewport.rs`, `apps/xsender-ui/src/app/display.rs`, new `apps/xsender-ui/tests/ui_theme.rs`.
 
@@ -251,7 +251,7 @@ Findings: visual-craft-VD-001, visual-craft-VD-004, visual-craft-VD-006, visual-
 
 ### P3 – Window shell: top bar, safety cluster, state rail, alerts, layout
 
-Status: applied. Open points: the top-bar Resume calls `job_resume` for every paused job – the tool-change branch (`toolchange_continue` when `tc_ready`) lands with P4; Shop floor key hints under the safety labels are drawn since the final visual review (VD-FIDELITY-03: `ui_kit::tone_btn_hint`, chord from `App::key_hint`, also the node's AccessKit keyboard shortcut); toasts fade in but leave at once (no exit fade); the connect card's Recent chips use the saved `last_target` plus this session's targets (the daemon keeps only one target); "Big progress" is saved as the UI-only `big_progress` key, which the daemon drops until `Config` gains it; the run row is pinned only in the stacked layout (the wide card is reworked in P5), via a minimal split of `run_controls` in `job.rs`; `ui_kit::state_pill` became a single AccessKit node and `ui_kit` gained `tone_btn_sized`, `a11y::heading_named`; the program card's pause panel and tool-change helper still have their own "Stop job" next to the top bar's until P5 (tests pick the card's one with `get_within`); Space on a focused approval button can also fire the `job_pause` shortcut until P4's focused-widget rule.
+Status: applied. Open points: the top-bar Resume calls `job_resume` for every paused job – the tool-change branch (`toolchange_continue` when `tc_ready`) lands with P4; Shop floor key hints under the safety labels are drawn since the final visual review (VD-FIDELITY-03: `ui_kit::tone_btn_hint`, chord from `App::key_hint`, also the node's AccessKit keyboard shortcut); toasts fade in but leave at once (no exit fade); the connect card's Recent chips use the saved `last_target` plus this session's targets (the daemon keeps only one target); "Big progress" is saved as the `big_progress` key (a `Config` field since the PR #1 review fixes); the run row is pinned only in the stacked layout (the wide card is reworked in P5), via a minimal split of `run_controls` in `job.rs`; `ui_kit::state_pill` became a single AccessKit node and `ui_kit` gained `tone_btn_sized`, `a11y::heading_named`; the program card's pause panel and tool-change helper still have their own "Stop job" next to the top bar's until P5 (tests pick the card's one with `get_within`); Space on a focused approval button can also fire the `job_pause` shortcut until P4's focused-widget rule.
 
 Files: `apps/xsender-ui/src/app.rs` (`ui`, `top_bar`, `status_bar`, `machine_card` shell, `view_buttons`, `approvals`, `toasts`, `daemon_banner`), `apps/xsender-ui/src/app/notices.rs`, `apps/xsender-ui/src/app/display.rs` (narrow split, tips), `apps/xsender-ui/src/app/console.rs` (narrow Console tab, pop-out), `apps/xsender-ui/src/viewport.rs` (file name note, viewport AccessKit name, ghost target), `apps/xsender-ui/src/main.rs` (title only if needed), new `apps/xsender-ui/tests/ui_shell.rs`, updates in `tests/ui_connection.rs`, `tests/ui_view.rs`.
 
@@ -357,7 +357,7 @@ Findings: ux-flows-UX-007, ux-flows-UX-013, ux-flows-UX-022, ux-flows-UX-023, ux
 
 Status: applied. Open points: snapshot tests are structural (role, name and rounded rect of every control, plus the rail colour, stored in `tests/snapshots/*.txt`; `UPDATE_SNAPSHOTS=1` rewrites them) because the `egui_kittest` `snapshot`/`wgpu` features are still not enabled; the page picker is a combo in the standard 344 px card and a side list only from 520 px of body width (the stacked layout), because a side list at 300 px left too little room for the form column; the global search covers every page except Keyboard and Firmware, which have their own finders and are linked from the results; the search field is disabled while firmware changes wait; the status bar lists protective rules that are off ("Off: travel check, jog limits"), agent approval keeps its own text; on a Y-port rotary the pad's Y keys send `a` (the daemon maps it to Y) with the A step, the separate A column and A DRO row are dropped, and keyboard jog shortcuts still send Y; screenshot 13 shows Shop floor through the window's `XSENDER_UI_DENSITY=shop_floor` override (the daemon still drops `ui_density`, P1 open point; when the variable is set the Density picker is disabled and says so); `layout.rs` (scroll fade in `card_body`), `ui_kit/mod.rs` (`segmented_fill`, `about`, `help`, `field_error`, `field_warning`), `viewport.rs` (`Scene.preview_segments`), `shell.rs` (status bar), `control.rs`/`jog.rs` (Y-port labels), `display.rs`, `toolchange.rs`, new `app/settings.rs` and the tests that opened the old "xsender" page changed beyond the file list.
 
-Final visual review fixes (VD-FIDELITY-01 to 03): the tool-change card now sits centred in the view and never above the view toolbar or the banner, and the pop-ups stack under it when they share its columns (`tc_rect`; test `ui_shell::tool_change_card_sits_below_the_toolbar_and_toasts_clear_it`); the DRO work-value column is capped at 200 px and the row packs left, with the WORK and MACHINE captions on the value columns (test `ui_layout::narrow_dro_keeps_values_next_to_their_axis_letters`); Shop floor key hints are drawn under Hold/Resume, Stop job and Stop now (tests `ui_shell::shop_floor_shows_the_key_under_each_safety_label`, `ui_shell::shop_floor_key_hints_fit_in_the_narrow_action_bar`). Still open: keeping `ui_density`, `vis_background`, `big_progress` and `reduce_motion` across a daemon-backed session needs those fields in core `Config` (owner approval: it changes `crates/xsender-core`); in the narrow layout the pop-ups stack up from the action bar and are not yet moved clear of a tool-change card.
+Final visual review fixes (VD-FIDELITY-01 to 03): the tool-change card now sits centred in the view and never above the view toolbar or the banner, and the pop-ups stack under it when they share its columns (`tc_rect`; test `ui_shell::tool_change_card_sits_below_the_toolbar_and_toasts_clear_it`); the DRO work-value column is capped at 200 px and the row packs left, with the WORK and MACHINE captions on the value columns (test `ui_layout::narrow_dro_keeps_values_next_to_their_axis_letters`); Shop floor key hints are drawn under Hold/Resume, Stop job and Stop now (tests `ui_shell::shop_floor_shows_the_key_under_each_safety_label`, `ui_shell::shop_floor_key_hints_fit_in_the_narrow_action_bar`). Resolved in the PR #1 review fixes: `ui_density`, `vis_background`, `big_progress` and `reduce_motion` are `Config` fields, so a daemon-backed session keeps them; in the narrow layout the pop-ups stack up from the action bar and are not yet moved clear of a tool-change card.
 
 Files: `apps/xsender-ui/src/app.rs` (`tab_tools`, `tab_settings`), `apps/xsender-ui/src/app/prefs.rs`, `apps/xsender-ui/src/app/surfacing.rs`, `apps/xsender-ui/src/app/rotary.rs`, `apps/xsender-ui/src/app/machine.rs`, `apps/xsender-ui/src/app/firmware.rs`, `apps/xsender-ui/src/app/info.rs`, `apps/xsender-ui/src/app/stats.rs`, `apps/xsender-ui/src/app/calibrate.rs`, `apps/xsender-ui/tests/ui_settings.rs`, `tests/ui_prefs.rs`, `tests/ui_tools.rs`, `tests/ui_rotary.rs`, `tests/ui_machine.rs`, `tests/ui_info.rs`, new `tests/ui_snapshots.rs`, `scripts/ui-screenshots.sh`, `docs/screenshots/*`.
 
@@ -400,9 +400,13 @@ No finding is dropped entirely. These parts are out of scope under the constrain
 | visual-craft-VD-028 | Adding the `egui-phosphor` icon font | Avoids a new dependency and licence review; painter-drawn icons give the same consistency | P2 |
 | visual-craft-VD-040 | Translucent card fills | Lowers text contrast over busy toolpaths; the state rail and instrument DRO carry the signature instead | P3, P5 |
 
+The core work these parts leave open, plus later items from the PR #1 reviews, is tracked in [`docs/core-followups.md`](core-followups.md).
+
+---
+
 ## Appendix – status of every finding
 
-Applied means the package that lists the finding shipped it; a "partly declined" part was not done, for the reason given (core or default-key changes are out of scope). Package open points are in the package Status lines and in the owner queue.
+Applied means the package that lists the finding shipped it; a "partly declined" part was not done, for the reason given (core or default-key changes are out of scope). Package open points are in the package Status lines; core work still open is in [`docs/core-followups.md`](core-followups.md).
 
 | Finding | Package | Status | Declined part and reason |
 |---|---|---|---|
