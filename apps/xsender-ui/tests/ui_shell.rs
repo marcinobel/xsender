@@ -73,7 +73,7 @@ fn hold_and_stops_call_the_right_operations() {
     for (label, op) in [("Hold", "feed_hold"), ("Stop job", "job_stop"), ("Stop now", "soft_reset")] {
         h.get_by_label(label).click();
         h.run_steps(2);
-        assert_eq!(calls(&h, op).len(), 1, "{label}");
+        assert_eq!(calls(&h, op), vec![json!({})], "{label}");
     }
     // At rest Stop job is gone. Hold stays enabled: a feed hold is always
     // safe, also between a move starting and the next status report (UX-09).
@@ -89,6 +89,60 @@ fn hold_and_stops_call_the_right_operations() {
     off.connection.state = ConnState::Disconnected;
     set_status(&mut h, status(&off));
     assert!(h.get_by_label("Hold").accesskit_node().is_disabled());
+}
+
+/// Every controller state and job state the window can meet while
+/// connected: (name, machine).
+fn every_machine_state() -> Vec<(String, MachineState)> {
+    let mut out: Vec<(String, MachineState)> = ["Idle", "Run", "Hold:0", "Jog", "Home", "Check", "Sleep", "Tool", "Door:1", "Door:0", ""]
+        .into_iter()
+        .map(|st| (format!("controller {st:?}"), machine(st)))
+        .collect();
+    let mut alarm = machine("Alarm");
+    alarm.alarm = Some(AlarmInfo { code: 2, title: "Soft limit".into(), help: String::new() });
+    out.push(("Alarm".into(), alarm.clone()));
+    alarm.job.state = JobState::Running;
+    out.push(("Alarm during a job".into(), alarm));
+    out.push(("a running job".into(), running()));
+    let mut held = running();
+    held.status.state = "Hold:0".into();
+    out.push(("a held job".into(), held));
+    for (name, reason, st) in [
+        ("paused job", PauseReason::User, "Hold:0"),
+        ("tool-change pause", PauseReason::ToolChange { tool: 2, line: 9 }, "Idle"),
+        ("error pause", PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() }, "Idle"),
+    ] {
+        let mut m = running();
+        m.job.state = JobState::Paused;
+        m.job.pause_reason = Some(reason);
+        m.status.state = st.into();
+        out.push((name.into(), m));
+    }
+    let mut stopping = running();
+    stopping.job.state = JobState::Stopping;
+    out.push(("a stopping job".into(), stopping));
+    out
+}
+
+#[test]
+fn stop_now_is_a_live_button_in_every_machine_state() {
+    for (w, hh, bar) in [(1600.0, 1000.0, "Top bar"), (800.0, 900.0, "Safety actions")] {
+        for (name, m) in every_machine_state() {
+            let mut h = harness_sized(Tab::Control, status(&m), w, hh);
+            live_button(&h, bar, "Stop now");
+            get_within(&h, bar, "Stop now").click();
+            h.run_steps(2);
+            assert_eq!(calls(&h, "soft_reset"), vec![json!({})], "{w}×{hh}, {name}: one click, one soft reset");
+        }
+    }
+    // Disconnected there is nothing to reset: Stop now is off and says why.
+    let mut off = running();
+    off.connection.state = ConnState::Disconnected;
+    let mut h = harness(Tab::Control, status(&off));
+    assert!(get_within(&h, "Top bar", "Stop now").accesskit_node().is_disabled());
+    get_within(&h, "Top bar", "Stop now").click();
+    h.run_steps(2);
+    assert!(calls(&h, "soft_reset").is_empty());
 }
 
 #[test]
@@ -147,7 +201,7 @@ fn alarm_banner_offers_the_one_right_action() {
     assert!(h.query_by_label("Unlock").is_none());
     h.get_by_label("Home now").click();
     h.run_steps(2);
-    last(&h, "home");
+    assert_eq!(calls(&h, "home"), vec![json!({})], "home all axes");
     // An alarm while a job is still being sent: Home waits (L4).
     let mut busy = m.clone();
     busy.job.state = JobState::Running;
@@ -162,7 +216,7 @@ fn alarm_banner_offers_the_one_right_action() {
     set_status(&mut h, status(&m));
     h.get_by_label("Unlock").click();
     h.run_steps(2);
-    last(&h, "unlock");
+    assert_eq!(calls(&h, "unlock"), vec![json!({})]);
     // Details opens the Info tab.
     h.get_by_label("Details").click();
     h.run_steps(2);

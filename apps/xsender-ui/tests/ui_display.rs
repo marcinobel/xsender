@@ -238,7 +238,7 @@ fn density_and_3d_background_round_trip_to_config() {
     for (label, key) in [("3D background: Light", "light"), ("3D background: Dark", "dark"), ("3D background: Follow window", "follow")] {
         h.get_by_label(label).click_accesskit();
         h.run_steps(2);
-        assert_eq!(last(&h, "config_set"), json!({ "patch": { "vis_background": key } }));
+        assert_eq!(last(&h, "config_set"), json!({ "patch": { "vis_background": key, "vis_light_theme": false } }));
     }
     let view_light = |h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, patch: serde_json::Value| {
         patch_config(h, patch);
@@ -249,6 +249,11 @@ fn density_and_3d_background_round_trip_to_config() {
     assert!(view_light(&mut h, json!({ "ui_light": true })), "follows the light window");
     assert!(!view_light(&mut h, json!({ "vis_background": "dark" })), "dark view in a light window");
     assert!(view_light(&mut h, json!({ "ui_light": false, "vis_background": "light" })), "light view in a dark window");
+    // A settings file from before the three-way choice: the daemon fills in
+    // "follow", and the old switch still means a light view …
+    assert!(view_light(&mut h, json!({ "vis_background": "follow", "vis_light_theme": true })), "the old switch is kept");
+    // … until a background is picked, which clears the old switch.
+    assert!(!view_light(&mut h, json!({ "vis_background": "follow", "vis_light_theme": false })), "an explicit Follow sticks");
     patch_config(&mut h, json!({ "ui_light": false }));
 }
 
@@ -289,4 +294,34 @@ fn reduce_motion_is_seeded_from_the_os_only_when_never_set() {
         Some(on) => assert_eq!(seeded, vec![json!({ "patch": { "reduce_motion": on } })], "seeded once"),
         None => assert!(seeded.is_empty()),
     }
+    // The daemon's own default is "never set" too.
+    let h = harness_with_config(Tab::Control, status(&machine("Idle")), 1600.0, 1000.0, xsender_core::config::Config::default());
+    let seeded: Vec<_> = calls(&h, "config_set").into_iter().filter(|p| p["patch"].get("reduce_motion").is_some()).collect();
+    assert_eq!(seeded.len(), usize::from(xsender_ui::theme::os_reduce_motion().is_some()), "seeded from a fresh daemon config: {seeded:?}");
+}
+
+/// Density, 3D background, reduce motion, big progress and the probe corner
+/// come back from the daemon's settings when the window starts – built from
+/// the core `Config`, so the window reads the keys the daemon keeps (M8).
+#[test]
+fn window_choices_saved_by_the_daemon_come_back_at_start() {
+    let mut cfg = test_config();
+    cfg.ui_density = "shop_floor".into();
+    cfg.vis_background = "light".into();
+    cfg.reduce_motion = Some(true);
+    cfg.big_progress = true;
+    cfg.probe.corner = xsender_core::generators::Corner::BackRight;
+    let mut st = status(&running(50));
+    st["file"] = json!({ "name": "part.nc", "revision": 1, "info": { "total_lines": 100 } });
+    let h = harness_with_config(Tab::Control, st, 1600.0, 1000.0, cfg.clone());
+    assert_eq!(xsender_ui::theme::density(), xsender_ui::theme::Density::ShopFloor);
+    assert!(h.state().viewport().light_theme, "light 3D view in the dark window");
+    assert!(xsender_ui::theme::reduce_motion());
+    rect_of(&h, "Distance view");
+    assert!(calls(&h, "config_set").is_empty(), "nothing is saved back: {:?}", calls(&h, "config_set"));
+
+    let mut h = harness_with_config(Tab::Probe, status(&machine("Idle")), 1600.0, 1000.0, cfg);
+    h.get_by_label("XYZ").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Plate corner: back right").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
 }

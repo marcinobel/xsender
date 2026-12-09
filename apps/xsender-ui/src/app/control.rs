@@ -556,10 +556,10 @@ impl App {
         // report from the same moment may still show the old position).
         let answered = self.be.shared.lock().unwrap().slots.get(super::probe::PROBE_SEQ).and_then(Value::as_u64);
         if let (Some(p), Some(m)) = (self.probe_before.as_mut(), m.as_ref()) {
-            if let Some(z) = p.undo.as_mut() {
-                if answered.is_some_and(|seq| m.status.seq > seq) && m.status.state == "Idle" {
-                    z.settle(m);
-                }
+            if let Some(z) = p.undo.as_mut()
+                && answered.is_some_and(|seq| m.status.seq > seq) && m.status.state == "Idle"
+            {
+                z.settle(m);
             }
             if p.undo.as_ref().is_some_and(|z| !z.still_valid(m)) {
                 p.undo = None;

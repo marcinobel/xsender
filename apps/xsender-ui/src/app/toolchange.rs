@@ -467,10 +467,10 @@ impl App {
                 ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).monospace().small());
                 let r = ui_kit::btn_sm(ui, "Use current position", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
-                if r.clicked() {
-                    if let Some(h) = here {
-                        set(me, json!({ key: h }));
-                    }
+                if r.clicked()
+                    && let Some(h) = here
+                {
+                    set(me, json!({ key: h }));
                 }
             });
         };

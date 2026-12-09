@@ -285,10 +285,10 @@ fn spacing_literals(line: &str) -> Vec<&'static str> {
         }
     }
     for (i, _) in code.match_indices("Margin::") {
-        if let Some(open) = code[i..].find('(').map(|o| i + o) {
-            if call_args(code, open).iter().any(|a| literal_size(a)) {
-                bad.push("Margin");
-            }
+        if let Some(open) = code[i..].find('(').map(|o| i + o)
+            && call_args(code, open).iter().any(|a| literal_size(a))
+        {
+            bad.push("Margin");
         }
     }
     bad

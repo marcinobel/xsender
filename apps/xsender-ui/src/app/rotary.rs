@@ -77,6 +77,10 @@ pub enum RotaryTab {
     Make,
 }
 
+/// A rotary file's toolpath as the view draws it (wrapped onto the
+/// cylinder), and where the tool sits on it.
+type RotaryScene = (Arc<Vec<Segment>>, Option<[f64; 3]>);
+
 /// Steps per degree and max speed before anything was saved.
 const DEFAULT_RESOLUTION: f64 = 19.75308642;
 const DEFAULT_MAX_RATE: f64 = 8000.0;
@@ -106,7 +110,7 @@ pub(super) enum RotaryFit {
 
 impl App {
     /// The toolpath to draw for a rotary file, and where the tool sits.
-    pub(super) fn rotary_scene(&mut self, prog: &Program, status: &Option<Value>, m: &Option<MachineState>) -> Option<(Arc<Vec<Segment>>, Option<[f64; 3]>)> {
+    pub(super) fn rotary_scene(&mut self, prog: &Program, status: &Option<Value>, m: &Option<MachineState>) -> Option<RotaryScene> {
         if !prog.segments.iter().any(|s| s.a != [0.0, 0.0]) {
             return None;
         }

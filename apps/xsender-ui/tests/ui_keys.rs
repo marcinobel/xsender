@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 use egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use xsender_ui::app::Tab;
 use xsender_ui::viewport::View;
@@ -43,11 +43,11 @@ fn default_bindings_follow_gsender() {
     chord(&mut h, shift, Key::K);
     last(&h, "file_unload");
     chord(&mut h, Modifiers::CTRL, Key::X);
-    last(&h, "soft_reset");
+    assert_eq!(last(&h, "soft_reset"), json!({}));
     chord(&mut h, Modifiers::NONE, Key::Backtick);
     last(&h, "status_full");
     chord(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::H);
-    last(&h, "home");
+    assert_eq!(last(&h, "home"), json!({}));
     chord(&mut h, Modifiers::CTRL, Key::Num6);
     assert_eq!(last(&h, "jog")["a"], json!(10.0));
     chord(&mut h, shift, Key::Plus);
@@ -165,17 +165,37 @@ fn safety_keys_on_f_keys_work_while_typing_and_keys_are_taken() {
     field.type_text("$");
     h.run_steps(2);
     chord(&mut h, Modifiers::NONE, Key::F5);
-    assert_eq!(calls(&h, "feed_hold").len(), 1, "an F-key hold works while typing");
+    assert_eq!(calls(&h, "feed_hold"), vec![json!({})], "an F-key hold works while typing");
+    // The window opens in the 3D view; an everyday F-key waits while typing.
+    assert_eq!(h.state().viewport().current, View::Iso);
     chord(&mut h, Modifiers::NONE, Key::F6);
-    assert_ne!(h.state().viewport().current, View::Top, "everyday keys wait while typing");
-    // A fired shortcut is taken: the focused override slider does not also
-    // move with Shift+Right (jog X+).
+    assert_eq!(h.state().viewport().current, View::Iso, "everyday keys wait while typing");
+    // … and runs out of the text box (positive control).
     h.key_press(Key::Escape);
     h.run_steps(3);
+    chord(&mut h, Modifiers::NONE, Key::F6);
+    assert_eq!(h.state().viewport().current, View::Top);
+}
+
+#[test]
+fn a_fired_shortcut_is_taken_from_the_focused_control() {
+    let mut h = idle();
+    let feed = |h: &egui_kittest::Harness<'static, xsender_ui::app::App>| h.get_by_label("Feed override").accesskit_node().numeric_value();
+    reveal(&mut h, "Feed override");
     h.get_by_label("Feed override").focus();
     h.run_steps(2);
+    assert_eq!(feed(&h), Some(100.0));
+    // Positive control: the focused slider does take a bare arrow key.
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "override"), vec![json!({ "target": "feed", "value": 101 })], "the slider moves with a bare arrow");
+    clear(&h);
+    // Shift+Right is jog X+: the jog runs, and the slider never sees the key.
     chord(&mut h, Modifiers::SHIFT, Key::ArrowRight);
     h.run_steps(20);
+    assert_eq!(calls(&h, "jog").len(), 1, "the jog key ran");
+    assert_eq!(last(&h, "jog")["x"], json!(5.0));
     assert!(calls(&h, "override").is_empty(), "the slider did not see the jog key");
+    assert_eq!(feed(&h), Some(100.0));
 }
 

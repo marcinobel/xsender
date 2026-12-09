@@ -169,26 +169,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modal_line_reads_in_plain_words() {
-        let g = modal_groups("G0 G55 G17 G21 G90 G94 G40 G49 G98 G50 M3 M8 T2 F500 S12000.");
-        let get = |k: &str| g.iter().find(|e| e.0 == k).map(|e| e.1.clone()).unwrap_or_default();
-        assert_eq!(get("Work offset"), "G55");
-        assert_eq!(get("Plane"), "G17 XY");
-        assert_eq!(get("Units"), "G21 mm");
-        assert_eq!(get("Distance"), "G90 absolute");
-        assert_eq!(get("Feed mode"), "G94 per minute");
-        assert_eq!(get("Spindle"), "M3 on CW");
-        assert_eq!(get("Coolant"), "M8 flood");
-        assert_eq!(get("Tool"), "T2");
-        assert_eq!(get("Speed"), "12000");
-    }
-}
-
 impl App {
     /// "Put the controller to sleep?" / "Restart the controller?" – asked
     /// before either is sent, and checked again on the answer. Keep is
@@ -216,5 +196,25 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_line_reads_in_plain_words() {
+        let g = modal_groups("G0 G55 G17 G21 G90 G94 G40 G49 G98 G50 M3 M8 T2 F500 S12000.");
+        let get = |k: &str| g.iter().find(|e| e.0 == k).map(|e| e.1.clone()).unwrap_or_default();
+        assert_eq!(get("Work offset"), "G55");
+        assert_eq!(get("Plane"), "G17 XY");
+        assert_eq!(get("Units"), "G21 mm");
+        assert_eq!(get("Distance"), "G90 absolute");
+        assert_eq!(get("Feed mode"), "G94 per minute");
+        assert_eq!(get("Spindle"), "M3 on CW");
+        assert_eq!(get("Coolant"), "M8 flood");
+        assert_eq!(get("Tool"), "T2");
+        assert_eq!(get("Speed"), "12000");
     }
 }

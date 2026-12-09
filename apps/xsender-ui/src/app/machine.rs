@@ -45,10 +45,10 @@ impl App {
                 ui_kit::help(ui, "Turn rotary mode off to change the profile.");
             }
         });
-        if !self.searching() {
-            if let Some(p) = profiles.iter().find(|p| p.id == current) {
-                self.profile_details(ui, p, idle);
-            }
+        if !self.searching()
+            && let Some(p) = profiles.iter().find(|p| p.id == current)
+        {
+            self.profile_details(ui, p, idle);
         }
 
         self.settings_group(ui, "Motors and moves", |me, ui| {

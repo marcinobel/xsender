@@ -943,10 +943,10 @@ impl App {
                 ui.label(RichText::new(label).small().color(T.dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let r = ui.add_enabled(!busy, egui::Button::new("Save as…"));
-                    if ui_kit::tip(r, if busy { LOAD_BUSY } else { "Save to a new file" }).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().set_file_name("program.nc").save_file() {
-                            save = Some(Some(p.to_string_lossy().to_string()));
-                        }
+                    if ui_kit::tip(r, if busy { LOAD_BUSY } else { "Save to a new file" }).clicked()
+                        && let Some(p) = rfd::FileDialog::new().set_file_name("program.nc").save_file()
+                    {
+                        save = Some(Some(p.to_string_lossy().to_string()));
                     }
                     let r = ui.add_enabled(!busy, egui::Button::new("Save"));
                     if ui_kit::tip(r, if busy { LOAD_BUSY } else { "Save to the same file" }).clicked() {

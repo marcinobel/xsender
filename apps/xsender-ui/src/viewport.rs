@@ -647,7 +647,7 @@ pub fn rotary_segments(segs: &[Segment], current_a: f64, z_shift: f64) -> Vec<Se
             let f0 = k as f64 / n as f64;
             let f1 = (k + 1) as f64 / n as f64;
             let lerp = |f: f64| [s.from[0] + (s.to[0] - s.from[0]) * f, s.from[1] + (s.to[1] - s.from[1]) * f, s.from[2] + (s.to[2] - s.from[2]) * f];
-            let mut piece = s.clone();
+            let mut piece = *s;
             piece.from = rot(lerp(f0), s.a[0] + da * f0);
             piece.to = rot(lerp(f1), s.a[0] + da * f1);
             out.push(piece);

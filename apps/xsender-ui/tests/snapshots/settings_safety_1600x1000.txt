@@ -8,11 +8,11 @@ Button "Got it" [566 184 614 212]
 Button "Open…" [232 82 288 110]
 Button "More program actions" [296 84 320 108]
 Button "Open G-code file…" [100 206 244 238]
-Button "3D" [564 74 612 102]
-Button "Top" [614 74 652 102]
-Button "Front" [654 74 700 102]
-Button "Left" [702 74 740 102]
-Button "Right" [742 74 788 102]
+Button "3D" [564 74 612 102] on
+Button "Top" [614 74 652 102] not on
+Button "Front" [654 74 700 102] not on
+Button "Left" [702 74 740 102] not on
+Button "Right" [742 74 788 102] not on
 Button "Zoom out" [814 76 838 100]
 Button "Zoom in" [846 76 870 100]
 Button "Fit" [878 74 910 102]
@@ -26,15 +26,15 @@ Tab "Machine info" [1500 82 1528 110]
 Button "Hide panel" [1552 84 1576 108]
 ComboBox "Settings page" [1258 124 1408 152]
 TextInput "Search settings" [1416 124 1576 152]
-CheckBox "Ask me before an agent moves the machine" [1268 196 1540 224]
-CheckBox "Require homing before a run" [1268 268 1452 296]
-CheckBox "Block runs that leave the machine travel" [1268 340 1520 368]
-CheckBox "Stop jogs at the machine travel" [1268 472 1466 500]
-CheckBox "Ask before setting work zero" [1268 544 1452 572]
+CheckBox "Ask me before an agent moves the machine" [1268 196 1540 224] on
+CheckBox "Require homing before a run" [1268 268 1452 296] not on
+CheckBox "Block runs that leave the machine travel" [1268 340 1520 368] on
+CheckBox "Stop jogs at the machine travel" [1268 472 1466 500] on
+CheckBox "Ask before setting work zero" [1268 544 1452 572] not on
 Button "Console" [358 780 422 808]
 Button "Pop out" [1050 780 1112 808]
 Button "Copy" [1120 780 1164 808]
 Button "Clear" [1172 780 1220 808]
 TextInput "Console command" [358 912 1116 940]
 Button "Send" [1124 912 1188 940]
-Button "Save command" [1196 914 1220 938]
+Button "Save command" [1196 914 1220 938] off

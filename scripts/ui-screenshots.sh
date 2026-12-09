@@ -28,6 +28,39 @@ wait_idle() {
   done
   echo "machine did not become Idle" >&2; return 1
 }
+# Prints the machine's resting state: "busy" while a job is being sent
+# (job states are lower case) or the controller is not Idle or Alarm.
+rest_state() {
+  s=$("$bin/xsender" --compact status)
+  case $s in
+    *'"state":"running"'* | *'"state":"paused"'* | *'"state":"stopping"'*) echo busy ;;
+    *'"state":"Idle"'*) echo Idle ;;
+    *'"state":"Alarm"'*) echo Alarm ;;
+    *) echo busy ;;
+  esac
+}
+# Waits up to 60 s until no job is being sent and the controller has stayed
+# Idle or in Alarm for 2 s, and prints which. A stopped job can report Idle,
+# then drain its last moves and end in a reset alarm.
+wait_settled() {
+  i=0; same=0; last=
+  while [ $i -lt 120 ]; do
+    now=$(rest_state)
+    if [ "$now" != busy ] && [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; fi
+    if [ $same -ge 4 ]; then echo "$now"; return 0; fi
+    last=$now; sleep 0.5; i=$((i + 1))
+  done
+  echo "machine did not settle" >&2; return 1
+}
+# Waits up to 30 s for alarm `$1`.
+wait_alarm() {
+  i=0
+  while [ $i -lt 60 ]; do
+    "$bin/xsender" --compact status | grep -q "\"alarm\":{\"code\":$1," && return 0
+    sleep 0.5; i=$((i + 1))
+  done
+  echo "no alarm $1" >&2; return 1
+}
 
 # The simulator falls far behind real time on short moves and goes quiet for
 # seconds; real boards answer within milliseconds.
@@ -48,9 +81,6 @@ G90'
 x macro_save name="Go to safe height" gcode='G53 G0 Z-1'
 
 shot() { "$bin/xsender-ui" --screenshot "$out/$1.png" --after "${3:-4}" --tab "$2" --size 1600x1000; }
-# The daemon keeps only the settings core knows, so the density comes from
-# the window's own override, not from ui_density.
-shot_shop_floor() { XSENDER_UI_DENSITY=shop_floor "$bin/xsender-ui" --screenshot "$out/$1.png" --after "${3:-4}" --tab "$2" --size 1600x1000; }
 
 shot 01-loaded control
 # The simulator locks up on tball.gcode near line 121 (it falls behind real
@@ -102,16 +132,23 @@ x file_load path="$work/rot.nc"
 # Look for the next shots: light or dark theme, set before each.
 look() { x config_set patch.ui_light="$1"; }
 run_star() { x file_load path="$root/docs/samples/star.nc"; wait_idle; x job_run; sleep 1.5; }
-stop_job() { x job_stop || true; wait_idle; }
+stop_job() { x job_stop || true; wait_settled >/dev/null; }
 
-# Shop floor density while a job runs (gloves, distance).
+# Shop floor density while a job runs (gloves, distance), saved like any
+# other setting.
 look false
+x config_set patch.ui_density=shop_floor
 run_star
-shot_shop_floor 13-shop-floor control 3
-stop_job
-# An alarm: a move past the soft limits ($20=1) stops with Alarm 2.
+shot 13-shop-floor control 3
+x config_set patch.ui_density=comfortable
+# An alarm: a move past the soft limits ($20=1) stops with Alarm 2. The
+# stop above may end in a reset alarm (3); start from a clean, homed machine.
+x job_stop || true
+if [ "$(wait_settled)" = Alarm ]; then x unlock || true; fi
+x home
+wait_settled >/dev/null
 x console_send line='G53 G0 X-5000' || true
-sleep 2
+wait_alarm 2
 shot 14-alarm control 3
 x unlock || true
 x home || true

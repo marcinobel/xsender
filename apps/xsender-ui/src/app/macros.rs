@@ -54,15 +54,15 @@ impl App {
         ui.horizontal(|ui| {
             section(ui, "Macros");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui_kit::btn_sm(ui, "Export…", true).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-macros.json").save_file() {
-                        self.be.call_toast("macro_export", json!({ "path": p.to_string_lossy() }), "Macros saved");
-                    }
+                if ui_kit::btn_sm(ui, "Export…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-macros.json").save_file()
+                {
+                    self.be.call_toast("macro_export", json!({ "path": p.to_string_lossy() }), "Macros saved");
                 }
-                if ui_kit::btn_sm(ui, "Import…", true).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Macros", &["json"]).pick_file() {
-                        self.be.call_then("macro_import", json!({ "path": p.to_string_lossy() }), None, Some(refresh));
-                    }
+                if ui_kit::btn_sm(ui, "Import…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Macros", &["json"]).pick_file()
+                {
+                    self.be.call_then("macro_import", json!({ "path": p.to_string_lossy() }), None, Some(refresh));
                 }
             });
         });

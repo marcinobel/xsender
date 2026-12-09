@@ -118,6 +118,10 @@ pub struct ProbeConfig {
     pub xy_clearance: f64,
     /// How far below the plate top to drop for XY probing (mm).
     pub xy_depth: f64,
+    /// Stock corner last picked in the window's Probe tab, so it opens on
+    /// the same corner. The `probe` operation takes its corner from its own
+    /// arguments, not from here.
+    pub corner: crate::generators::Corner,
 }
 
 impl Default for ProbeConfig {
@@ -137,6 +141,7 @@ impl Default for ProbeConfig {
             retract: 2.0,
             xy_clearance: 15.0,
             xy_depth: 5.0,
+            corner: crate::generators::Corner::default(),
         }
     }
 }
@@ -209,16 +214,24 @@ pub struct Config {
     pub ask_on_exit: bool,
     /// Keep the screen awake while a job runs.
     pub keep_awake: bool,
-    /// No animations.
-    pub reduce_motion: bool,
+    /// No animations. `None` until the person picks: the window then follows
+    /// the operating system's setting and saves it once.
+    pub reduce_motion: Option<bool>,
     /// Screen reader: announce job progress every N percent (0 = off).
     pub announce_step: u32,
     /// Window layout: "auto" (narrow windows stack the panels), "wide" or "narrow".
     pub ui_layout: String,
+    /// Window density: "comfortable" or "shop_floor" (bigger targets for
+    /// gloves and reading from a distance).
+    pub ui_density: String,
+    /// The program card's big progress view (percent and time left) is open.
+    pub big_progress: bool,
     /// Single cues switched off: job_done, alarm, tool_change, probe_ok.
     pub sounds_off: Vec<String>,
-    /// 3D view: light colours.
+    /// 3D view: light colours (older switch; `vis_background` wins when set).
     pub vis_light_theme: bool,
+    /// 3D view background: "follow" (the window look), "dark" or "light".
+    pub vis_background: String,
     /// 3D view: hide lines already cut.
     pub vis_hide_done: bool,
     /// 3D view: a colour for each tool.
@@ -292,11 +305,14 @@ impl Default for Config {
             ui_scale: 1.0,
             ask_on_exit: true,
             keep_awake: true,
-            reduce_motion: false,
+            reduce_motion: None,
             announce_step: 10,
             ui_layout: "auto".into(),
+            ui_density: "comfortable".into(),
+            big_progress: false,
             sounds_off: vec![],
             vis_light_theme: false,
+            vis_background: "follow".into(),
             vis_hide_done: false,
             vis_tool_colours: true,
             vis_light_level: "light".into(),
@@ -759,5 +775,37 @@ impl ToolChangeConfig {
             (_, false) => ToolChangeMode::Pause,
             (_, true) => ToolChangeMode::PauseAndSend,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generators::Corner;
+
+    /// The window's own settings survive the settings file (TOML), set and
+    /// unset: an unset "reduce motion" stays unset, so the window can still
+    /// follow the operating system.
+    #[test]
+    fn window_settings_survive_the_settings_file() {
+        let fresh = Config::default();
+        let back: Config = toml::from_str(&toml::to_string_pretty(&fresh).unwrap()).unwrap();
+        assert_eq!(back.reduce_motion, None);
+        assert_eq!((back.ui_density.as_str(), back.vis_background.as_str(), back.big_progress), ("comfortable", "follow", false));
+        assert_eq!(back.probe.corner, Corner::FrontLeft);
+
+        let set = Config {
+            ui_density: "shop_floor".into(),
+            vis_background: "light".into(),
+            reduce_motion: Some(false),
+            big_progress: true,
+            probe: ProbeConfig { corner: Corner::BackRight, ..ProbeConfig::default() },
+            ..Config::default()
+        };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+        // A settings file from before these fields still loads, with defaults.
+        let old: Config = toml::from_str("ui_light = true\n[probe]\nz_thickness = 12.0\n").unwrap();
+        assert_eq!((old.ui_density.as_str(), old.reduce_motion, old.probe.corner, old.probe.z_thickness), ("comfortable", None, Corner::FrontLeft, 12.0));
     }
 }

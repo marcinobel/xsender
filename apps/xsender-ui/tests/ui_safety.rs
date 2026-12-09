@@ -12,6 +12,7 @@ use egui_kittest::Harness;
 use serde_json::{json, Value};
 use xsender_core::state::{JobState, MachineState, PauseReason};
 use xsender_ui::app::{App, Tab};
+use xsender_ui::viewport::View;
 
 const GCODE: &str = "G21 G90\nG54\nM3 S12000\nG0 X1 Y1\nG1 X10 F300\nM30";
 
@@ -241,10 +242,8 @@ fn hold_key_works_while_typing_and_with_shortcuts_off() {
     field.focus();
     field.type_text("G0");
     h.run_steps(2);
-    // An everyday shortcut is text while typing …
-    chord(&mut h, Modifiers::SHIFT, Key::Q);
-    assert!(calls(&h, "zero").is_empty());
-    // … but Hold with a modifier always works.
+    // Hold with a modifier always works while typing (everyday keys wait:
+    // `everyday_shortcuts_wait_while_typing`).
     chord(&mut h, Modifiers::CTRL, Key::Num8);
     assert_eq!(calls(&h, "feed_hold").len(), 1);
     // Where Ctrl is the command key (Windows, Linux), Ctrl+X is "cut" in
@@ -259,46 +258,126 @@ fn hold_key_works_while_typing_and_with_shortcuts_off() {
     assert_eq!(calls(&h, "soft_reset").len(), 1);
 }
 
-#[test]
-fn safety_keys_work_before_the_settings_load() {
-    let mut h = harness(Tab::Control, status(&running()));
-    {
-        let mut s = h.state().be.shared.lock().unwrap();
-        s.slots.remove("config");
-        s.slots.remove("canned:config_get");
+/// Shift+Q (zero X), Shift+A (go to X0), Shift+B (3D view) and Shift+Right
+/// (jog X+): everyday keys. On an idle machine nothing else refuses them,
+/// so only the rule under test can.
+fn everyday_keys(h: &mut Harness<'static, App>) {
+    for key in [Key::Q, Key::A, Key::B, Key::ArrowRight] {
+        chord(h, Modifiers::SHIFT, key);
     }
-    h.run_steps(2);
-    chord(&mut h, Modifiers::CTRL, Key::X);
-    assert_eq!(calls(&h, "soft_reset").len(), 1);
-    // Everyday shortcuts wait for the settings.
-    chord(&mut h, Modifiers::SHIFT, Key::B);
-    chord(&mut h, Modifiers::SHIFT, Key::A);
-    assert!(calls(&h, "goto_zero").is_empty());
+}
+
+fn everyday_keys_did_nothing(h: &Harness<'static, App>, why: &str) {
+    for op in ["zero", "goto_zero", "jog"] {
+        assert!(calls(h, op).is_empty(), "{why}: no {op}");
+    }
+    assert_eq!(h.state().viewport().current, View::Top, "{why}: the view stays");
+}
+
+fn everyday_keys_ran(h: &Harness<'static, App>) {
+    assert_eq!(calls(h, "zero"), vec![json!({ "axes": "X" })]);
+    assert_eq!(calls(h, "goto_zero"), vec![json!({ "axes": "X" })]);
+    assert_eq!(calls(h, "jog").len(), 1);
+    assert_eq!(h.state().viewport().current, View::Iso);
 }
 
 #[test]
-fn zero_x_can_be_undone_and_zero_all_asks_first() {
+fn everyday_shortcuts_wait_while_typing() {
+    let mut h = loaded(Tab::Control, &machine("Idle"), fits());
+    h.state_mut().run_action("view_top", &None, None);
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    field.type_text("G0");
+    h.run_steps(2);
+    everyday_keys(&mut h);
+    everyday_keys_did_nothing(&h, "typing");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Console command").value().as_deref(), Some("G0"), "the line is kept");
+    // Positive control: out of the text box, the same keys run.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    everyday_keys(&mut h);
+    everyday_keys_ran(&h);
+}
+
+#[test]
+fn safety_keys_work_before_the_settings_load() {
+    let mut h = loaded(Tab::Control, &machine("Idle"), fits());
+    h.state_mut().run_action("view_top", &None, None);
+    let cfg = {
+        let mut s = h.state().be.shared.lock().unwrap();
+        s.slots.remove("canned:config_get");
+        s.slots.remove("config").unwrap()
+    };
+    h.run_steps(2);
+    chord(&mut h, Modifiers::CTRL, Key::X);
+    assert_eq!(calls(&h, "soft_reset"), vec![json!({})]);
+    // Everyday shortcuts wait for the settings …
+    everyday_keys(&mut h);
+    everyday_keys_did_nothing(&h, "settings not loaded");
+    // … and run once they are in (positive control).
+    h.state().be.shared.lock().unwrap().slots.insert("config".into(), cfg);
+    h.run_steps(2);
+    everyday_keys(&mut h);
+    everyday_keys_ran(&h);
+}
+
+#[test]
+fn space_and_escape_while_typing_leave_the_job_alone() {
+    for (name, m) in [("running", running()), ("paused", paused(PauseReason::User))] {
+        let mut h = loaded(Tab::Control, &m, fits());
+        let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+        field.focus();
+        field.type_text("G0 X10");
+        h.run_steps(2);
+        // A space in the line, as the keyboard gives it: the key and its text.
+        h.key_press(Key::Space);
+        h.get_by_role_and_label(Role::TextInput, "Console command").type_text(" ");
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Console command").value().as_deref(), Some("G0 X10 "), "{name}: the space is text");
+        // Escape leaves the line; it is not the first of the two stop presses.
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        for op in ["job_pause", "job_resume", "job_stop", "cycle_start", "feed_hold"] {
+            assert!(calls(&h, op).is_empty(), "{name}: no {op} from typing");
+        }
+        assert!(h.query_by_label("Press Escape again to stop the job").is_none(), "{name}: the Escape belonged to the text box");
+        assert!(h.query_by_label_contains("Space only pauses").is_none(), "{name}: the Space belonged to the text box");
+        // Positive control: out of the line, Space is the pause key.
+        h.key_press(Key::Space);
+        h.run_steps(3);
+        if name == "running" {
+            assert_eq!(calls(&h, "job_pause"), vec![json!({})], "Space pauses the running job");
+        } else {
+            h.get_by_label_contains("Space only pauses");
+            assert!(calls(&h, "job_resume").is_empty());
+        }
+    }
+}
+
+#[test]
+fn zero_all_asks_first_and_undo_restores_every_axis() {
     let mut m = machine("Idle");
     m.status.wpos = [-12.4, 3.0, 1.5];
     // As the controller reports it: work = machine − offset.
     m.status.mpos = [10.0, 20.0, 5.0];
     m.status.wco = [22.4, 17.0, 3.5];
     let mut h = harness(Tab::Control, status(&m));
-    h.get_by_label("Set X zero").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "zero"), json!({ "axes": "X" }));
-    h.get_by_label("X zeroed (was −12.400)");
-    h.get_by_label("Undo").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "set_position"), json!({ "x": -12.4 }));
-
     h.get_by_label("Zero all").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "zero").len(), 1, "nothing until confirmed");
+    assert!(calls(&h, "zero").is_empty(), "nothing until confirmed");
     h.get_by_label("Yes, set zero").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "zero"), json!({}));
+    assert_eq!(calls(&h, "zero"), vec![json!({})]);
+    // The daemon zeroes X, Y and Z: each offset becomes the machine position.
+    let mut zeroed = m.clone();
+    zeroed.status.wco = m.status.mpos;
+    zeroed.status.wpos = [0.0; 3];
+    set_status(&mut h, status(&zeroed));
     h.get_by_label("X, Y and Z zeroed (was −12.400, 3.000, 1.500)");
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    // All three old offsets come back, in one call.
+    assert_eq!(calls(&h, "set_position"), vec![json!({ "x": -12.4, "y": 3.0, "z": 1.5 })]);
 }
 
 #[test]
@@ -319,6 +398,28 @@ fn a_blocking_fit_check_disables_run_and_says_why() {
     h.get_by_label("Open Safety settings").click();
     h.run_steps(2);
     assert_eq!(h.state().tab(), Tab::Settings);
+}
+
+#[test]
+fn run_key_runs_a_program_that_fits() {
+    // Positive control for the refusal above: a clean fit check runs.
+    let mut h = loaded(Tab::Control, &machine("Idle"), fits());
+    chord(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert_eq!(calls(&h, "job_run"), vec![json!({ "start_line": null })]);
+    // Warnings alone do not stop the run.
+    let dry = json!({ "ok": true, "blocking": [], "warnings": [{ "id": "no_spindle", "message": "The program cuts but never turns the spindle on" }] });
+    let mut h = loaded(Tab::Control, &machine("Idle"), dry);
+    assert!(!disabled(&h, "Run"));
+    chord(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert_eq!(calls(&h, "job_run"), vec![json!({ "start_line": null })]);
+    // Typing in the console, Shift+Enter is not the run key.
+    let mut h = loaded(Tab::Control, &machine("Idle"), fits());
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    field.type_text("$G");
+    h.run_steps(2);
+    chord(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert!(calls(&h, "job_run").is_empty(), "no run while typing");
 }
 
 #[test]
@@ -347,6 +448,61 @@ fn console_asks_before_sending_motion_during_a_job() {
     h.get_by_label("Send").click();
     h.run_steps(2);
     assert_eq!(last(&h, "console_send"), json!({ "line": "$G" }));
+}
+
+/// Types `line` into the console and presses Send.
+fn send_line(h: &mut Harness<'static, App>, line: &str) {
+    let field = h.get_by_role_and_label(Role::TextInput, "Console command");
+    field.focus();
+    field.type_text(line);
+    h.run_steps(2);
+    h.get_by_label("Send").click();
+    h.run_steps(2);
+}
+
+#[test]
+fn console_lines_that_change_the_machine_ask_during_a_job() {
+    // (line, asks first)
+    let lines = [
+        ("G0 X10", true),
+        ("g0 x10", true),
+        ("G1 X5 F100", true),
+        ("G91", true),
+        ("G28", true),
+        ("M3 S1000", true),
+        ("$H", true),
+        ("$J=G91 X1 F100", true),
+        ("$X", true),
+        ("x100", true),
+        ("$G", false),
+        ("$$", false),
+        ("?", false),
+        ("$#", false),
+    ];
+    for m in [running(), paused(PauseReason::User)] {
+        let state = format!("{:?}", m.job.state);
+        let mut h = loaded(Tab::Control, &m, fits());
+        for (line, asks) in lines {
+            clear(&h);
+            send_line(&mut h, line);
+            if !asks {
+                assert_eq!(calls(&h, "console_send"), vec![json!({ "line": line })], "{state}: {line} goes straight through");
+                continue;
+            }
+            assert!(calls(&h, "console_send").is_empty(), "{state}: {line} waits for an answer");
+            h.get_by_label(&format!("Send {line} now?"));
+            // Cancel sends nothing and closes the question …
+            h.get_by_label("Don't send").click();
+            h.run_steps(2);
+            assert!(calls(&h, "console_send").is_empty(), "{state}: {line} cancelled");
+            assert!(h.query_by_label(&format!("Send {line} now?")).is_none());
+            // … Send anyway sends it as typed, once.
+            send_line(&mut h, line);
+            h.get_by_label("Send anyway").click();
+            h.run_steps(2);
+            assert_eq!(calls(&h, "console_send"), vec![json!({ "line": line })], "{state}: {line} sent after the answer");
+        }
+    }
 }
 
 #[test]
@@ -409,14 +565,16 @@ fn jog_request() -> Value {
 fn stops_work_over(h: &mut Harness<'static, App>, bar: &str, title: &str, job: bool) {
     assert!(h.get_all_by_label(title).count() >= 1, "the dialog {title:?} is open");
     clear(h);
+    live_button(h, bar, "Stop now");
     if job {
+        live_button(h, bar, "Stop job");
         get_within(h, bar, "Stop job").click();
         h.run_steps(2);
-        assert_eq!(calls(h, "job_stop").len(), 1, "{title}: Stop job under the dialog (UX-02)");
+        assert_eq!(calls(h, "job_stop"), vec![json!({})], "{title}: Stop job under the dialog (UX-02)");
     }
     get_within(h, bar, "Stop now").click();
     h.run_steps(2);
-    assert_eq!(calls(h, "soft_reset").len(), 1, "{title}: Stop now under the dialog (UX-02)");
+    assert_eq!(calls(h, "soft_reset"), vec![json!({})], "{title}: Stop now under the dialog (UX-02)");
 }
 
 #[test]

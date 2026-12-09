@@ -249,10 +249,10 @@ impl App {
         }));
         section(ui, "Diagnostics");
         ui.label(RichText::new("Saves one ZIP file with a plain report, firmware settings, recent alarms, the console and the loaded program. Send it to whoever helps you.").small().color(T.dim));
-        if btn(ui, "Save diagnostics…", true) {
-            if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-diagnostics.zip").save_file() {
-                self.be.call_toast("diagnostics", json!({ "path": p.to_string_lossy() }), "Diagnostics saved");
-            }
+        if btn(ui, "Save diagnostics…", true)
+            && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-diagnostics.zip").save_file()
+        {
+            self.be.call_toast("diagnostics", json!({ "path": p.to_string_lossy() }), "Diagnostics saved");
         }
     }
 }

@@ -51,21 +51,6 @@ fn changes_machine(line: &str) -> bool {
     !READ_ONLY.contains(&l.as_str())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::changes_machine;
-
-    #[test]
-    fn only_read_only_reports_skip_the_question() {
-        for l in ["?", "$G", "$#", "$I", "$$", " $g "] {
-            assert!(!changes_machine(l), "{l}");
-        }
-        for l in ["X100", "N10 G0 X5", "(c) G0 Z-5", "S12000", "T2", "G10 L20 P0 X0", "$X", "$H", "M3", "G0 X1", "$100=80", "z-5"] {
-            assert!(changes_machine(l), "{l}");
-        }
-    }
-}
-
 impl App {
     pub(super) fn console_card(&mut self, ctx: &egui::Context, _full: Rect, m: &Option<MachineState>) {
         let idle = ConsoleGate::of(m.as_ref());
@@ -282,6 +267,21 @@ impl App {
                     }
                 }
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes_machine;
+
+    #[test]
+    fn only_read_only_reports_skip_the_question() {
+        for l in ["?", "$G", "$#", "$I", "$$", " $g "] {
+            assert!(!changes_machine(l), "{l}");
+        }
+        for l in ["X100", "N10 G0 X5", "(c) G0 Z-5", "S12000", "T2", "G10 L20 P0 X0", "$X", "$H", "M3", "G0 X1", "$100=80", "z-5"] {
+            assert!(changes_machine(l), "{l}");
         }
     }
 }

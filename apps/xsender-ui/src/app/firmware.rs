@@ -47,17 +47,17 @@ impl App {
             if btn(ui, "Reload", true) {
                 self.be.fetch("settings", "settings_list", json!({}));
             }
-            if btn(ui, "Export…", true) {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("firmware-settings.txt").save_file() {
-                    self.be.call_toast("settings_export", json!({ "path": p.to_string_lossy() }), "Settings saved to a file");
-                }
+            if btn(ui, "Export…", true)
+                && let Some(p) = rfd::FileDialog::new().set_file_name("firmware-settings.txt").save_file()
+            {
+                self.be.call_toast("settings_export", json!({ "path": p.to_string_lossy() }), "Settings saved to a file");
             }
-            if gated_btn(ui, "Import…", &write).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file() {
-                    self.be.call_then("settings_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut Shared, _: &Value| {
-                        s.slots.remove("settings");
-                    }));
-                }
+            if gated_btn(ui, "Import…", &write).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file()
+            {
+                self.be.call_then("settings_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut Shared, _: &Value| {
+                    s.slots.remove("settings");
+                }));
             }
             if btn(ui, "New snapshot", true) {
                 self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
@@ -164,7 +164,7 @@ impl App {
 
     /// Leaving the firmware page with changes not applied asks first.
     pub(super) fn leave_settings_guard(&mut self, ctx: &egui::Context) {
-        let Some(next) = self.leave_to.clone() else { return };
+        let Some(next) = self.leave_to else { return };
         let n = self.settings_pending.len();
         let write = self.frame_machine.as_ref().map(gate::machine_quiet).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
         egui::Modal::new(egui::Id::unique("unsaved_settings")).show(ctx, |ui| {
@@ -173,11 +173,11 @@ impl App {
             ui.horizontal(|ui| {
                 if gated_btn(ui, "Apply and leave", &write).clicked() {
                     self.apply_pending();
-                    self.go(next.clone());
+                    self.go(next);
                 }
                 if btn(ui, "Discard and leave", true) {
                     self.settings_pending.clear();
-                    self.go(next.clone());
+                    self.go(next);
                 }
                 if btn(ui, "Stay", true) {
                     self.leave_to = None;

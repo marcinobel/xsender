@@ -3,12 +3,14 @@
 //! The headless harness has no GPU renderer (the `egui_kittest` `snapshot`
 //! and `wgpu` features are not enabled), so these are structural snapshots:
 //! for each scene the test checks the layout rules that must always hold
-//! (safety actions present, cards apart, nothing clipped) and compares a text
-//! snapshot – every interactive control with its role, name and rounded
-//! rect, plus the state rail colour – against `tests/snapshots/<scene>.txt`.
+//! (the safety actions are live buttons in the window, cards apart, nothing
+//! clipped) and compares a text snapshot – every interactive control with its
+//! role, name, rounded rect, and whether it is off, checked or set to a value,
+//! plus the state rail colour – against `tests/snapshots/<scene>.txt`.
 //!
-//! A missing snapshot is written on the first run. To accept a deliberate
-//! change, run with `UPDATE_SNAPSHOTS=1` and review the diff.
+//! A missing snapshot is written on the first run, except under CI (`CI`
+//! set), where it fails. To accept a deliberate change, run with
+//! `UPDATE_SNAPSHOTS=1` and review the diff.
 
 mod common;
 use common::*;
@@ -63,12 +65,11 @@ fn shop_floor() -> Value {
     json!({ "ui_light": false, "ui_density": "shop_floor" })
 }
 
-const SCENES: [Scene; 7] = [
+const SCENES: [Scene; 6] = [
     Scene { name: "control_dark", tab: Tab::Control, machine: idle, config: dark, page: None },
     Scene { name: "control_light", tab: Tab::Control, machine: idle, config: light, page: None },
     Scene { name: "running_dark", tab: Tab::Control, machine: running, config: dark, page: None },
     Scene { name: "paused_toolchange", tab: Tab::Control, machine: paused_toolchange, config: dark, page: None },
-    Scene { name: "narrow_running", tab: Tab::Control, machine: running, config: dark, page: None },
     Scene { name: "settings_safety", tab: Tab::Settings, machine: idle, config: dark, page: Some("Safety") },
     Scene { name: "shop_floor", tab: Tab::Control, machine: running, config: shop_floor, page: None },
 ];
@@ -92,12 +93,20 @@ fn render(scene: &Scene, w: f32, hh: f32) -> H {
 fn check_rules(h: &H, scene: &Scene, w: f32, hh: f32) {
     let at = format!("{} at {w}×{hh}", scene.name);
     let m = (scene.machine)();
-    // Hold/Resume and a Stop are always there.
-    assert!(h.query_all_by_label("Stop now").count() >= 1, "{at}: no Stop now");
-    assert!(h.query_all_by_label("Hold").count() + h.query_all_by_label("Resume").count() + h.query_all_by_label("Continue job").count() >= 1, "{at}: no Hold or Resume");
+    // The safety cluster: Stop now (and Stop job during a job) are live
+    // buttons inside the window; Hold, Resume or Continue job is a button
+    // there too (Continue job may wait for the tool-change steps).
+    let bar = if h.state().layout_rects().action_bar.is_positive() { "Safety actions" } else { "Top bar" };
+    live_button(h, bar, "Stop now");
     if matches!(m.job.state, JobState::Running | JobState::Paused) {
-        assert!(h.query_all_by_label("Stop job").count() >= 1, "{at}: no Stop job while a job is active");
+        live_button(h, bar, "Stop job");
     }
+    let area = rect_of(h, bar);
+    let go_on = h
+        .query_all_by(|n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::Button && matches!(n.label().as_deref(), Some("Hold" | "Resume" | "Continue job")))
+        .filter(|n| area.contains_rect(n.rect()))
+        .count();
+    assert_eq!(go_on, 1, "{at}: one Hold, Resume or Continue job button in {bar}");
     // Cards never overlap and nothing sticks out of the machine card.
     assert_no_overlap(&h.state().layout_rects().solid());
     let clipped = clipped_within_card(h);
@@ -122,8 +131,27 @@ fn clipped_within_card(h: &H) -> Vec<String> {
     .collect()
 }
 
-/// Interactive controls (role, name, rect rounded to 2 px) and the rail
-/// colour, one per line in reading order.
+/// What a control's state adds to its line: ` off` when disabled, its
+/// check or selection (` on` / ` not on` / ` mixed`), and its number value.
+fn state_text(a: &egui_kittest::kittest::AccessKitNode<'_>) -> String {
+    let mut t = String::new();
+    if a.is_disabled() {
+        t.push_str(" off");
+    }
+    match a.toggled() {
+        Some(egui::accesskit::Toggled::True) => t.push_str(" on"),
+        Some(egui::accesskit::Toggled::False) => t.push_str(" not on"),
+        Some(egui::accesskit::Toggled::Mixed) => t.push_str(" mixed"),
+        None => {}
+    }
+    if let Some(v) = a.numeric_value() {
+        t.push_str(&format!(" value={v}"));
+    }
+    t
+}
+
+/// Interactive controls (role, name, rect rounded to 2 px, state) and the
+/// rail colour, one per line in reading order.
 fn snapshot_text(h: &H) -> String {
     use Role::*;
     let interactive = |r: Role| matches!(r, Button | CheckBox | TextInput | SpinButton | ComboBox | Tab | Slider | RadioButton);
@@ -133,13 +161,14 @@ fn snapshot_text(h: &H) -> String {
         let a = n.accesskit_node();
         let r = n.rect();
         out.push_str(&format!(
-            "{:?} {:?} [{} {} {} {}]\n",
+            "{:?} {:?} [{} {} {} {}]{}\n",
             a.role(),
             a.label().unwrap_or_default(),
             round(r.min.x),
             round(r.min.y),
             round(r.max.x),
-            round(r.max.y)
+            round(r.max.y),
+            state_text(&a)
         ));
     }
     out
@@ -149,12 +178,15 @@ fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("snapshots").join(format!("{name}.txt"))
 }
 
-/// Compares with the stored snapshot; writes it when missing or when
-/// `UPDATE_SNAPSHOTS` is set.
+/// Compares with the stored snapshot; writes it when `UPDATE_SNAPSHOTS` is
+/// set, or when it is missing outside CI. Under CI a missing or unreadable
+/// snapshot fails: a fresh checkout must not pass by writing its own.
 fn compare(name: &str, got: &str) {
     let path = snapshot_path(name);
     let update = std::env::var_os("UPDATE_SNAPSHOTS").is_some();
+    let ci = std::env::var_os("CI").is_some();
     match std::fs::read_to_string(&path) {
+        Err(e) if ci && !update => panic!("{name}: no stored snapshot at {} ({e}). Run with UPDATE_SNAPSHOTS=1 outside CI, review it and commit it", path.display()),
         Ok(want) if !update => {
             if want != got {
                 let first = want.lines().zip(got.lines()).enumerate().find(|(_, (a, b))| a != b);
@@ -176,10 +208,6 @@ fn compare(name: &str, got: &str) {
 fn run_scene(name: &str) {
     let scene = SCENES.iter().find(|s| s.name == name).expect("scene");
     for (w, hh) in SIZES {
-        // The narrow scene is about the stacked layout only.
-        if scene.name == "narrow_running" && w > 1000.0 {
-            continue;
-        }
         let h = render(scene, w, hh);
         check_rules(&h, scene, w, hh);
         compare(&format!("{}_{}x{}", scene.name, w as u32, hh as u32), &snapshot_text(&h));
@@ -209,11 +237,6 @@ fn paused_toolchange_scene() {
 }
 
 #[test]
-fn narrow_running() {
-    run_scene("narrow_running");
-}
-
-#[test]
 fn settings_safety() {
     run_scene("settings_safety");
 }
@@ -228,7 +251,7 @@ fn shop_floor_scene() {
 fn snapshot_text_is_stable_between_renders() {
     // Two renders of the same scene give the same text, so the stored
     // snapshots only change when the screen does.
-    let scene = &SCENES[2];
+    let scene = SCENES.iter().find(|s| s.name == "running_dark").expect("scene");
     let a = snapshot_text(&render(scene, 1600.0, 1000.0));
     let b = snapshot_text(&render(scene, 1600.0, 1000.0));
     assert_eq!(a, b);

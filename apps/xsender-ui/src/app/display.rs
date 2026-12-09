@@ -47,15 +47,16 @@ impl ViewBackground {
         }
     }
 
-    /// Reads `vis_background`; without it, the older `vis_light_theme`
-    /// switch still picks Light.
+    /// Reads `vis_background`. The daemon fills in "follow" when it was never
+    /// picked, so the older `vis_light_theme` switch from a settings file
+    /// written before it still picks Light there; picking a background
+    /// clears that switch (see `view_background_picker`).
     pub fn from_cfg(c: &Value) -> ViewBackground {
         match c["vis_background"].as_str() {
             Some("dark") => ViewBackground::Dark,
             Some("light") => ViewBackground::Light,
-            Some(_) => ViewBackground::Follow,
-            None if c["vis_light_theme"].as_bool() == Some(true) => ViewBackground::Light,
-            None => ViewBackground::Follow,
+            _ if c["vis_light_theme"].as_bool() == Some(true) => ViewBackground::Light,
+            _ => ViewBackground::Follow,
         }
     }
 
@@ -198,11 +199,11 @@ impl App {
         }
 
         // Ask before the window closes.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.display.close_ok {
-            if c["ask_on_exit"].as_bool().unwrap_or(true) || job_active(m) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.display.close_ask = true;
-            }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.display.close_ok
+            && (c["ask_on_exit"].as_bool().unwrap_or(true) || job_active(m))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.display.close_ask = true;
         }
         if self.display.close_ask {
             egui::Modal::new(egui::Id::unique("close_ask")).show(ctx, |ui| {
@@ -282,7 +283,8 @@ impl App {
                 // next to the window look choice.
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), bg == v, format!("3D background: {t}")));
                 if r.on_hover_text("Background of the 3D view. Default: Follow window").clicked() {
-                    self.cfg_set(json!({ "vis_background": v.key() }));
+                    // The older switch would otherwise turn Follow back into Light.
+                    self.cfg_set(json!({ "vis_background": v.key(), "vis_light_theme": false }));
                 }
             }
         });

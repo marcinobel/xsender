@@ -9,11 +9,36 @@ use xsender_ui::app::Tab;
 
 #[test]
 fn state_chip_names_every_controller_state() {
+    use egui::accesskit::Role;
     let mut h = harness(Tab::Control, status(&machine("Idle")));
-    for st in ["Run", "Hold", "Jog", "Check", "Home", "Sleep", "Tool", "Door", "Idle"] {
+    // (controller state, the chip's exact words)
+    for (st, want) in [
+        ("Run", "Running"),
+        ("Hold", "Hold"),
+        ("Jog", "Jogging"),
+        ("Check", "Check"),
+        ("Home", "Homing"),
+        ("Sleep", "Sleep"),
+        ("Tool", "Tool"),
+        ("Door", "Door open"),
+        ("Alarm", "Alarm"),
+        ("Idle", "Idle"),
+    ] {
         set_status(&mut h, status(&machine(st)));
-        assert!(h.get_all_by_label(st).count() >= 1, "{st}");
+        // One state chip in the top bar, and it reads exactly this.
+        let bar = rect_of(&h, "Top bar");
+        let chips: Vec<String> = h
+            .query_all_by_role(Role::Status)
+            .filter(|n| bar.contains_rect(n.rect()))
+            .map(|n| n.accesskit_node().label().unwrap_or_default())
+            .collect();
+        assert_eq!(chips, vec![want.to_string()], "{st}");
     }
+    // An alarm with its code and title.
+    let mut m = machine("Alarm");
+    m.alarm = Some(AlarmInfo { code: 1, title: "Hard limit".into(), help: String::new() });
+    set_status(&mut h, status(&m));
+    h.get_by_role_and_label(Role::Status, "Alarm 1 · Hard limit");
 }
 
 #[test]
@@ -26,7 +51,7 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     // A limit alarm: the banner's one next step unlocks and slows jogging.
     h.get_by_label("Unlock and jog away").click();
     h.run_steps(2);
-    last(&h, "unlock");
+    assert_eq!(calls(&h, "unlock"), vec![json!({})]);
     // Unlocked: the next steps stay up until the machine homes.
     let mut idle = machine("Idle");
     idle.status.homed = false;
@@ -50,7 +75,7 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     assert!(h.query_by_label("Unlock").is_none());
     h.get_by_label("Home").click();
     h.run_steps(2);
-    last(&h, "home");
+    assert_eq!(calls(&h, "home"), vec![json!({})], "home all axes");
 }
 
 #[test]

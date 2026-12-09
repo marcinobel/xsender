@@ -163,6 +163,46 @@ fn zero_asks_first_when_that_option_is_on() {
 }
 
 #[test]
+fn confirm_zero_covers_the_zero_keys_and_cancel_sends_nothing() {
+    let mut h = harness(Tab::Control, status(&at([1.0, 2.0, 3.0], [-1.0, -2.0, -3.0])));
+    patch_config(&mut h, json!({ "confirm_zero": true }));
+    // The zero key asks like the button does …
+    chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Q);
+    assert!(calls(&h, "zero").is_empty(), "no zero before the person agrees");
+    h.get_by_label_contains("The current position becomes 0 for X.");
+    // … Cancel closes the question and sends nothing …
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(calls(&h, "zero").is_empty());
+    assert!(h.query_by_label("Yes, set zero").is_none());
+    // … and Yes zeroes that one axis.
+    chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Q);
+    h.get_by_label("Yes, set zero").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "zero"), vec![json!({ "axes": "X" })]);
+}
+
+#[test]
+fn zero_undo_restores_y_and_z_too() {
+    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
+    for (i, button, axis, was) in [(1, "Set Y zero", "y", 3.0), (2, "Set Z zero", "z", 1.5)] {
+        let mut h = harness(Tab::Control, status(&m));
+        h.get_by_label(button).click();
+        h.run_steps(2);
+        assert_eq!(calls(&h, "zero"), vec![json!({ "axes": axis.to_uppercase() })]);
+        // The daemon zeroes the axis: its offset becomes the machine position.
+        let mut zeroed = m.clone();
+        zeroed.status.wco[i] = m.status.mpos[i];
+        zeroed.status.wpos[i] = 0.0;
+        set_status(&mut h, status(&zeroed));
+        h.get_by_label(&format!("{} zeroed (was {was:.3})", axis.to_uppercase()));
+        h.get_by_label("Undo").click();
+        h.run_steps(2);
+        assert_eq!(calls(&h, "set_position"), vec![json!({ axis: was })], "{axis}: only that axis comes back");
+    }
+}
+
+#[test]
 fn goto_dialog_sends_absolute_and_relative_moves() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
     h.get_by_label("Go to…").click();

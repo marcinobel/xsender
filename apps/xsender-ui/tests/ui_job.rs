@@ -50,10 +50,10 @@ fn running(line: usize) -> MachineState {
 }
 
 #[test]
-fn header_recent_reload_close_and_editor() {
+fn program_menu_opens_recent_files_reloads_and_closes() {
     let mut h = job_harness(&machine("Idle"));
     h.state().be.shared.lock().unwrap().slots.insert("canned:recent_files".into(), json!(["/jobs/sign.nc", "/jobs/box.nc"]));
-    // Edit, Reload, Close and the recent files are in the ⋯ menu.
+    // Reload, Close and the recent files are in the ⋯ menu.
     assert!(h.query_by_label("Reload").is_none());
     let before = calls(&h, "recent_files").len();
     h.get_by_label("More program actions").click();
@@ -61,15 +61,23 @@ fn header_recent_reload_close_and_editor() {
     assert_eq!(calls(&h, "recent_files").len(), before + 1, "opening the menu reads the recent files");
     h.get_by_label("box.nc").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "file_load"), json!({ "path": "/jobs/box.nc" }));
+    assert_eq!(calls(&h, "file_load"), vec![json!({ "path": "/jobs/box.nc" })]);
     assert!(h.query_by_label("sign.nc").is_none(), "the menu closes after a pick");
     h.get_by_label("More program actions").click();
     h.run_steps(2);
     h.get_by_label("Reload").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "file_reload").len(), 1);
+    assert_eq!(calls(&h, "file_reload"), vec![json!({})]);
+    h.get_by_label("More program actions").click();
+    h.run_steps(2);
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "file_unload"), vec![json!({})]);
+}
 
-    // The editor shows the program, finds text and saves.
+#[test]
+fn editor_finds_text_and_saves_the_program() {
+    let mut h = job_harness(&machine("Idle"));
     h.get_by_label("More program actions").click();
     h.run_steps(2);
     h.get_by_label("Edit").click();
@@ -85,13 +93,7 @@ fn header_recent_reload_close_and_editor() {
     h.get_by_label("2 matches · line 4");
     h.get_by_label("Save").click();
     h.run_steps(2);
-    assert_eq!(last(&h, "file_save"), json!({ "gcode": GCODE }));
-
-    h.get_by_label("More program actions").click();
-    h.run_steps(2);
-    h.get_by_label("Close").click();
-    h.run_steps(2);
-    assert_eq!(calls(&h, "file_unload").len(), 1);
+    assert_eq!(calls(&h, "file_save"), vec![json!({ "gcode": GCODE })]);
 }
 
 #[test]
@@ -156,23 +158,35 @@ fn run_outline_style_and_speed() {
     }
 }
 
-#[test]
-fn pause_panels_explain_m0_errors_and_tool_changes() {
+/// A job paused by the program or the controller at `line`.
+fn paused_by(reason: PauseReason) -> MachineState {
     let mut m = running(3);
     m.job.state = JobState::Paused;
     m.status.state = "Hold:0".into();
-    m.job.pause_reason = Some(PauseReason::ProgramPause { line: 3 });
-    let mut h = job_harness(&m);
+    m.job.pause_reason = Some(reason);
+    m
+}
+
+#[test]
+fn program_pause_explains_and_resumes_with_one_click() {
+    let h = &mut job_harness(&paused_by(PauseReason::ProgramPause { line: 3 }));
     h.get_by_label("Program paused at line 3");
     // The banner explains; the run row has the one action set: Resume, Stop job.
-    let panel = rect_of(&h, "Program panel");
+    let panel = rect_of(h, "Program panel");
     assert!(h.query_all_by_label("Hold").all(|n| !panel.contains_rect(n.rect())), "no disabled Hold in the card while paused");
-    get_within(&h, "Program panel", "Resume").click();
+    get_within(h, "Program panel", "Resume").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_resume").len(), 1);
+    assert_eq!(calls(h, "job_resume"), vec![json!({})]);
+    assert!(calls(h, "cycle_start").is_empty(), "a paused job resumes through the job");
+    // The card's own Stop job (the top bar has one too).
+    get_within(h, "Program panel", "Stop job").click();
+    h.run_steps(2);
+    assert_eq!(calls(h, "job_stop"), vec![json!({})]);
+}
 
-    m.job.pause_reason = Some(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() });
-    set_status(&mut h, with_file(&m));
+#[test]
+fn error_pause_shows_the_rejected_line_and_skips_on_a_second_click() {
+    let h = &mut job_harness(&paused_by(PauseReason::Error { code: 25, line: 4, text: "Repeated word".into() }));
     h.get_by_label("Line 4 was rejected");
     // The rejected line itself, and what skipping it means.
     h.get_by_label("Rejected line: G1 Y10");
@@ -182,18 +196,22 @@ fn pause_panels_explain_m0_errors_and_tool_changes() {
     // Skipping takes two clicks.
     h.get_by_label("Skip this line and continue…").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_resume").len(), 1, "not on the first click");
+    assert!(calls(h, "job_resume").is_empty(), "not on the first click");
     h.get_by_label("Skip line 4? The next moves run without it.");
     h.get_by_label("Yes, skip it").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_resume").len(), 2);
-    // The card's own Stop job (the top bar has one too).
-    get_within(&h, "Program panel", "Stop job").click();
+    // Skipping is a plain job resume: the daemon goes on after the rejected
+    // line. One call, nothing else.
+    assert_eq!(calls(h, "job_resume"), vec![json!({})]);
+    assert!(calls(h, "cycle_start").is_empty() && calls(h, "toolchange_continue").is_empty());
+    get_within(h, "Program panel", "Stop job").click();
     h.run_steps(2);
-    assert_eq!(calls(&h, "job_stop").len(), 1);
+    assert_eq!(calls(h, "job_stop"), vec![json!({})]);
+}
 
-    m.job.pause_reason = Some(PauseReason::ToolChange { tool: 2, line: 9 });
-    set_status(&mut h, with_file(&m));
+#[test]
+fn tool_change_pause_points_to_the_tool_change_card() {
+    let h = job_harness(&paused_by(PauseReason::ToolChange { tool: 2, line: 9 }));
     // A one-line summary in the program card; the steps are in the card over the view.
     let panel = rect_of(&h, "Program panel");
     assert!(h.query_all_by_label("Tool change · T2 · line 9").any(|n| panel.contains_rect(n.rect())));

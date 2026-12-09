@@ -92,10 +92,10 @@ impl App {
             if me.row_shown(ui, "Reconnect to the last machine on start") && ui.checkbox(&mut auto, "Reconnect to the last machine on start").changed() {
                 me.cfg_set(json!({ "auto_reconnect": auto }));
             }
-            if me.row_shown(ui, "If the board does not say, assume") {
-                if let Some(v) = choices(ui, "If the board does not say, assume", &c["fallback_firmware"], &[("grbl", "Grbl"), ("grbl_hal", "grblHAL")], "") {
-                    me.cfg_set(json!({ "fallback_firmware": v }));
-                }
+            if me.row_shown(ui, "If the board does not say, assume")
+                && let Some(v) = choices(ui, "If the board does not say, assume", &c["fallback_firmware"], &[("grbl", "Grbl"), ("grbl_hal", "grblHAL")], "")
+            {
+                me.cfg_set(json!({ "fallback_firmware": v }));
             }
             let mut trace = c["trace_log"].as_bool().unwrap_or(false);
             if me.row_shown(ui, "Write controller traffic to a log file")
@@ -118,18 +118,18 @@ impl App {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
-                if ui_kit::btn_sm(ui, "Export preferences…", true).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-preferences.toml").save_file() {
-                        me.be.call_toast("config_export", json!({ "path": p.to_string_lossy() }), "Preferences saved");
-                    }
+                if ui_kit::btn_sm(ui, "Export preferences…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-preferences.toml").save_file()
+                {
+                    me.be.call_toast("config_export", json!({ "path": p.to_string_lossy() }), "Preferences saved");
                 }
-                if ui_kit::btn_sm(ui, "Import preferences…", true).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Preferences", &["toml"]).pick_file() {
-                        me.be.call_then("config_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                            s.slots.remove("config");
-                            s.toast("Preferences loaded", false);
-                        }));
-                    }
+                if ui_kit::btn_sm(ui, "Import preferences…", true).clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Preferences", &["toml"]).pick_file()
+                {
+                    me.be.call_then("config_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast("Preferences loaded", false);
+                    }));
                 }
                 if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() {
                     me.confirm_prefs_reset = true;
@@ -388,22 +388,22 @@ impl App {
             });
         });
         ui.horizontal_wrapped(|ui| {
-            if ui_kit::btn_sm(ui, "Export…", true).clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.json").save_file() {
-                    self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy() }), "Shortcuts saved");
-                }
+            if ui_kit::btn_sm(ui, "Export…", true).clicked()
+                && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.json").save_file()
+            {
+                self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy() }), "Shortcuts saved");
             }
-            if ui_kit::btn_sm(ui, "Import…", true).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                    self.be.call_then("shortcuts_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                        s.slots.remove("config");
-                    }));
-                }
+            if ui_kit::btn_sm(ui, "Import…", true).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
+            {
+                self.be.call_then("shortcuts_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                    s.slots.remove("config");
+                }));
             }
-            if ui_kit::btn_sm(ui, "Printable list…", true).on_hover_text("Save the shortcuts as a page you can print").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.html").save_file() {
-                    self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy(), "format": "html" }), "Printable list saved");
-                }
+            if ui_kit::btn_sm(ui, "Printable list…", true).on_hover_text("Save the shortcuts as a page you can print").clicked()
+                && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-shortcuts.html").save_file()
+            {
+                self.be.call_toast("shortcuts_export", json!({ "path": p.to_string_lossy(), "format": "html" }), "Printable list saved");
             }
             if ui.selectable_label(self.key_map_open, "Keyboard map").clicked() {
                 self.key_map_open = !self.key_map_open;
@@ -467,11 +467,11 @@ impl App {
         let mut bound: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
         if let Some(o) = map.as_object() {
             for (id, chord) in o {
-                if let Some((_, k)) = keymap::parse_chord(chord.as_str().unwrap_or("")) {
-                    if !disabled.contains(id) {
-                        let label = ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or(id);
-                        bound.entry(keymap::format_chord(egui::Modifiers::NONE, k)).or_default().push(label);
-                    }
+                if let Some((_, k)) = keymap::parse_chord(chord.as_str().unwrap_or(""))
+                    && !disabled.contains(id)
+                {
+                    let label = ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or(id);
+                    bound.entry(keymap::format_chord(egui::Modifiers::NONE, k)).or_default().push(label);
                 }
             }
         }

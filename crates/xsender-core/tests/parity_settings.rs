@@ -68,6 +68,43 @@ async fn grbl_boards_get_groups_and_input_types() {
     assert_eq!(row(&l, 1)["group"], json!("Stepper"));
 }
 
+/// The window's own settings (density, 3D background, reduce motion, big
+/// progress, probe corner) are kept by the daemon: `config_set` returns
+/// them, `config_get` reads them back, and unknown values are refused.
+#[tokio::test]
+async fn window_settings_round_trip_through_config_set() {
+    home_dir();
+    let svc = Service::new(Controller::spawn());
+    let get = |svc: &Service| {
+        let svc = svc.clone();
+        async move { svc.call("config_get", json!({}), Origin::Ui).await.unwrap() }
+    };
+    let c = get(&svc).await;
+    assert_eq!(c["ui_density"], json!("comfortable"));
+    assert_eq!(c["vis_background"], json!("follow"));
+    assert_eq!(c["reduce_motion"], Value::Null, "unset until the person picks");
+    assert_eq!(c["big_progress"], json!(false));
+    assert_eq!(c["probe"]["corner"], json!("front_left"));
+    for (patch, path, want) in [
+        (json!({ "ui_density": "shop_floor" }), "/ui_density", json!("shop_floor")),
+        (json!({ "vis_background": "light" }), "/vis_background", json!("light")),
+        (json!({ "vis_background": "dark" }), "/vis_background", json!("dark")),
+        (json!({ "reduce_motion": true }), "/reduce_motion", json!(true)),
+        (json!({ "reduce_motion": false }), "/reduce_motion", json!(false)),
+        (json!({ "big_progress": true }), "/big_progress", json!(true)),
+        (json!({ "probe": { "corner": "back_right" } }), "/probe/corner", json!("back_right")),
+    ] {
+        let r = svc.call("config_set", json!({ "patch": patch }), Origin::Ui).await.unwrap();
+        assert_eq!(r.pointer(path), Some(&want), "config_set {patch} answers with it");
+        assert_eq!(get(&svc).await.pointer(path), Some(&want), "config_get {patch} keeps it");
+    }
+    // A corner patch leaves the other probe settings alone.
+    assert_eq!(get(&svc).await["probe"]["z_thickness"], json!(15.0));
+    // Only real corners are taken; the setting stays as it was.
+    assert!(svc.call("config_set", json!({ "patch": { "probe": { "corner": "middle" } } }), Origin::Ui).await.is_err());
+    assert_eq!(get(&svc).await["probe"]["corner"], json!("back_right"));
+}
+
 #[tokio::test]
 async fn preferences_export_import_reset_and_backup_schedule() {
     let (sim, svc) = sim_service(None, false).await;

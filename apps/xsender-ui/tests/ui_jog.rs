@@ -6,12 +6,43 @@ use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use std::time::Duration;
+use xsender_core::state::{ConnState, JobState, MachineState};
 use xsender_ui::app::Tab;
 
-fn h() -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+type H = egui_kittest::Harness<'static, xsender_ui::app::App>;
+
+fn h() -> H {
     let mut m = machine("Idle");
     m.status.mpos = [-150.0, -150.0, -20.0];
     harness(Tab::Control, status(&m))
+}
+
+/// A hold delay no test run can reach, so a press stays a press.
+const NEVER_MS: u64 = 3_600_000;
+
+/// Sets the hold-to-jog delay. The window reads it every frame, so a test
+/// holds with `NEVER_MS` (no real-time race) and then sets 0 to let the
+/// held press turn continuous on the next frame.
+fn hold_delay(h: &mut H, ms: u64) {
+    patch_config(h, json!({ "jog_hold_ms": ms }));
+}
+
+/// Presses the primary button on `pos` (and keeps it down).
+fn press_at(h: &mut H, pos: egui::Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+/// Holds the primary button on `pos` past the hold delay: no continuous
+/// jog while the delay runs, then one once it is over.
+fn hold_until_continuous(h: &mut H, pos: egui::Pos2) {
+    hold_delay(h, NEVER_MS);
+    press_at(h, pos);
+    h.run_steps(3);
+    assert!(calls(h, "jog_continuous").is_empty(), "no continuous jog before the hold delay");
+    hold_delay(h, 0);
+    h.run_steps(2);
 }
 
 #[test]
@@ -92,12 +123,10 @@ fn step_and_feed_fields_do_not_change_on_drag() {
 fn holding_a_button_jogs_until_release() {
     let mut h = h();
     let pos = h.get_by_label("Jog X plus").rect().center();
-    h.event(Event::PointerMoved(pos));
-    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    std::thread::sleep(Duration::from_millis(350));
-    h.run_steps(2);
-    assert_eq!(last(&h, "jog_continuous"), json!({ "x": 1.0, "feed": 3000.0 }));
+    hold_until_continuous(&mut h, pos);
+    assert_eq!(calls(&h, "jog_continuous"), vec![json!({ "x": 1.0, "feed": 3000.0 })]);
+    // The keepalive goes every 200 ms of real time while held (a sleep can
+    // only run long, so this cannot race).
     std::thread::sleep(Duration::from_millis(250));
     h.run_steps(2);
     assert!(!calls(&h, "jog_keepalive").is_empty(), "keepalive while held");
@@ -115,11 +144,12 @@ fn keyboard_tap_steps_and_hold_jogs_continuously() {
     chord(&mut h, Modifiers::SHIFT, Key::PageDown);
     assert_eq!(last(&h, "jog")["z"], json!(-2.0));
     clear(&h);
+    hold_delay(&mut h, NEVER_MS);
     h.key_down_modifiers(Modifiers::SHIFT, Key::ArrowUp);
-    h.run_steps(2);
-    std::thread::sleep(Duration::from_millis(350));
-    h.run_steps(2);
-    assert_eq!(last(&h, "jog_continuous"), json!({ "y": 1.0, "feed": 3000.0 }));
+    h.run_steps(3);
+    assert!(calls(&h, "jog_continuous").is_empty(), "no continuous jog before the hold delay");
+    hold_delay(&mut h, 0);
+    assert_eq!(calls(&h, "jog_continuous"), vec![json!({ "y": 1.0, "feed": 3000.0 })]);
     h.key_up_modifiers(Modifiers::SHIFT, Key::ArrowUp);
     h.run_steps(2);
     last(&h, "jog_stop");
@@ -159,13 +189,8 @@ fn inch_mode_converts_jog_steps() {
 fn continuous_jog_stops_when_the_pointer_leaves_the_key() {
     let mut h = h();
     let key = h.get_by_label("Jog X plus").rect();
-    let pos = key.center();
-    h.event(Event::PointerMoved(pos));
-    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    std::thread::sleep(Duration::from_millis(350));
-    h.run_steps(2);
-    last(&h, "jog_continuous");
+    hold_until_continuous(&mut h, key.center());
+    assert_eq!(calls(&h, "jog_continuous"), vec![json!({ "x": 1.0, "feed": 3000.0 })]);
     // The pill names the jog while it runs.
     h.get_by_label("Jogging X+");
     // Still pressed, but off the key: the jog stops and nothing steps.
@@ -179,6 +204,8 @@ fn continuous_jog_stops_when_the_pointer_leaves_the_key() {
 #[test]
 fn a_short_press_that_leaves_the_key_is_not_a_step() {
     let mut h = h();
+    // However slow the test machine, the press stays shorter than the delay.
+    hold_delay(&mut h, NEVER_MS);
     let key = h.get_by_label("Jog Y plus").rect();
     h.event(Event::PointerMoved(key.center()));
     h.event(Event::PointerButton { pos: key.center(), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -194,12 +221,8 @@ fn a_short_press_that_leaves_the_key_is_not_a_step() {
 fn losing_window_focus_stops_a_continuous_jog() {
     let mut h = h();
     let pos = h.get_by_label("Jog Z plus").rect().center();
-    h.event(Event::PointerMoved(pos));
-    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    std::thread::sleep(Duration::from_millis(350));
-    h.run_steps(2);
-    last(&h, "jog_continuous");
+    hold_until_continuous(&mut h, pos);
+    assert_eq!(calls(&h, "jog_continuous"), vec![json!({ "z": 1.0, "feed": 3000.0 })]);
     // What the window backend sends when another app takes focus.
     h.input_mut().focused = false;
     h.event(Event::WindowFocused(false));
@@ -254,6 +277,7 @@ fn a_mouse_tap_on_a_jog_key_sends_one_step() {
     // A real tap: the press and the release in separate frames, as a mouse
     // or touch screen gives them (the accessibility click has no press).
     let mut h = h();
+    hold_delay(&mut h, NEVER_MS);
     let pos = h.get_by_label("Jog X plus").rect().center();
     h.event(Event::PointerMoved(pos));
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -261,10 +285,113 @@ fn a_mouse_tap_on_a_jog_key_sends_one_step() {
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert_eq!(calls(&h, "jog").len(), 1, "one tap, one step (H5)");
+    assert_eq!(last(&h, "jog")["x"], json!(5.0));
     // A press and release in one frame (a fast tap at a low frame rate) is
     // still one step.
     clear(&h);
     h.get_by_label("Jog X plus").click();
     h.run_steps(3);
     assert_eq!(calls(&h, "jog").len(), 1);
+}
+
+/// Every default key that jogs, goes to zero, homes or sets zero, and the
+/// call it makes on a free machine.
+fn motion_keys() -> Vec<(Modifiers, Key, &'static str)> {
+    let (shift, ctrl) = (Modifiers::SHIFT, Modifiers::CTRL);
+    let mut keys: Vec<(Modifiers, Key, &'static str)> = [Key::ArrowRight, Key::ArrowLeft, Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown].into_iter().map(|k| (shift, k, "jog")).collect();
+    keys.extend([(ctrl, Key::Num6, "jog"), (ctrl, Key::Num4, "jog"), (ctrl | Modifiers::ALT, Key::H, "home")]);
+    keys.extend([Key::A, Key::S, Key::D, Key::F].into_iter().map(|k| (shift, k, "goto_zero")));
+    // Go to A0 is a console line.
+    keys.push((shift, Key::T, "console_send"));
+    keys.extend([Key::Q, Key::W, Key::E, Key::Y].into_iter().map(|k| (shift, k, "zero")));
+    keys
+}
+
+/// The jog pad (with A), and the go-to, corner, Park, home and zero buttons.
+const MOTION_BUTTONS: [&str; 26] = [
+    "Jog X plus", "Jog X minus", "Jog Y plus", "Jog Y minus", "Jog X plus, Y plus", "Jog X minus, Y plus", "Jog X plus, Y minus", "Jog X minus, Y minus",
+    "Jog Z plus", "Jog Z minus", "Jog A plus", "Jog A minus",
+    "Go to X0", "Go to XY zero", "Go to…", "Park", "Back left", "Back right", "Front left", "Front right",
+    "Home X", "Home all", "Set X zero", "Set Y zero", "Zero all", "Set A zero",
+];
+
+const MOTION_OPS: [&str; 9] = ["jog", "jog_continuous", "home", "goto_zero", "goto", "goto_corner", "park", "zero", "console_send"];
+
+/// A machine with an A axis in the controller state `state`.
+fn with_a(state: &str) -> MachineState {
+    let mut m = machine(state);
+    m.status.a = Some(0.0);
+    m.status.mpos = [-150.0, -150.0, -20.0];
+    m
+}
+
+#[test]
+fn every_motion_key_and_button_works_on_a_free_machine() {
+    // The positive control for the lock test below: the same keys and
+    // buttons do move an idle machine.
+    let mut h = harness(Tab::Control, status(&with_a("Idle")));
+    for (mods, key, op) in motion_keys() {
+        clear(&h);
+        chord(&mut h, mods, key);
+        assert_eq!(calls(&h, op).len(), 1, "{mods:?}+{key:?} makes one {op} call: {:?}", recorded(&h));
+    }
+    for b in MOTION_BUTTONS {
+        assert!(!h.get_by_label(b).accesskit_node().is_disabled(), "{b} is on when the machine is free");
+    }
+}
+
+/// Busy machines: (name, machine). Every one locks all motion.
+fn busy_machines() -> Vec<(&'static str, MachineState)> {
+    let mut running = with_a("Run");
+    running.job.state = JobState::Running;
+    running.job.total_lines = 10;
+    running.job.current_line = 3;
+    let mut off = with_a("Idle");
+    off.connection.state = ConnState::Disconnected;
+    vec![("a running job", running), ("Alarm", with_a("Alarm")), ("Door", with_a("Door")), ("Hold", with_a("Hold:0")), ("disconnected", off)]
+}
+
+#[test]
+fn jog_pad_hold_to_jog_and_motion_keys_are_locked_while_the_machine_is_busy() {
+    for (name, m) in busy_machines() {
+        let mut h = harness(Tab::Control, status(&m));
+        // Buttons: shown off, and a click does nothing.
+        for b in MOTION_BUTTONS {
+            let Some(n) = h.query_by_label(b) else { continue };
+            assert!(n.accesskit_node().is_disabled(), "{name}: {b} is off");
+            n.click();
+            h.run_steps(2);
+        }
+        // Hold to jog: no step and no continuous jog, however long.
+        hold_delay(&mut h, 0);
+        reveal(&mut h, "Jog X plus");
+        let pos = h.get_by_label("Jog X plus").rect().center();
+        press_at(&mut h, pos);
+        h.run_steps(3);
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        // A held jog key too.
+        h.key_down_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+        h.run_steps(3);
+        h.key_up_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+        h.run_steps(2);
+        // Every motion key, and Zero all's key (it must not even ask).
+        for (mods, key, _) in motion_keys() {
+            // Homing is how an alarm is cleared: the home key stays on in
+            // Alarm when no job is being sent (checked below).
+            if name == "Alarm" && key == Key::H {
+                continue;
+            }
+            chord(&mut h, mods, key);
+        }
+        chord(&mut h, Modifiers::SHIFT, Key::R);
+        assert!(h.query_by_label("Set work zero for all axes here?").is_none(), "{name}: Zero all does not ask");
+        for op in MOTION_OPS {
+            assert!(calls(&h, op).is_empty(), "{name}: no {op}: {:?}", calls(&h, op));
+        }
+        if name == "Alarm" {
+            chord(&mut h, Modifiers::CTRL | Modifiers::ALT, Key::H);
+            assert_eq!(calls(&h, "home"), vec![json!({})], "Alarm: the home key homes");
+        }
+    }
 }

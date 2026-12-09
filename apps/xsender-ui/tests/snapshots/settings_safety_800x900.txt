@@ -11,7 +11,7 @@ Button "Zoom out" [542 74 566 98]
 Button "Zoom in" [574 74 598 98]
 Button "Fit" [606 72 638 100]
 Button "View options" [660 72 744 100]
-Button "Console" [766 72 830 100]
+Button "Console" [766 72 830 100] not on
 Tab "Control" [26 398 82 426]
 Tab "Probe" [94 398 142 426]
 Tab "Macros" [154 398 210 426]
@@ -20,21 +20,21 @@ Tab "Settings" [280 398 342 426]
 Tab "Machine info" [354 398 442 426]
 Tab "Console" [454 398 516 426]
 Button "Hide panel" [752 400 776 424]
-Button "Safety" [26 440 94 468]
-Button "Machine" [26 470 90 498]
-Button "General" [26 500 88 528]
-Button "Jogging" [26 530 86 558]
-Button "Spindle and coolant" [26 560 156 588]
-Button "Tool change" [26 590 112 618]
-Button "Jobs and files" [26 620 122 648]
-Button "Notifications" [26 650 116 678]
-Button "Keyboard" [26 680 96 708]
-Button "Firmware" [26 710 96 738]
+Button "Safety" [26 440 94 468] on
+Button "Machine" [26 470 90 498] not on
+Button "General" [26 500 88 528] not on
+Button "Jogging" [26 530 86 558] not on
+Button "Spindle and coolant" [26 560 156 588] not on
+Button "Tool change" [26 590 112 618] not on
+Button "Jobs and files" [26 620 122 648] not on
+Button "Notifications" [26 650 116 678] not on
+Button "Keyboard" [26 680 96 708] not on
+Button "Firmware" [26 710 96 738] not on
 TextInput "Search settings" [198 440 776 468]
-CheckBox "Ask me before an agent moves the machine" [208 512 480 540]
-CheckBox "Require homing before a run" [208 580 392 608]
-CheckBox "Block runs that leave the machine travel" [208 648 460 676]
-CheckBox "Stop jogs at the machine travel" [208 764 406 792]
-CheckBox "Ask before setting work zero" [208 832 392 860]
+CheckBox "Ask me before an agent moves the machine" [208 512 480 540] on
+CheckBox "Require homing before a run" [208 580 392 608] not on
+CheckBox "Block runs that leave the machine travel" [208 648 460 676] on
+CheckBox "Stop jogs at the machine travel" [208 764 406 792] on
+CheckBox "Ask before setting work zero" [208 832 392 860] not on
 Button "Hold" [550 814 662 870]
 Button "Stop now" [678 814 790 870]

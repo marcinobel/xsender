@@ -37,12 +37,25 @@ pub fn harness(tab: Tab, status: Value) -> Harness<'static, App> {
 
 /// The window at a given size (points).
 pub fn harness_sized(tab: Tab, status: Value, w: f32, h: f32) -> Harness<'static, App> {
+    harness_with_config(tab, status, w, h, test_config())
+}
+
+/// The daemon's settings for a test window: the defaults, with "Reduce
+/// motion" chosen (off), so the window does not copy the test machine's
+/// operating-system setting into it.
+pub fn test_config() -> xsender_core::config::Config {
+    xsender_core::config::Config { reduce_motion: Some(false), ..Default::default() }
+}
+
+/// The window at a given size, with these daemon settings from its first
+/// frame on (for settings the window reads once, at start).
+pub fn harness_with_config(tab: Tab, status: Value, w: f32, h: f32, cfg: xsender_core::config::Config) -> Harness<'static, App> {
+    let cfg = serde_json::to_value(cfg).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(w, h)).build_eframe(move |cc| {
         let be = Backend::offline(cc.egui_ctx.clone());
         {
             let mut s = be.shared.lock().unwrap();
             s.status = Some(status);
-            let cfg = serde_json::to_value(xsender_core::config::Config::default()).unwrap();
             s.slots.insert("config".into(), cfg.clone());
             s.slots.insert("canned:config_get".into(), cfg);
         }
@@ -156,6 +169,21 @@ pub fn get_within<'h>(h: &'h Harness<'static, App>, within: &str, label: &str) -
         .collect();
     assert_eq!(hits.len(), 1, "expected one `{label}` inside `{within}`");
     hits.remove(0)
+}
+
+/// The control `label` inside `within`, as a person meets it: a button,
+/// switched on, and wholly inside the window (not cut off or pushed out).
+/// Returns its rect.
+pub fn live_button(h: &Harness<'static, App>, within: &str, label: &str) -> egui::Rect {
+    use egui_kittest::kittest::NodeT;
+    let n = get_within(h, within, label);
+    let a = n.accesskit_node();
+    assert_eq!(a.role(), egui::accesskit::Role::Button, "`{label}` in `{within}` is a button");
+    assert!(!a.is_disabled(), "`{label}` in `{within}` is switched on");
+    let r = n.rect();
+    let window = h.ctx.content_rect();
+    assert!(window.contains_rect(r), "`{label}` {r:?} is inside the window {window:?}");
+    r
 }
 
 /// Scrolls the control named `label` into view and lets egui's scroll
