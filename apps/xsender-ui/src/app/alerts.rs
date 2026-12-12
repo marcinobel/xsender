@@ -499,6 +499,13 @@ impl App {
         let Some(a) = pending.first() else { return };
         let id = a["id"].as_u64().unwrap_or(0);
         let first = !self.approval_seen.contains_key(&id);
+        if first {
+            // The person may be looking at another window (the agent's
+            // terminal): bring this one up, ask for attention, sound a cue.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+            self.be.shared.lock().unwrap().cues.push("approval");
+        }
         let shown = *self.approval_seen.entry(id).or_insert_with(Instant::now);
         let since = shown.elapsed();
         let armed = since >= APPROVAL_ARM;

@@ -19,19 +19,19 @@ impl App {
         // would run with the new steps and rates.
         let write = gate::machine_quiet(m);
         let rotary_on = cfg["rotary"]["enabled"].as_bool().unwrap_or(false);
-        let travel = match (m.setting_f64(130), m.setting_f64(131), m.setting_f64(132)) {
-            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
-            _ => None,
-        };
-        let suggested = xsender_core::profiles::suggest(travel);
+        let suggested = xsender_core::profiles::suggest_for(m);
 
         self.settings_group(ui, "Machine profile", |me, ui| {
             if !me.row_shown(ui, "Machine profile") {
                 return;
             }
-            if let Some(s) = suggested.filter(|s| *s != current) {
+            if let Some((s, by)) = suggested.filter(|s| s.0 != current) {
                 let name = profiles.iter().find(|p| p.id == s).map(|p| p.name).unwrap_or(s);
-                ui.label(RichText::new(format!("The machine's travel matches the {name}.")).small().color(T.warn));
+                let why = match by {
+                    xsender_core::profiles::SuggestedBy::Name => format!("The board says it is a {name}."),
+                    xsender_core::profiles::SuggestedBy::Travel => format!("The machine's travel matches the {name}."),
+                };
+                ui.label(RichText::new(why).small().color(T.warn));
                 if super::btn(ui, &format!("Use {name}"), !rotary_on) {
                     me.be.call_toast("machine_profile_set", json!({ "id": s }), "Machine profile set");
                 }

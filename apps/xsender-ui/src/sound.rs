@@ -7,6 +7,7 @@ pub const CUES: &[(&str, &str)] = &[
     ("alarm", "Alarm or error"),
     ("tool_change", "Tool change needed"),
     ("probe_ok", "Probe touched"),
+    ("approval", "An agent asks for approval"),
 ];
 
 pub fn play(cue: &str) {
@@ -16,6 +17,7 @@ pub fn play(cue: &str) {
             "job_done" => "Glass",
             "alarm" => "Basso",
             "tool_change" => "Ping",
+            "approval" => "Submarine",
             _ => "Pop",
         };
         let _ = std::process::Command::new("afplay").arg(format!("/System/Library/Sounds/{f}.aiff")).spawn();
@@ -26,6 +28,7 @@ pub fn play(cue: &str) {
             "job_done" => "complete",
             "alarm" => "dialog-error",
             "tool_change" => "dialog-warning",
+            "approval" => "dialog-question",
             _ => "message",
         };
         let _ = std::process::Command::new("canberra-gtk-play").args(["-i", id]).spawn();
@@ -36,6 +39,7 @@ pub fn play(cue: &str) {
             "job_done" => (880, 300),
             "alarm" => (220, 600),
             "tool_change" => (660, 400),
+            "approval" => (990, 250),
             _ => (1200, 120),
         };
         let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("[console]::beep({f},{d})")]).spawn();

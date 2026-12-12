@@ -190,10 +190,14 @@ impl App {
                     _ if text.starts_with("error") || text.starts_with("ALARM") => ("‹", T.err),
                     _ => ("‹", T.dim),
                 };
-                ui.horizontal(|ui| {
-                    ui.set_height(row_h);
+                // Every row takes exactly `row_h`: `show_rows` places rows by
+                // that height, and a taller row (`ui.horizontal` is at least
+                // the control height) made the list jump every frame while it
+                // stuck to the bottom.
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                     ui.label(RichText::new(pre).monospace().size(ty::MONO).color(c));
-                    ui.label(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim }));
+                    ui.add(egui::Label::new(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim })).truncate());
                 });
             }
         });

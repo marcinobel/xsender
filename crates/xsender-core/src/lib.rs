@@ -18,6 +18,7 @@ pub mod service;
 pub mod protocol;
 pub mod rpc;
 pub mod state;
+mod status_polls;
 pub mod transport;
 
 pub mod sim;
