@@ -2,13 +2,15 @@
 
 xsender has machine profiles for TwoTrees CNC routers. Choose one in
 Settings > Machine, or with `machine_profile_set` (CLI and MCP). xsender also
-suggests a profile when the firmware travel ($130–$132) matches one.
+suggests a profile: first from the machine name the board reports in `$I`
+(the Ultra says `[MSG:mechine:LKS_TTC-450Ultra]`), else when the firmware
+travel ($130–$132) matches one.
 
 | Profile | Work area (mm) | Controller | Rotary wiring |
 |---|---|---|---|
 | TTC450 | 450 × 450 × 80 | MKS DLC32, Grbl_ESP32, CH340 115200 | Auto (4-pin port) |
 | TTC450 Pro | 450 × 450 × 80 | MKS DLC32, Grbl_ESP32; soft limits on | Auto (4-pin front port) |
-| TTC450 Ultra | 460 × 460 × 100 | TwoTrees board, grbl, 115200; 3000 mm/min, 500 mm/s² | A axis (rear socket) |
+| TTC450 Ultra | 465 × 465 × 100 | TwoTrees board (firmware 1.0.41, Grbl 1.1h), CH340 115200; X/Y 3000, Z 800 mm/min, 500 mm/s² | A axis (rear socket) |
 | TTC6050 | 600 × 500 × 100 | TWO TREES CNC KIT V1.3 (DRV8825 X Y Z A) | A axis (rear port) |
 | TTC3018 | 300 × 180 × 40 | 3-axis grbl | Y port |
 
@@ -19,15 +21,20 @@ suggests a profile when the firmware travel ($130–$132) matches one.
   only values that are published or come from a stock settings dump. The old
   values come back in the reply (`before`), so you can put them back.
 - It never writes steps per mm for the Ultra or the 6050: TwoTrees does not
-  publish them. Calibrate them with Tools > Calibrate.
+  publish them. Calibrate them with Tools > Calibrate. (A real Ultra ships with
+  $100=533.33, $101=533, $102=800.)
+- On a board with its own A axis, the board's $103 and $113 win: xsender shows
+  them, takes them over when you turn rotary mode on, and writes A values only
+  when you save new ones in Tools > Rotary (hazard H52).
 
 ## TwoTrees rotary on the TTC450 Ultra
 
 - 3-jaw chuck, 4:1 gear, stock 4–60 mm, rotation axis 50 mm above the bed.
 - The Ultra has its own A axis. xsender sends A moves to A. (gSender's rewrite
   of A to Y on plain grbl moved the Ultra's Y motor instead – see hazard H23.)
-- Steps per degree: 35.556 is an estimate (200 steps × 16 microsteps × 4 / 360°).
-  Check it before the first job:
+- Steps per degree: the board ships with $103=35.556 (200 steps × 16
+  microsteps × 4 / 360°) and $113=4000 °/min. A 90° jog and back matched on the
+  real machine (camera check). Check a full turn before the first job:
   1. Turn rotary mode on (Tools > Rotary, or Ctrl+5).
   2. Put a mark on the chuck. Jog A by 360°.
   3. If the mark does not come back to the same place, measure the real turn
@@ -37,7 +44,24 @@ suggests a profile when the firmware travel ($130–$132) matches one.
 - Or touch the top of round stock with "Probe rotary Z" and set "Surface above
   the axis" to half the stock diameter.
 
-## Not checked on a real machine
+## Checked on a real machine (2026-12-11)
 
-All of this is tested on the grblHAL simulator only (4-axis build for the A
-axis). The Ultra's firmware build and its $103 value are not known.
+A real TTC450 Ultra on USB (`/dev/cu.usbserial-…`, CH340, 115200):
+
+| What | Result |
+|---|---|
+| Connect, read `$I`, `$$`, `$#`, `$G` | Works; board firmware 1.0.41, Grbl 1.1h, 4 axes in status reports |
+| Home (`$H`) | Works since hazard H4's homing allowance: the board sends no status for several seconds while homing |
+| Jog X and Y by 10 mm, A by ±90° | Works (agent tools, each move approved in the window) |
+
+Board habits the grblHAL simulator does not have, so tests use a fake board
+built from this session's traffic (`crates/xsender-core/tests/common/fake_ttc450.rs`,
+tests in `parity_ttc450.rs`):
+
+- No banner on connect: the board is already running.
+- Silent while homing: no answer to `?` until `$H` ends.
+- No homed flag in its status reports.
+- `[OPT:VMPH,63,511]`: three fields, as classic Grbl.
+
+Not yet checked on the real machine: rotary mode, a full 360° turn, probing,
+running a job.

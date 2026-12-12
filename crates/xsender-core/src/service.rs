@@ -539,7 +539,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("macro_run", NameArgs, Motion, true, "Run a macro. `[expr]` is math with names posx/posy/posz, mposx…, xmin/xmax…, tool, feedrate, spindle, modal.units/distance/wcs/plane/spindle/coolant and saved globals; `%name = expr` saves a global; `%wait` waits for idle; `%if expr` / `%else` / `%endif`."),
         op!("macro_move", MacroMoveArgs, Safe, true, "Move a macro to another place in the list."),
         op!("rotary_status", NoArgs, Safe, true, "Rotary: mode on or off, wiring (a_axis or y_port), whether A moves go to the Y motor, steps per degree, speed, A position and the loaded file's rotary kind."),
-        op!("rotary_mode", RotaryModeArgs, Settings, true, "Turn rotary mode on or off. Y port: writes the rotary values into $101/$111/$20/$21 (saved and put back when off) and sends A moves as Y. A axis: makes sure $103/$113 hold the rotary values."),
+        op!("rotary_mode", RotaryModeArgs, Settings, true, "Turn rotary mode on or off. Y port: writes the rotary values into $101/$111/$20/$21 (saved and put back when off) and sends A moves as Y. A axis: keeps the board's own $103/$113 and writes nothing (save new values with rotary_settings)."),
         op!("rotary_settings", RotarySettingsArgs, Settings, true, "Set rotary steps per degree and maximum speed (degrees/min); written to the firmware where live."),
         op!("rotary_surfacing_generate", RotarySurfacingArgs, Safe, true, "Generate a rotary surfacing job (turns square stock round along X) and load it. Work zero: X 0 at the stock end, Z 0 on the rotation axis."),
         op!("rotary_track_holes_generate", TrackHolesArgs, Safe, true, "Generate the rotary track mounting-hole boring job (single pair, 6 or 10 holes) and load it. Work zero: first hole centre, Z 0 on the bed."),
@@ -1415,7 +1415,7 @@ impl Service {
                 let limits = if cfg.jog.clamp_to_limits { self.limits(&st) } else { None };
                 let d = safety::clamp_jog(st.status.mpos, delta, limits);
                 let clamped = d != delta;
-                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed));
+                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed), [d[0] != 0.0, d[1] != 0.0, d[2] != 0.0, da != 0.0]);
                 let mut cmd = String::from("$J=G21 G91");
                 for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
                     if d[i] != 0.0 {
@@ -1440,8 +1440,7 @@ impl Service {
                     ctl.wait_for(Duration::from_millis(600), |s| s.status.state == "Jog").await.ok();
                     ctl.wait_for(Duration::from_secs(300), |s| s.status.state != "Jog").await?;
                 }
-                let st = ctl.state();
-                Ok(json!({ "moved": true, "clamped_to_limits": clamped, "delta": d, "wpos": st.status.wpos, "mpos": st.status.mpos }))
+                Ok(self.jog_reply(clamped, d, da, feed))
             }
             "jog_continuous" => {
                 let x: JogContinuousArgs = args(a)?;
@@ -1466,7 +1465,7 @@ impl Service {
                     return Ok(json!({ "moved": false, "reason": "at travel limit" }));
                 }
                 let cfg = self.config();
-                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed));
+                let feed = self.cap_feed(&st, x.feed.unwrap_or_else(|| self.active_preset(&cfg).feed), [d[0].abs() > 1e-6, d[1].abs() > 1e-6, d[2].abs() > 1e-6, dir[3] != 0.0]);
                 *self.inner.jog_deadline.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
                 let mut cmd = String::from("$J=G21 G91");
                 for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
@@ -1498,51 +1497,7 @@ impl Service {
                 ctl.realtime(rt::JOG_CANCEL)?;
                 Ok(json!({ "sent": "jog cancel" }))
             }
-            "goto" => {
-                let mut x: GotoArgs = args(a)?;
-                let st = self.require_connected()?;
-                if x.relative {
-                    if x.machine {
-                        bail!("relative and machine cannot be combined");
-                    }
-                    x.x = x.x.map(|v| st.status.wpos[0] + v);
-                    x.y = x.y.map(|v| st.status.wpos[1] + v);
-                    x.z = x.z.map(|v| st.status.wpos[2] + v);
-                }
-                if origin == Origin::Agent {
-                    self.require_spindle_off(&st, "move")?;
-                }
-                if x.x.is_none() && x.y.is_none() && x.z.is_none() {
-                    bail!("give at least one of x, y, z");
-                }
-                // Check the target against travel.
-                if let Some(l) = self.limits(&st) {
-                    let base = if x.machine { [0.0; 3] } else { st.status.wco };
-                    for (i, v) in [x.x, x.y, x.z].iter().enumerate() {
-                        if let Some(v) = v {
-                            let m = v + base[i];
-                            if m < l.min[i] - 1e-3 || m > l.max[i] + 1e-3 {
-                                bail!("target {} = {} is outside machine travel ({}..{} machine)", ['X', 'Y', 'Z'][i], v, l.min[i], l.max[i]);
-                            }
-                        }
-                    }
-                }
-                let pre = if x.machine { "G53 " } else { "G90 " };
-                let mv = match x.feed { Some(f) => format!("G1 F{}", fmt_num(self.cap_feed(&st, f))), None => "G0".into() };
-                if x.x.is_some() || x.y.is_some() {
-                    self.lift_to_safe().await?;
-                    let mut l = format!("{pre}{mv}");
-                    if let Some(v) = x.x { l.push_str(&format!(" X{}", fmt_num(v))); }
-                    if let Some(v) = x.y { l.push_str(&format!(" Y{}", fmt_num(v))); }
-                    self.send(&l).await?;
-                }
-                if let Some(z) = x.z {
-                    self.send(&format!("{pre}{mv} Z{}", fmt_num(z))).await?;
-                }
-                self.sync().await?;
-                let st = ctl.state();
-                Ok(json!({ "wpos": st.status.wpos, "mpos": st.status.mpos }))
-            }
+            "goto" => self.goto(a, origin).await,
             "goto_zero" => {
                 let x: AxesArgs = args(a)?;
                 let axes = x.axes.unwrap_or_else(|| "XY".into()).to_uppercase();
@@ -1550,7 +1505,7 @@ impl Service {
                 for c in axes.chars() {
                     match c { 'X' => g["x"] = json!(0.0), 'Y' => g["y"] = json!(0.0), 'Z' => g["z"] = json!(0.0), _ => {} }
                 }
-                Box::pin(self.dispatch("goto", g, origin)).await
+                self.goto(g, origin).await
             }
             "goto_corner" => {
                 let x: CornerArgs = args(a)?;
@@ -1567,11 +1522,11 @@ impl Service {
                     "front_right" => (xr, yf),
                     c => bail!("unknown corner `{c}`: back_left, back_right, front_left, front_right"),
                 };
-                Box::pin(self.dispatch("goto", json!({ "x": cx, "y": cy, "machine": true }), origin)).await
+                self.goto(json!({ "x": cx, "y": cy, "machine": true }), origin).await
             }
             "park" => {
                 let p = self.config().park.ok_or_else(|| anyhow!("no park position saved (use park_set)"))?;
-                Box::pin(self.dispatch("goto", json!({"x": p[0], "y": p[1], "z": p[2], "machine": true}), origin)).await
+                self.goto(json!({"x": p[0], "y": p[1], "z": p[2], "machine": true}), origin).await
             }
             "park_set" => {
                 let st = self.require_connected()?;
@@ -2545,7 +2500,7 @@ impl Service {
                 let st = self.require_connected()?;
                 let f = |k: u32| st.setting_f64(k);
                 let on = |k: u32| f(k).map(|v| v != 0.0);
-                let axes = st.connection.axes.clone().unwrap_or_else(|| "XYZ".into());
+                let axes = st.axis_letters();
                 let dir = f(23).unwrap_or(0.0) as u32;
                 // Homing direction bits: set = toward the negative end.
                 let corner = format!("{} {}", if dir & 2 != 0 { "front" } else { "back" }, if dir & 1 != 0 { "left" } else { "right" });
@@ -2622,9 +2577,82 @@ impl Service {
         }
     }
 
-    fn cap_feed(&self, st: &MachineState, f: f64) -> f64 {
-        let max = [110, 111, 112].iter().filter_map(|k| st.setting_f64(*k)).fold(f64::MAX, f64::min);
-        if max.is_finite() && max > 0.0 && max < f64::MAX { f.min(max).max(1.0) } else { f.max(1.0) }
+    /// The `goto` operation. Its own function, not a nested `dispatch` call:
+    /// `goto_zero`, `goto_corner` and `park` call it directly. In debug builds
+    /// one `dispatch` step takes about 600 KB of stack, so a nested one
+    /// overflowed the 2 MB test and worker threads.
+    async fn goto(&self, a: Value, origin: Origin) -> Result<Value> {
+        let mut x: GotoArgs = args(a)?;
+        let st = self.require_connected()?;
+        if x.relative {
+            if x.machine {
+                bail!("relative and machine cannot be combined");
+            }
+            x.x = x.x.map(|v| st.status.wpos[0] + v);
+            x.y = x.y.map(|v| st.status.wpos[1] + v);
+            x.z = x.z.map(|v| st.status.wpos[2] + v);
+        }
+        if origin == Origin::Agent {
+            self.require_spindle_off(&st, "move")?;
+        }
+        if x.x.is_none() && x.y.is_none() && x.z.is_none() {
+            bail!("give at least one of x, y, z");
+        }
+        // Check the target against travel.
+        if let Some(l) = self.limits(&st) {
+            let base = if x.machine { [0.0; 3] } else { st.status.wco };
+            for (i, v) in [x.x, x.y, x.z].iter().enumerate() {
+                if let Some(v) = v {
+                    let m = v + base[i];
+                    if m < l.min[i] - 1e-3 || m > l.max[i] + 1e-3 {
+                        bail!("target {} = {} is outside machine travel ({}..{} machine)", ['X', 'Y', 'Z'][i], v, l.min[i], l.max[i]);
+                    }
+                }
+            }
+        }
+        let pre = if x.machine { "G53 " } else { "G90 " };
+        let mv = match x.feed { Some(f) => format!("G1 F{}", fmt_num(self.cap_feed(&st, f, [x.x.is_some(), x.y.is_some(), x.z.is_some(), false]))), None => "G0".into() };
+        if x.x.is_some() || x.y.is_some() {
+            self.lift_to_safe().await?;
+            let mut l = format!("{pre}{mv}");
+            if let Some(v) = x.x { l.push_str(&format!(" X{}", fmt_num(v))); }
+            if let Some(v) = x.y { l.push_str(&format!(" Y{}", fmt_num(v))); }
+            self.send(&l).await?;
+        }
+        if let Some(z) = x.z {
+            self.send(&format!("{pre}{mv} Z{}", fmt_num(z))).await?;
+        }
+        self.sync().await?;
+        let st = self.inner.ctl.state();
+        Ok(json!({ "wpos": st.status.wpos, "mpos": st.status.mpos }))
+    }
+
+    /// The `jog` answer. Kept out of `dispatch`: in debug builds every
+    /// temporary there takes stack space, and the tests' threads overflowed.
+    #[inline(never)]
+    fn jog_reply(&self, clamped: bool, d: [f64; 3], da: f64, feed: f64) -> Value {
+        let st = self.inner.ctl.state();
+        // The rotary angle too: with the rotary on the Y port it reads from Y.
+        let a_now = if self.rotary_y_active() { Some(st.status.wpos[1]) } else { st.status.a };
+        json!({ "moved": true, "clamped_to_limits": clamped, "delta": d, "delta_a": da, "wpos": st.status.wpos, "mpos": st.status.mpos, "a": a_now, "feed": feed })
+    }
+
+    /// Caps a feed at the slowest max rate ($110-$113) of the axes that move
+    /// (`moving`: X, Y, Z, A). An axis that stays still does not slow the
+    /// move: an X jog on a router with a slow Z still gets the X speed. With
+    /// the rotary on the Y port, A moves are Y moves ($111). A board that does
+    /// not report an A rate gets the slowest linear rate for A, to be safe.
+    fn cap_feed(&self, st: &MachineState, f: f64, moving: [bool; 4]) -> f64 {
+        let rate = |k: u32| st.setting_f64(k).filter(|v| *v > 0.0);
+        let slowest_linear = [110, 111, 112].into_iter().filter_map(rate).fold(f64::MAX, f64::min);
+        let a_rate = rate(if self.rotary_y_active() { 111 } else { 113 }).unwrap_or(slowest_linear);
+        let max = [rate(110), rate(111), rate(112), Some(a_rate)]
+            .into_iter()
+            .zip(moving)
+            .filter(|(_, m)| *m)
+            .filter_map(|(r, _)| r)
+            .fold(f64::MAX, f64::min);
+        if max < f64::MAX { f.min(max).max(1.0) } else { f.max(1.0) }
     }
 
     fn mark_zeroed(&self, line: &str) {

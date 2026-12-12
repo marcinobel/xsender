@@ -154,3 +154,67 @@ async fn trace_log_writes_traffic_to_disk() {
     assert!(text.contains("> $I"), "the connect handshake is traced: {text}");
     assert!(text.contains("< <Idle"), "status reports are traced too: {text}");
 }
+
+/// A classic Grbl board (TwoTrees TTC450 Ultra) sends no status reports while
+/// it homes. The link must stay up for the whole cycle, not drop after the
+/// normal 5 s silence limit.
+#[tokio::test]
+async fn quiet_homing_keeps_the_link() {
+    home_dir();
+    let g = fake_grbl::start(fake_grbl::Kind::QuietHoming).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": g.address })).await;
+    let ctl = svc.controller();
+    let t = std::time::Instant::now();
+    let r = ctl.send_line("$H", Duration::from_secs(30)).await;
+    assert!(r.is_ok(), "homing reply: {r:?}");
+    assert!(t.elapsed() >= fake_grbl::QUIET_HOMING, "the board was silent for the whole cycle");
+    assert_eq!(ctl.state().connection.state, ConnState::Connected, "{:?}", ctl.state().connection.last_error);
+}
+
+/// When a silent controller counts as lost, xsender closes the port fully, so
+/// a reconnect does not fail with "Device or resource busy".
+#[tokio::test]
+async fn lost_link_releases_the_port() {
+    home_dir();
+    let g = fake_grbl::start(fake_grbl::Kind::Grbl11).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": g.address })).await;
+    let ctl = svc.controller();
+    g.mute.store(true, std::sync::atomic::Ordering::Relaxed);
+    ctl.wait_for(Duration::from_secs(15), |s| s.connection.state == ConnState::Disconnected).await.expect("silent board counts as lost");
+    let t = std::time::Instant::now();
+    while !g.peer_closed.load(std::sync::atomic::Ordering::Relaxed) && t.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(g.peer_closed.load(std::sync::atomic::Ordering::Relaxed), "the port is still held open after the link was lost");
+}
+
+/// A status report already on its way when the person resumes still says
+/// Hold. It must not pause the job again as if the program had an M0: the
+/// job then stopped sending lines and never finished (seen as a flaky
+/// `mcp_e2e::agent_runs_a_job_through_mcp_alone`).
+#[tokio::test]
+async fn stale_hold_after_resume_does_not_pause_the_job() {
+    home_dir();
+    let g = fake_grbl::start(fake_grbl::Kind::StaleHold).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "connect", json!({ "tcp": g.address })).await;
+    let ctl = svc.controller();
+    call(&svc, "file_load_text", json!({ "name": "stale.nc", "gcode": "G21 G90\nG1 X1 F600\nG1 X2\nG1 X3\nM2\n" })).await;
+    call(&svc, "job_run", json!({ "force": true })).await;
+    ctl.wait_for(Duration::from_secs(10), |s| s.status.state == "Run").await.expect("job runs");
+    call(&svc, "job_pause", json!({})).await;
+    ctl.wait_for(Duration::from_secs(10), |s| s.status.state == "Hold").await.expect("held");
+    let mut ev = ctl.subscribe();
+    call(&svc, "job_resume", json!({})).await;
+    let done = ctl.wait_for(Duration::from_secs(10), |s| s.job.state == xsender_core::state::JobState::Completed).await;
+    let mut repaused = None;
+    while let Ok(e) = ev.try_recv() {
+        if let xsender_core::controller::Event::Job { state: xsender_core::state::JobState::Paused, message } = e {
+            repaused = message;
+        }
+    }
+    assert!(repaused.is_none(), "the job paused again after resume: {repaused:?}");
+    assert!(done.is_ok(), "the job did not finish after resume: {:?}", ctl.state().job);
+}

@@ -50,6 +50,11 @@ cargo test --workspace --no-fail-fast
 - The simulator is slow. A full run takes several minutes; single test files
   take one to three minutes. Run one file with
   `cargo test -p xsender-core --test parity_rotary`.
+- The grblHAL simulator is not a classic Grbl board. Behaviour seen only on a
+  real TwoTrees TTC450 Ultra (silent while homing, no homed flag, machine name
+  in `$I`) is tested against a fake board built from that machine's recorded
+  traffic: `crates/xsender-core/tests/common/fake_ttc450.rs`, tests in
+  `parity_ttc450.rs`.
 - Tests in one test file share one temporary `XSENDER_HOME`, so they share the
   settings file. A test that depends on a setting must set it first (see
   `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
@@ -83,8 +88,10 @@ including ones a test run is using, so run it only when no tests run.
 
 For an agent, register `xsender mcp` as a stdio MCP server (MCP – Model Context
 Protocol, the standard way AI agents call tools). Agent motion waits for a
-person's approval by default. Agents cannot approve: a person runs
-`xsender approvals` and `xsender approve <id>`. See `docs/hazards.md`.
+person's approval by default. Agents cannot approve: the xsender window comes
+to the front with an Allow box, or a person runs `xsender approvals` and
+`xsender approve <id>`. The agent tools link up again by themselves after a
+daemon restart. See `docs/hazards.md`.
 
 ## Docs
 

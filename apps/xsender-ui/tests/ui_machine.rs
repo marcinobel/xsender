@@ -9,10 +9,30 @@ use xsender_ui::app::Tab;
 
 fn ultra_travel() -> xsender_core::state::MachineState {
     let mut m = machine("Idle");
-    for (k, v) in [(130, "460"), (131, "460"), (132, "100")] {
+    for (k, v) in [(130, "465"), (131, "465"), (132, "100")] {
         m.settings.insert(k, v.into());
     }
     m
+}
+
+/// Real-machine lesson: the board names itself in `$I`; the window suggests
+/// the profile from that name even when the travel does not match, and the
+/// Info tab shows the name, the board's firmware and the axes.
+#[test]
+fn profile_suggested_from_the_board_name() {
+    let mut m = machine("Idle");
+    m.connection.machine = Some("LKS_TTC-450Ultra".into());
+    m.connection.vendor_firmware = Some("1.0.41".into());
+    m.status.a = Some(0.0);
+    let mut h = harness(Tab::Settings, status(&m));
+    settings_page(&mut h, "Machine");
+    h.get_by_label("The board says it is a TwoTrees TTC450 Ultra.");
+    h.get_by_label("Use TwoTrees TTC450 Ultra");
+    let mut h = harness(Tab::Info, status(&m));
+    h.run_steps(2);
+    h.get_by_label("LKS_TTC-450Ultra");
+    h.get_by_label("1.0.41");
+    h.get_by_label("XYZA");
 }
 
 #[test]
@@ -26,8 +46,8 @@ fn profile_suggested_chosen_and_written_after_a_confirm() {
     patch_config(&mut h, json!({ "machine_profile": "twotrees_ttc450_ultra" }));
     h.run_steps(2);
     assert!(h.query_by_label("Use TwoTrees TTC450 Ultra").is_none());
-    h.get_by_label("Work area: X 460 × Y 460 × Z 100 mm");
-    h.get_by_label("Rotary: A axis, 35.556 steps/° (estimate: check with a 360° turn)");
+    h.get_by_label("Work area: X 465 × Y 465 × Z 100 mm");
+    h.get_by_label("Rotary: A axis, 35.556 steps/°");
     h.get_by_label("Write these firmware values…").click();
     h.run_steps(2);
     assert!(calls(&h, "machine_profile_set").iter().all(|a| a.get("apply_settings").is_none()), "nothing written before the confirm");

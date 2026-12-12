@@ -18,6 +18,37 @@ fn a_axis_machine() -> xsender_core::state::MachineState {
     m
 }
 
+/// Real-machine lesson (hazard H52): a TTC450 Ultra ships with $103=35.556
+/// and $113=4000. The page shows those, not xsender's stored defaults.
+#[test]
+fn rotary_page_shows_the_board_values() {
+    let mut m = a_axis_machine();
+    m.settings.insert(113, "4000.000".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true, "resolution": 19.75308642, "max_rate": 8000.0 } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("The board's own values ($103, $113). Saving writes new ones to the board.");
+    assert_eq!(h.get_by_label("Steps per degree").value().as_deref(), Some("35.556"));
+    assert_eq!(h.get_by_label("Max speed").value().as_deref(), Some("4000 °/min"));
+    assert!(h.query_by_label("Unsaved").is_none(), "nothing changed yet");
+}
+
+/// A axis wiring on a board that has not reported $103: rotary mode writes
+/// nothing (H52), so the page must not say it does.
+#[test]
+fn a_axis_help_says_only_saving_writes() {
+    let mut m = machine("Idle");
+    m.connection.axes = Some("XYZA".into());
+    m.status.a = Some(0.0);
+    let mut h = harness(Tab::Tools, status(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Saving writes these to the board ($103, $113).");
+    assert!(h.query_by_label("Written to the board when rotary mode is on.").is_none());
+}
+
 #[test]
 fn rotary_page_shows_on_request_and_sends_its_actions() {
     let mut h = harness(Tab::Tools, status(&a_axis_machine()));

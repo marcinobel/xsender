@@ -68,7 +68,21 @@ pub fn program_a_to_y(lines: &[String]) -> Vec<String> {
 
 /// The board has an A axis of its own.
 pub fn board_has_a(st: &MachineState) -> bool {
-    st.connection.axes.as_deref().is_some_and(|a| a.contains('A')) || st.status.a.is_some()
+    st.axis_letters().contains('A')
+}
+
+/// The rotary values a board with its own A axis holds ($103 steps per
+/// degree, $113 max speed), when it reports both. On such a board these are
+/// the truth: the maker set them for its rotary, so xsender shows and keeps
+/// them and never writes its own over them unless a person saves new ones.
+pub fn board_a_values(st: &MachineState, port: RotaryPort) -> Option<(f64, f64)> {
+    if port != RotaryPort::AAxis {
+        return None;
+    }
+    match (st.setting_f64(103), st.setting_f64(113)) {
+        (Some(r), Some(m)) if r > 0.0 && m > 0.0 => Some((r, m)),
+        _ => None,
+    }
 }
 
 /// The wiring in use: "a_axis" or "y_port".
@@ -313,13 +327,16 @@ impl Service {
         let st = self.inner.ctl.state();
         let port = effective_port(&c, &st);
         let file = self.loaded_file().map(|f| xsender_gcode::rotary_kind(&f.info));
+        // A board with its own A axis: its values are the ones in use.
+        let board = board_a_values(&st, port);
         json!({
             "enabled": c.enabled,
             "port": port,
             "board_has_a": board_has_a(&st),
             "a_sent_as_y": c.enabled && port == RotaryPort::YPort,
-            "resolution": c.resolution,
-            "max_rate": c.max_rate,
+            "resolution": board.map_or(c.resolution, |b| b.0),
+            "max_rate": board.map_or(c.max_rate, |b| b.1),
+            "values_from": if board.is_some() { "board" } else { "xsender" },
             "firmware": {
                 "steps_per_deg": st.settings.get(&if port == RotaryPort::AAxis { 103 } else { 101 }),
                 "max_rate": st.settings.get(&if port == RotaryPort::AAxis { 113 } else { 111 }),
@@ -348,13 +365,12 @@ impl Service {
 
     pub(super) fn machine_profiles(&self) -> Value {
         let st = self.inner.ctl.state();
-        let travel = match (st.setting_f64(130), st.setting_f64(131), st.setting_f64(132)) {
-            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
-            _ => None,
-        };
+        let s = crate::profiles::suggest_for(&st);
         json!({
             "current": self.config().machine_profile,
-            "suggested": crate::profiles::suggest(travel),
+            "suggested": s.map(|s| s.0),
+            "suggested_by": s.map(|s| s.1),
+            "machine": st.connection.machine,
             "profiles": crate::profiles::all(),
         })
     }
@@ -374,6 +390,12 @@ impl Service {
             c.rotary.resolution = r.resolution;
             c.rotary.max_rate = r.max_rate;
             rotary_changed = true;
+            // The board's own A values win over the preset (see `board_a_values`).
+            let st = self.inner.ctl.state();
+            if let Some((res, max)) = board_a_values(&st, effective_port(&c.rotary, &st)) {
+                c.rotary.resolution = res;
+                c.rotary.max_rate = max;
+            }
         }
         let mut before = serde_json::Map::new();
         let mut sent = vec![];
@@ -432,16 +454,13 @@ impl Service {
             let _ = self.send("$$").await;
             self.send("G4 P0.5").await?;
         } else if on {
-            // A real A axis: make sure the rotary values are in the firmware.
-            for (k, v) in [(103, c.resolution), (113, c.max_rate)] {
-                let cur = st.setting_f64(k);
-                if cur.is_some_and(|x| (x - v).abs() > 1e-6) {
-                    self.set_setting(k, &fmt_num(v)).await?;
-                    sent.push(format!("${k}={}", fmt_num(v)));
-                }
-            }
-            if !sent.is_empty() {
-                let _ = self.send("$$").await;
+            // A real A axis: the board's own values are right for its rotary
+            // (TwoTrees ships $103=35.556, $113=4000). Writing xsender's over
+            // them made every turn short and the motor too fast. Take the
+            // board's values instead; only `rotary_settings` writes A values.
+            if let Some((res, max)) = board_a_values(&st, port) {
+                c.resolution = res;
+                c.max_rate = max;
             }
         }
         c.enabled = on;

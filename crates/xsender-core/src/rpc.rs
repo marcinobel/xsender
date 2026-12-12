@@ -139,6 +139,8 @@ pub struct Client {
     pending: Pending,
     next: Arc<AtomicU64>,
     origin: Origin,
+    /// False once the daemon closed the connection.
+    alive: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Client {
@@ -155,6 +157,8 @@ impl Client {
         });
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let p2 = pending.clone();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let alive2 = alive.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(l)) = lines.next_line().await {
@@ -170,17 +174,29 @@ impl Client {
                 }
             }
             // Daemon gone: fail everything still waiting.
+            alive2.store(false, Ordering::SeqCst);
             for (_, tx) in p2.lock().unwrap().drain() {
                 let _ = tx.send(Err(anyhow!("xsender daemon closed the connection")));
             }
         });
-        Ok(Client { tx, pending, next: Arc::new(AtomicU64::new(1)), origin })
+        Ok(Client { tx, pending, next: Arc::new(AtomicU64::new(1)), origin, alive })
+    }
+
+    /// False once the daemon closed this connection (it stopped or restarted).
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst) && !self.tx.is_closed()
     }
 
     pub async fn call(&self, op: &str, args: Value) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
+        // A link that already dropped would never answer: fail now instead of
+        // waiting forever (the reader set `alive` before failing the waiters).
+        if !self.alive.load(Ordering::SeqCst) {
+            self.pending.lock().unwrap().remove(&id);
+            bail!("daemon connection closed");
+        }
         let req = json!({ "id": id, "op": op, "args": args, "origin": self.origin });
         self.tx.send(req.to_string()).map_err(|_| anyhow!("daemon connection closed"))?;
         rx.await.map_err(|_| anyhow!("daemon connection closed"))?
@@ -211,9 +227,56 @@ impl Client {
     }
 }
 
+/// A daemon client that survives a daemon restart: before each call it checks
+/// the link and connects again when the daemon went away. A call that was
+/// already sent when the link dropped is not sent again: it may have run (a
+/// move, a setting), so the caller is told to read the state first.
+pub struct Reconnecting {
+    path: std::path::PathBuf,
+    origin: Origin,
+    /// Start this program's daemon when none runs.
+    spawn: Option<std::path::PathBuf>,
+    cur: tokio::sync::Mutex<Option<Client>>,
+}
+
+impl Reconnecting {
+    pub fn new(path: std::path::PathBuf, origin: Origin, spawn: Option<std::path::PathBuf>) -> Reconnecting {
+        Reconnecting { path, origin, spawn, cur: tokio::sync::Mutex::new(None) }
+    }
+
+    /// The live client, connecting (again) when there is none.
+    pub async fn client(&self) -> Result<Client> {
+        let mut cur = self.cur.lock().await;
+        if let Some(c) = cur.as_ref().filter(|c| c.is_alive()) {
+            return Ok(c.clone());
+        }
+        let c = match &self.spawn {
+            Some(exe) => connect_or_spawn_at(&self.path, exe, self.origin).await?,
+            None => Client::connect(&self.path, self.origin).await?,
+        };
+        *cur = Some(c.clone());
+        Ok(c)
+    }
+
+    pub async fn call(&self, op: &str, args: Value) -> Result<Value> {
+        let c = self.client().await?;
+        match c.call(op, args).await {
+            Err(e) if !c.is_alive() => Err(anyhow!(
+                "the link to the xsender daemon dropped while `{op}` was running, so it may or may not have happened; \
+                 read `status` before trying again (the next call links up again): {e:#}"
+            )),
+            r => r,
+        }
+    }
+}
+
 /// Connects to the daemon, starting `exe daemon` in the background if none runs.
 pub async fn connect_or_spawn(exe: &Path, origin: Origin) -> Result<Client> {
-    let path = socket_path();
+    connect_or_spawn_at(&socket_path(), exe, origin).await
+}
+
+async fn connect_or_spawn_at(path: &Path, exe: &Path, origin: Origin) -> Result<Client> {
+    let path = path.to_path_buf();
     if let Ok(c) = Client::connect(&path, origin).await {
         return Ok(c);
     }

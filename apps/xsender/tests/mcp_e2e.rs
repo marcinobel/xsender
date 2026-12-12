@@ -183,8 +183,9 @@ async fn agent_runs_a_job_through_mcp_alone() {
     let _ = p1;
 
     ok(&c, "job_resume", json!({})).await;
-    let s = wait_status(&c, "running again", 15, |s| state(s) == "Run" && job(s) == "running").await;
-    assert_ne!(s["machine"]["status"]["mpos"], p2, "machine moves again after resume");
+    // The first Run report can come before the motors move (same position as
+    // in the hold), so wait for Run and a new position together.
+    wait_status(&c, "running and moving again", 15, |s| state(s) == "Run" && job(s) == "running" && s["machine"]["status"]["mpos"] != p2).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
     ok(&c, "job_stop", json!({})).await;
@@ -234,4 +235,45 @@ async fn agent_motion_waits_for_a_person_by_default() {
     assert_ne!(r["isError"], json!(true), "home after approval: {r}");
     wait_status(&c, "homed", 30, |s| s["machine"]["status"]["homed"] == json!(true)).await;
     c.cancel().await.unwrap();
+}
+
+/// Starts a daemon again on `env`'s socket and settings (after a restart).
+async fn restart_daemon(env: &mut Env) {
+    let _ = env.daemon.kill();
+    let _ = env.daemon.wait();
+    env.daemon = std::process::Command::new(BIN)
+        .arg("daemon")
+        .env("XSENDER_HOME", &env.home)
+        .env("XSENDER_SOCKET", &env.sock)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("restart daemon");
+    let t = Instant::now();
+    while Client::connect(&env.sock, Origin::Ui).await.is_err() {
+        assert!(t.elapsed() < Duration::from_secs(10), "daemon did not restart");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Real-machine lesson (2026-12-11): after the daemon restarted, every agent
+/// tool answered "daemon connection closed" until the person reconnected the
+/// MCP server by hand. The tools must link up again by themselves, and tell
+/// the agent where the person approves.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_tools_survive_a_daemon_restart() {
+    let mut env = start_daemon().await;
+    let c = mcp_client(&env.home, &env.sock).await;
+    let tools = c.list_all_tools().await.expect("tools/list");
+    let home = tools.iter().find(|t| t.name == "home").expect("home tool");
+    let d = home.description.as_deref().unwrap_or("");
+    assert!(d.contains("clicks Allow in the xsender window"), "{d}");
+    let info = c.peer_info().and_then(|i| i.instructions.clone()).unwrap_or_default();
+    assert!(info.contains("click Allow there"), "{info}");
+
+    ok(&c, "status", json!({})).await;
+    restart_daemon(&mut env).await;
+    // The first call after the restart already works: no manual reconnect.
+    let s = ok(&c, "status", json!({})).await;
+    assert!(s["machine"].is_object(), "{s}");
 }

@@ -226,7 +226,7 @@ pub struct Config {
     pub ui_density: String,
     /// The program card's big progress view (percent and time left) is open.
     pub big_progress: bool,
-    /// Single cues switched off: job_done, alarm, tool_change, probe_ok.
+    /// Single cues switched off: job_done, alarm, tool_change, probe_ok, approval.
     pub sounds_off: Vec<String>,
     /// 3D view: light colours (older switch; `vis_background` wins when set).
     pub vis_light_theme: bool,
