@@ -8,6 +8,7 @@
 use crate::codes;
 use crate::protocol::{self, rt, Firmware, Incoming};
 use crate::state::*;
+use crate::status_polls::{PollMark, StatusPolls};
 use crate::transport::{self, Target, Writer};
 use anyhow::{anyhow, bail, Result};
 use schemars::JsonSchema;
@@ -224,13 +225,16 @@ enum SentKind {
     Job(usize),
 }
 
-/// Longest wait for a feed hold to stop the machine before a job stop resets anyway.
+/// Longest wait for a feed hold to stop the machine before a job stop resets
+/// anyway. It starts when the board has had the hold, not when Stop is pressed:
+/// a slow board may read the hold late and would be reset while moving.
 const STOP_RESET_FALLBACK: Duration = Duration::from_secs(10);
 
 struct Sent {
     len: usize,
     text: String,
     kind: SentKind,
+    polls: PollMark,
 }
 
 /// M0 or M1 (program pause) in a cleaned line.
@@ -239,6 +243,18 @@ fn is_program_pause(t: &str) -> bool {
         let w = w.to_ascii_uppercase();
         w.strip_prefix('M').and_then(|n| n.parse::<f64>().ok()).is_some_and(|n| n == 0.0 || n == 1.0)
     })
+}
+
+/// A job stop waiting for the feed hold to bring the machine to rest.
+enum StopRequest {
+    /// Reports still to come until one shows the machine after the hold: the
+    /// ones already asked for may be older than it. This always ends: polls go
+    /// on, and a silent board ends in a lost link. It can take as long as the
+    /// homing did when a board skipped the polls while it homed for a paused
+    /// job; that homing is over, so the machine is at rest.
+    OldReports(u64),
+    /// Reports show the machine after the hold, since this time.
+    HoldSeen(Instant),
 }
 
 struct ActiveJob {
@@ -255,7 +271,7 @@ struct ActiveJob {
     /// Send `$C` at the end to leave check mode.
     check_mode: bool,
     finishing_since: Option<Instant>,
-    stop_since: Option<Instant>,
+    stopping: Option<StopRequest>,
 }
 
 struct Actor {
@@ -274,6 +290,7 @@ struct Actor {
     connect_reply: Option<(oneshot::Sender<Result<()>>, Instant)>,
     handshake: u8,
     last_status: Instant,
+    polls: StatusPolls,
     reset_sent: bool,
     want_hold: bool,
     dirty: bool,
@@ -308,6 +325,9 @@ fn lost_after() -> Duration {
 /// reports while they home, so the normal limit would drop the link mid-cycle.
 /// Matches the `home` operation's reply timeout.
 const HOMING_SILENCE_MAX: Duration = Duration::from_secs(180);
+/// Silence after `$H` that shows the board is homing. Ten unanswered polls: a
+/// board that only moves answers each one.
+const HOMING_SILENCE_MIN: Duration = Duration::from_secs(2);
 
 /// After a resume, how long Hold reports count as old ones sent before the
 /// cycle start landed. A real M0/M1 hold lasts longer and is caught after.
@@ -318,6 +338,9 @@ const STALE_HOLD_AFTER_RESUME: Duration = Duration::from_millis(1500);
 fn classic_grbl_info(c: &crate::state::Connection) -> bool {
     c.version.as_deref().is_some_and(|v| !v.is_empty()) && c.options.as_deref().is_some_and(|o| o.split(',').count() == 3)
 }
+
+/// Why a cycle start is refused while a job stop waits for its reset.
+pub(crate) const STOPPING: &str = "the job is stopping; wait until it has stopped";
 
 /// `$H` or a single-axis homing command (`$HX`, `$HY`, ...).
 fn is_homing_line(t: &str) -> bool {
@@ -344,6 +367,7 @@ impl Actor {
             connect_reply: None,
             handshake: 0,
             last_status: Instant::now(),
+            polls: StatusPolls::default(),
             reset_sent: false,
             want_hold: false,
             dirty: false,
@@ -403,7 +427,12 @@ impl Actor {
             tokio::select! {
                 biased;
                 Some(b) = rt_rx.recv() => {
-                    self.write_rt(b).await;
+                    if b == rt::RESUME && self.st.job.state == JobState::Stopping {
+                        // It could start the machine just before the reset.
+                        self.emit(Event::Console { dir: "info".into(), text: "cycle start ignored: the job is stopping".into() });
+                    } else {
+                        self.write_rt(b).await;
+                    }
                 }
                 Some(rx) = rx_rx.recv() => {
                     match rx {
@@ -456,6 +485,9 @@ impl Actor {
         if self.writer.is_none() {
             return;
         }
+        if matches!(b, rt::STATUS | rt::STATUS_FULL) {
+            self.polls.ask();
+        }
         if b != rt::STATUS {
             self.emit(Event::Console { dir: "out".into(), text: rt_name(b).into() });
         }
@@ -481,6 +513,8 @@ impl Actor {
         }
         self.buffered = 0;
         if let Some(j) = &mut self.job {
+            // A stop still waiting has its reset now.
+            j.stopping = None;
             if matches!(self.st.job.state, JobState::Running | JobState::Paused | JobState::Stopping) {
                 let stopped = self.st.job.state == JobState::Stopping;
                 self.st.job.state = if stopped { JobState::Stopped } else { JobState::Failed };
@@ -562,10 +596,11 @@ impl Actor {
                         self.handshake = 0;
                         self.reset_sent = false;
                         self.last_status = Instant::now();
+                        self.polls = StatusPolls::default();
                         self.connect_reply = Some((reply, Instant::now()));
                         self.emit(Event::Connection { state: ConnState::Connecting, message: Some(target.to_string()) });
                         self.write_raw(b"\n").await;
-                        self.write_raw(&[rt::STATUS]).await;
+                        self.write_rt(rt::STATUS).await;
                     }
                     Err(e) => {
                         self.st.connection.state = ConnState::Disconnected;
@@ -649,7 +684,7 @@ impl Actor {
                     tc_wait: None,
                     check_mode: false,
                     finishing_since: None,
-                    stop_since: None,
+                    stopping: None,
                 });
                 self.dirty = true;
             }
@@ -687,9 +722,12 @@ impl Actor {
                 let r = if matches!(self.st.job.state, JobState::Running | JobState::Paused) {
                     self.st.job.state = JobState::Stopping;
                     if let Some(j) = &mut self.job {
-                        j.stop_since = Some(Instant::now());
+                        j.stopping = Some(StopRequest::OldReports(self.polls.open()));
                     }
                     self.dirty = true;
+                    Ok(())
+                } else if self.st.job.state == JobState::Stopping {
+                    // The first stop still waits for the machine to come to rest.
                     Ok(())
                 } else if self.writer.is_some() {
                     // Not a job: hold already sent; reset only if something moves.
@@ -789,7 +827,7 @@ impl Actor {
         job.tc_wait = None;
         job.check_mode = opts.check_mode;
         job.finishing_since = None;
-        job.stop_since = None;
+        job.stopping = None;
         self.st.job.state = JobState::Running;
         self.st.job.start_line = start;
         self.st.job.check_mode = opts.check_mode;
@@ -804,7 +842,18 @@ impl Actor {
         Ok(())
     }
 
+    /// The board is homing for certain: `$H` is the oldest line without an
+    /// answer, and the board says so or has gone silent. A `$H` that waits
+    /// behind moves does not count: a board that moves keeps reporting.
+    fn homing_now(&self) -> bool {
+        self.sent.front().is_some_and(|s| is_homing_line(&s.text))
+            && (self.st.status.state == "Home" || self.last_status.elapsed() > HOMING_SILENCE_MIN)
+    }
+
     async fn resume_job(&mut self) -> Result<()> {
+        if self.st.job.state == JobState::Stopping {
+            bail!("{STOPPING}");
+        }
         if self.st.job.state != JobState::Paused {
             // Plain cycle start for a held machine (e.g. after M0 outside a job).
             if self.st.status.state.starts_with("Hold") || self.st.status.state == "Door" {
@@ -853,7 +902,7 @@ impl Actor {
         if self.writer.is_none() {
             return;
         }
-        self.write_raw(&[rt::STATUS]).await;
+        self.write_rt(rt::STATUS).await;
         let silent = self.last_status.elapsed();
         if let Some((_, since)) = &self.connect_reply {
             let since = since.elapsed();
@@ -875,15 +924,23 @@ impl Actor {
         // Job bookkeeping that depends on time.
         let idle = self.st.status.state == "Idle";
         let hold_done = self.st.status.state == "Hold" && self.st.status.substate == Some(0);
+        let homing = self.homing_now();
         let mut do_reset = false;
         let mut finished = false;
         if let Some(j) = &mut self.job {
-            if let Some(since) = j.stop_since {
+            if homing && j.stopping.is_some() {
+                // Grbl ignores the hold while it homes: only a reset stops the
+                // axes. The position is not valid before homing ends, so none
+                // is lost.
+                j.stopping = None;
+                do_reset = true;
+            }
+            if let Some(StopRequest::HoldSeen(since)) = &j.stopping {
                 // Reset only once the hold has brought the machine to rest: a
                 // reset while moving loses position (grbl alarm 3). The
                 // fallback covers a controller that never reports Hold:0.
                 if idle || hold_done || since.elapsed() > STOP_RESET_FALLBACK {
-                    j.stop_since = None;
+                    j.stopping = None;
                     do_reset = true;
                 }
             }
@@ -974,7 +1031,7 @@ impl Actor {
         self.emit(Event::Console { dir: "out".into(), text: text.clone() });
         let mut bytes = text.clone().into_bytes();
         bytes.push(b'\n');
-        self.sent.push_back(Sent { len, text, kind });
+        self.sent.push_back(Sent { len, text, kind, polls: self.polls.mark() });
         self.write_raw(&bytes).await;
         self.dirty = true;
     }
@@ -1097,6 +1154,7 @@ impl Actor {
 
     fn on_ack(&mut self, err: Option<u32>) {
         let Some(s) = self.sent.pop_front() else { return };
+        self.polls.line_acked(s.polls);
         if is_homing_line(&s.text) {
             // Classic Grbl reports no homed flag: a full `$H` that ends in
             // `ok` with no alarm on the way is the proof. (grblHAL's `H:`
@@ -1211,6 +1269,14 @@ impl Actor {
 
     async fn on_status(&mut self, s: protocol::StatusReport) {
         self.last_status = Instant::now();
+        self.polls.answered();
+        if let Some(stop) = self.job.as_mut().and_then(|j| j.stopping.as_mut()) {
+            match stop {
+                StopRequest::OldReports(0) => *stop = StopRequest::HoldSeen(Instant::now()),
+                StopRequest::OldReports(n) => *n -= 1,
+                StopRequest::HoldSeen(_) => {}
+            }
+        }
         let st = &mut self.st.status;
         st.seq += 1;
         st.state = s.state.clone();

@@ -1346,10 +1346,10 @@ impl Service {
                 Ok(json!({ "sent": "feed hold" }))
             }
             "cycle_start" => {
-                if ctl.state().job.state == JobState::Paused {
-                    ctl.resume().await?;
-                } else {
-                    ctl.realtime(rt::RESUME)?;
+                match ctl.state().job.state {
+                    JobState::Paused => ctl.resume().await?,
+                    JobState::Stopping => bail!("{}", crate::controller::STOPPING),
+                    _ => ctl.realtime(rt::RESUME)?,
                 }
                 Ok(json!({ "sent": "cycle start" }))
             }
