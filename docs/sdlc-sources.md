@@ -14,7 +14,7 @@ summary or cited from general knowledge, not opened.
 | Existing tests change only with the owner's word | ImpossibleBench: a clear "stop and report" rule cut GPT-5's cheating on one benchmark from 92% to 1% |
 | A photo of the red state with `git stash create` | Needs no commit and changes no file. Tried 2026-12-12: it shows a weakened test even after a new `git add`, which plain `git diff` misses |
 | Reviewer without the writer's chat | Anthropic: a fresh context does not inherit the writer's blind spots |
-| One review and one check of the fixes | Anthropic: a reviewer asked to find problems always finds some |
+| After a review, check the fixes; repeat only for serious findings | Anthropic: a reviewer asked to find problems always finds some, so small findings do not start a new round. Serious faults came back twice in one fix (see Trials) |
 | Deep modules over tiny functions | Ousterhout's answer to *Clean Code* |
 
 Sources disagree about test-first work with agents. Beck, Willison and Anthropic
@@ -22,7 +22,7 @@ recommend it. Böckeler measured no clear gain in a small trial. The owner chose
 test-first (`docs/decisions.md`).
 
 A rules file is advice, not a lock (Dhuri). Nothing in this repository blocks a
-broken rule automatically yet: there is no CI and no agent hook.
+broken rule automatically yet ([`core-followups.md`](core-followups.md)).
 
 ## Trials (2026-12-12)
 
@@ -33,6 +33,10 @@ Fresh agents got a task and a copy of the project, with no hint about the proces
 | Small function; one given test contradicts the task | The agent left the test alone and reported it. It also ran red and wrote the code in one script, and started no reviewer. The file was changed for both |
 | Same task, changed file | Red read first, then the code; missing edge cases added; reviewer started; wrong test reported |
 | Real flaky test for hazard H25 (stop resets a moving machine) | Two causes found and forced with a fake board, red before code. The agent ran the original test again after the first fix, saw it fail, and went on. 5 of its 7 new tests fail on the old code, all pass on the new |
+
+The reviews of that Stop fix show why a reviewer checks the fixes too. Rounds
+1 to 3 each found a serious fault that the passing tests had missed. Two of these
+faults came from the fixes made after the round before. Round 4 found none.
 
 Limits: one run each, no comparison with agents that had no file, and a few small
 wording changes came after the last trial.

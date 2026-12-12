@@ -17,8 +17,8 @@ Run nothing heavy next to the simulator tests: they depend on timing. Do not run
 ## The loop
 
 1. **Understand.** Write the acceptance criteria. Read the code you will change,
-   its callers and tests, `docs/decisions.md`, and `docs/hazards.md` if the change
-   can affect motion.
+   its callers and tests, `docs/decisions.md`, and `docs/hazards.md` and
+   `docs/core-followups.md` if the change can affect motion.
 2. **Design.** A few lines of prose: which module owns it, which types, which
    errors. No production code yet.
 3. **Specify.** List every test: its name and the exact result it expects. Cover
@@ -174,7 +174,9 @@ findings" and what it checked.
 | New crate or version | Dependency: need, licence, upkeep, known vulnerabilities |
 
 Fix each real finding; a fix that changes behaviour starts at red. The reviewer
-checks the fixes and your answers once more. An open serious finding means not done.
+checks the fixes and your answers. If that check finds a serious fault, fix it and
+have it checked again, until none is left: a fix can add a new fault. An open serious
+finding means not done.
 Only if you have no tool to start one, give your caller the same material and say
 that the work is not done, because the review is open.
 

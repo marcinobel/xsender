@@ -39,6 +39,12 @@ travel ($130–$132) matches one.
   2. Put a mark on the chuck. Jog A by 360°.
   3. If the mark does not come back to the same place, measure the real turn
      and set steps per degree = 35.556 × 360 / measured degrees.
+- Steps per degree or speed saved while not connected are kept until you save
+  new ones or choose a machine profile with a rotary (hazard H52):
+  - Board with its own A axis: Tools > Rotary shows them as "not on the board".
+    To write them, connect, type them in again and save.
+  - Rotary on the Y port: they are written when you turn rotary mode on.
+    xsender does not know which machine they were for, so check them first.
 - Zero Z on the axis: "Zero Z on the axis: touch the bed" touches the bed (or a
   plate on it; subtract its thickness) and sets Z so 0 is the axis.
 - Or touch the top of round stock with "Probe rotary Z" and set "Surface above
@@ -64,7 +70,8 @@ tests in `parity_ttc450.rs`):
 - `[OPT:VMPH,63,511]`: three fields, as classic Grbl.
 
 Not yet checked on the real machine: rotary mode, a full 360° turn, probing,
-running a job.
+running a job, and Stop job (at rest, while cutting and while homing; hazard
+H25).
 
 ## Real-machine sessions
 
@@ -72,8 +79,12 @@ running a job.
   the development Mac. It shows up as `/dev/cu.usbserial-210` (CH340, 115200)
   only on a data-capable USB cable plugged straight into the Mac.
 - Connect with `xsender daemon --connect /dev/cu.usbserial-210@115200`.
-- A webcam looks at the bed: the `webcam` MCP server in `.mcp.json`, camera
+- A webcam looks at the bed: the `webcam` MCP server in `.mcp.json` (a local
+  file, not in git; ask the owner if it is missing), camera
   `emeet-smartcam-s600-3`. Open it with `exposure_auto: true`, or the first
   picture is black.
 - Every session needs the owner's go-ahead before any motion, and each move is
   approved by the owner in the xsender window. Agents never approve.
+- Agents move the real machine only through the MCP tools. A shell command such
+  as `xsender jog` or `xsender home` counts as a person: it moves the machine
+  without asking for approval.

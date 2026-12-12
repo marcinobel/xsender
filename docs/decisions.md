@@ -5,6 +5,7 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-12 | After a review the reviewer checks the fixes, and checks again until no serious finding is left (`SDLC.md`, Reviews). |
 | 2026-12-12 | Reviews are part of every change, and their types depend on what the change touches (`SDLC.md`, Reviews). In this project that goes ahead of any general rule that says to review only when asked. |
 | 2026-12-12 | Project knowledge lives in the repository, mostly in `docs/`, never in an agent's private memory. |
 | 2026-12-12 | Test-driven development is the standard way of working: tests are specified and written first, shown failing for the right reason, then the code is written. Tests are never weakened to pass. The rules are in `SDLC.md`, in the project root, named first in `CLAUDE.md`. |

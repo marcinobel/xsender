@@ -47,14 +47,19 @@ cargo test --workspace --no-fail-fast
 - No CNC is needed: every machine test runs on the grblHAL simulator
   (`.refs/Simulator/build/grblHAL_sim`, and `build4/` for the A axis). Set
   `XSENDER_SIM` or `XSENDER_SIM4` to use another binary.
-- The simulator is slow. A full run takes several minutes; single test files
-  take one to three minutes. Run one file with
+- The simulator is slow. A full run takes about 20 minutes; the slowest single
+  test files take two to three minutes. Run a full run in the background, with its
+  output in a file. Run one file with
   `cargo test -p xsender-core --test parity_rotary`.
 - The grblHAL simulator is not a classic Grbl board. Behaviour seen only on a
   real TwoTrees TTC450 Ultra (silent while homing, no homed flag, machine name
   in `$I`) is tested against a fake board built from that machine's recorded
   traffic: `crates/xsender-core/tests/common/fake_ttc450.rs`, tests in
   `parity_ttc450.rs`.
+- Timing faults, such as a status report older than the last command, are forced
+  with a fake board that acts late:
+  `crates/xsender-core/tests/common/fake_late_grbl.rs`, tests in
+  `stop_late_reports.rs`.
 - Tests in one test file share one temporary `XSENDER_HOME`, so they share the
   settings file. A test that depends on a setting must set it first (see
   `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
@@ -68,9 +73,12 @@ cargo test --workspace --no-fail-fast
 ## Try it on the simulator
 
 After `cargo build`, the binaries are in `target/debug/` (they are not on
-`PATH`). Use separate terminals:
+`PATH`). Use separate terminals, and run the `export` line in each one first.
+Without it the commands use the normal socket, and can move a real machine that
+a running daemon is connected to:
 
 ```sh
+export XSENDER_HOME=~/.xsender-sim XSENDER_SOCKET=~/.xsender-sim/xsender.sock
 target/debug/xsender sim --port 23456                 # grblHAL simulator on TCP (3-axis only)
 target/debug/xsender daemon --connect 127.0.0.1:23456 # the daemon owns the connection
 target/debug/xsender status                           # any operation: xsender <op> key=value ...
@@ -107,7 +115,7 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
 | [`SDLC.md`](SDLC.md) | How every change is built: test-first loop, honest tests, design rules, code smells, reviews, definition of done. Its sources: [`docs/sdlc-sources.md`](docs/sdlc-sources.md) |
 | [`docs/decisions.md`](docs/decisions.md) | Owner decisions on scope and way of working, newest first |
-| [`docs/core-followups.md`](docs/core-followups.md) | Core changes still waiting for the owner; read before changing tool-change, zeroing or `set_position` code |
+| [`docs/core-followups.md`](docs/core-followups.md) | Core changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, rotary, tool-change, zeroing or `set_position` code |
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
 

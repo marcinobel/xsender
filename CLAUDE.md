@@ -13,6 +13,8 @@ Build, test and layout: @README.md
 - Machine testing runs on the grblHAL simulator. The owner's TTC450 Ultra is
   sometimes connected (`docs/twotrees.md`): never connect to it, move it, push,
   publish or flash firmware without the owner's go-ahead for that session.
+- Move the real machine only through the MCP tools. A shell command such as
+  `xsender jog` counts as a person and skips the owner's approval.
 - Project knowledge lives in the repository, mostly in `docs/` – owner decisions
   in `docs/decisions.md`. Do not keep project notes in agent memory files.
 - Screenshots come from `scripts/ui-screenshots.sh`.
