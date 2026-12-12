@@ -234,7 +234,10 @@ impl Client {
 pub struct Reconnecting {
     path: std::path::PathBuf,
     origin: Origin,
-    /// Start this program's daemon when none runs.
+    /// Start this program's daemon when none runs – on the first link only.
+    /// After that a person may have stopped the daemon on purpose (to free
+    /// the port, or to restart it with other options): starting it again
+    /// would take the machine back behind their back.
     spawn: Option<std::path::PathBuf>,
     cur: tokio::sync::Mutex<Option<Client>>,
 }
@@ -250,9 +253,15 @@ impl Reconnecting {
         if let Some(c) = cur.as_ref().filter(|c| c.is_alive()) {
             return Ok(c.clone());
         }
-        let c = match &self.spawn {
-            Some(exe) => connect_or_spawn_at(&self.path, exe, self.origin).await?,
-            None => Client::connect(&self.path, self.origin).await?,
+        let c = match (&self.spawn, cur.is_none()) {
+            (Some(exe), true) => connect_or_spawn_at(&self.path, exe, self.origin).await?,
+            (_, first) => Client::connect(&self.path, self.origin).await.map_err(|e| {
+                if first {
+                    e
+                } else {
+                    anyhow!("the xsender daemon is not running (it was stopped or restarted). Ask the person to start xsender again; the next call links up by itself. ({e})")
+                }
+            })?,
         };
         *cur = Some(c.clone());
         Ok(c)

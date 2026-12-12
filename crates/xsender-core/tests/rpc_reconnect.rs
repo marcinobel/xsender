@@ -72,3 +72,33 @@ async fn a_call_cut_off_by_the_daemon_is_not_sent_again() {
     assert_eq!(call(&c, "status").await.unwrap(), json!("only"));
     assert_eq!(*seen.lock().unwrap(), vec!["hang".to_string(), "status".to_string()], "`hang` was sent once");
 }
+
+/// After the first link, a stopped daemon is not started again: a person may
+/// have stopped it on purpose, to free the port or to restart it with other
+/// options. Found by code review of the reconnect change.
+#[tokio::test]
+async fn a_stopped_daemon_is_not_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.sock");
+    // A stand-in program that records that it was started.
+    let marker = dir.path().join("started");
+    let exe = dir.path().join("fake-xsender");
+    std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // SAFETY: only daemon.log goes there; no other test reads this variable.
+    unsafe { std::env::set_var("XSENDER_HOME", dir.path()) };
+
+    let d = fake_daemon(&path, "first", Arc::new(Mutex::new(vec![])));
+    let c = Reconnecting::new(path.clone(), Origin::Agent, Some(exe));
+    assert_eq!(call(&c, "status").await.unwrap(), json!("first"));
+
+    // The person stops the daemon.
+    d.abort();
+    let _ = d.await;
+    let _ = std::fs::remove_file(&path);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let r = tokio::time::timeout(std::time::Duration::from_secs(10), c.call("status", json!({}))).await.expect("answers at once");
+    let e = r.expect_err("no daemon runs").to_string();
+    assert!(e.contains("Ask the person to start xsender"), "{e}");
+    assert!(!marker.exists(), "the agent started the daemon again by itself");
+}
