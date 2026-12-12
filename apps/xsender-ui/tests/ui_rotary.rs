@@ -34,6 +34,42 @@ fn rotary_page_shows_the_board_values() {
     assert!(h.query_by_label("Unsaved").is_none(), "nothing changed yet");
 }
 
+/// Values saved while not connected that the board does not have are shown,
+/// not dropped without a word (code review).
+#[test]
+fn rotary_page_shows_values_not_on_the_board() {
+    let mut m = a_axis_machine();
+    m.settings.insert(113, "4000.000".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true, "resolution": 40.0, "max_rate": 4000.0, "unwritten": { "resolution": 40.0 } } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    h.get_by_label("Saved while not connected, not on the board: 40 steps/°. Enter it and save to write it.");
+}
+
+/// The note comes right after a save, not only after a restart of the window,
+/// and the save sends only what the person changed (code review).
+#[test]
+fn saving_a_rotary_value_brings_its_note() {
+    let mut m = a_axis_machine();
+    m.settings.insert(113, "4000.000".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
+    h.get_by_label("Rotary").click();
+    h.run_steps(3);
+    // The daemon's answer when the link dropped just before the save.
+    h.state().be.shared.lock().unwrap().slots.insert(
+        "canned:rotary_settings".into(),
+        json!({ "sent": [], "config": { "show_tab": true, "resolution": 40.0, "max_rate": 8000.0, "unwritten": { "resolution": 40.0 } } }),
+    );
+    h.get_by_label("Steps per degree").set_value_accesskit(40.0);
+    h.run_steps(2);
+    h.get_by_label("Save rotary settings").click();
+    h.run_steps(3);
+    assert_eq!(last(&h, "rotary_settings"), json!({ "resolution": 40.0 }), "only the changed value");
+    h.get_by_label("Saved while not connected, not on the board: 40 steps/°. Enter it and save to write it.");
+}
+
 /// A axis wiring on a board that has not reported $103: rotary mode writes
 /// nothing (H52), so the page must not say it does.
 #[test]

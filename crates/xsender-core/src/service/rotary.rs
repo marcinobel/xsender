@@ -85,6 +85,12 @@ pub fn board_a_values(st: &MachineState, port: RotaryPort) -> Option<(f64, f64)>
     }
 }
 
+/// The Y values on the board ($101, $111); the rotary's while rotary mode is on
+/// and it sits on the Y port.
+fn y_port_values(st: &MachineState) -> Option<(f64, f64)> {
+    st.setting_f64(101).zip(st.setting_f64(111))
+}
+
 /// The wiring in use: "a_axis" or "y_port".
 pub fn effective_port(cfg: &RotaryConfig, st: &MachineState) -> RotaryPort {
     match cfg.port {
@@ -329,7 +335,17 @@ impl Service {
         let file = self.loaded_file().map(|f| xsender_gcode::rotary_kind(&f.info));
         // A board with its own A axis: its values are the ones in use.
         let board = board_a_values(&st, port);
+        // Values saved while not connected that the board does not have: show
+        // them, so nothing is lost without a word.
+        let in_use = board.or_else(|| if c.enabled { y_port_values(&st) } else { None });
+        let pending = in_use.and_then(|b| {
+            let differs = |v: &f64, on_board: f64| (v - on_board).abs() > 1e-6;
+            let resolution = c.unwritten.resolution.filter(|v| differs(v, b.0));
+            let max_rate = c.unwritten.max_rate.filter(|v| differs(v, b.1));
+            (resolution.is_some() || max_rate.is_some()).then(|| json!({ "resolution": resolution, "max_rate": max_rate, "note": "saved in xsender while not connected; not on the board yet – save it in rotary settings again to write it" }))
+        });
         json!({
+            "not_on_board": pending,
             "enabled": c.enabled,
             "port": port,
             "board_has_a": board_has_a(&st),
@@ -396,6 +412,7 @@ impl Service {
                 c.rotary.resolution = res;
                 c.rotary.max_rate = max;
             }
+            c.rotary.unwritten = Default::default();
         }
         let mut before = serde_json::Map::new();
         let mut sent = vec![];
@@ -443,7 +460,16 @@ impl Service {
                     self.set_setting(k, &v).await?;
                     sent.push(format!("${k}={v}"));
                 }
-            } else if !on && c.enabled {
+                c.unwritten = Default::default();
+            } else if on {
+                // Already on: only values saved while not connected are missing.
+                for (k, v) in [(101, c.unwritten.resolution.take()), (111, c.unwritten.max_rate.take())] {
+                    if let Some(v) = v {
+                        self.set_setting(k, &fmt_num(v)).await?;
+                        sent.push(format!("${k}={}", fmt_num(v)));
+                    }
+                }
+            } else if c.enabled {
                 for (k, v) in c.saved.clone() {
                     let key: u32 = k.trim_start_matches('$').parse().unwrap_or(0);
                     self.set_setting(key, &v).await?;
@@ -458,9 +484,11 @@ impl Service {
             // (TwoTrees ships $103=35.556, $113=4000). Writing xsender's over
             // them made every turn short and the motor too fast. Take the
             // board's values instead; only `rotary_settings` writes A values.
+            // Values the person saved while not connected stay as they are
+            // (`rotary_status` reports them under `not_on_board`).
             if let Some((res, max)) = board_a_values(&st, port) {
-                c.resolution = res;
-                c.max_rate = max;
+                c.resolution = c.unwritten.resolution.unwrap_or(res);
+                c.max_rate = c.unwritten.max_rate.unwrap_or(max);
             }
         }
         c.enabled = on;
@@ -506,13 +534,20 @@ impl Service {
             }
             let _ = self.send("$$").await;
         }
+        let offline = st.connection.state != ConnState::Connected;
+        for (given, waits) in [(resolution, &mut c.unwritten.resolution), (max_rate, &mut c.unwritten.max_rate)] {
+            if given.is_some() {
+                *waits = given.filter(|_| offline);
+            }
+        }
         {
             let mut cfg = self.inner.cfg.lock().unwrap();
-            cfg.rotary = c;
+            cfg.rotary = c.clone();
             cfg.save()?;
         }
         let mut out = self.rotary_status();
         out["sent"] = json!(sent);
+        out["config"] = json!(c);
         Ok(out)
     }
 

@@ -682,6 +682,15 @@ pub enum RotaryPort {
     YPort,
 }
 
+/// See [`RotaryConfig::unwritten`]. Each value waits on its own: one a person
+/// never saved must not be offered for writing.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct UnwrittenRotary {
+    pub resolution: Option<f64>,
+    pub max_rate: Option<f64>,
+}
+
 /// Rotary (A axis) settings.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
@@ -707,6 +716,9 @@ pub struct RotaryConfig {
     pub diameter_offset: bool,
     /// Y port: firmware values saved when rotary mode started ($101 $111 $20 $21).
     pub saved: std::collections::BTreeMap<String, String>,
+    /// Values a person saved while no board was connected, until they are
+    /// written to one. Rotary mode does not replace them with the board's.
+    pub unwritten: UnwrittenRotary,
 }
 
 impl Default for RotaryConfig {
@@ -722,6 +734,7 @@ impl Default for RotaryConfig {
             probe_z_offset: 39.0,
             diameter_offset: false,
             saved: Default::default(),
+            unwritten: Default::default(),
         }
     }
 }

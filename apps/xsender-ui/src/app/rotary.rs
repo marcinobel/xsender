@@ -330,15 +330,40 @@ impl App {
                 None if !y_port => "Saving writes these to the board ($103, $113).".into(),
                 _ => "Written to the board when rotary mode is on.".into(),
             });
+            // Values saved while not connected that the board does not have.
+            let in_use = board.or_else(|| if on && y_port { m.setting_f64(101).zip(m.setting_f64(111)) } else { None });
+            if let Some((res_now, max_now)) = in_use {
+                let waits = |k: &str, now: f64, unit: &str| r["unwritten"][k].as_f64().filter(|v| (v - now).abs() > SAME).map(|v| format!("{} {unit}", xsender_gcode::fmt_num(v)));
+                let list: Vec<String> = [waits("resolution", res_now, "steps/°"), waits("max_rate", max_now, "°/min")].into_iter().flatten().collect();
+                if !list.is_empty() {
+                    let it = if list.len() > 1 { "them" } else { "it" };
+                    ui_kit::help(ui, &format!("Saved while not connected, not on the board: {}. Enter {it} and save to write {it}.", list.join(", ")));
+                }
+            }
             let unsaved = (res - saved_res).abs() > SAME || (max - saved_max).abs() > SAME;
             ui.horizontal(|ui| {
                 if save.explain(ui_kit::btn_h(ui, "Save rotary settings", save.allowed(), crate::theme::layout::current().control_h)).clicked() {
-                    let (r2, m2) = (res, max);
-                    self.be.call_then("rotary_settings", json!({ "resolution": r2, "max_rate": m2 }), None, Some(move |s: &mut crate::backend::Shared, _: &Value| {
+                    // Only what the person changed: a value nobody entered must
+                    // not reach the board. With no change, save both as shown.
+                    let mut args = json!({});
+                    let (res_new, max_new) = ((res - saved_res).abs() > SAME, (max - saved_max).abs() > SAME);
+                    if res_new || !max_new {
+                        args["resolution"] = json!(res);
+                    }
+                    if max_new || !res_new {
+                        args["max_rate"] = json!(max);
+                    }
+                    let saved = args.clone();
+                    self.be.call_then("rotary_settings", args, None, Some(move |s: &mut crate::backend::Shared, v: &Value| {
                         // The saved values are the new baseline for the Unsaved chip.
                         if let Some(c) = s.slots.get_mut("config") {
-                            c["rotary"]["resolution"] = json!(r2);
-                            c["rotary"]["max_rate"] = json!(m2);
+                            for (k, v) in saved.as_object().into_iter().flatten() {
+                                c["rotary"][k] = v.clone();
+                            }
+                            // An older daemon does not send its settings back.
+                            if v["config"].is_object() {
+                                c["rotary"] = v["config"].clone();
+                            }
                         }
                         s.toast_ok("Rotary settings saved".to_string());
                     }));
