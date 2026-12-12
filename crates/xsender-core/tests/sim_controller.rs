@@ -96,6 +96,68 @@ async fn stop_halts_and_resets() {
     c.send_line("G4 P0", T).await.unwrap();
 }
 
+/// grblHAL ignores a feed hold while it jogs: only a jog cancel ends the jog.
+#[tokio::test]
+async fn stop_ends_a_jog_on_grblhal() {
+    let sim = Sim::start(1.0, None).unwrap();
+    let c = connect(&sim).await;
+    home(&c).await;
+    // 40 s of jogging: far longer than the stop may take.
+    c.send_line("$J=G91 X-200 F300", T).await.unwrap();
+    c.wait_for(T, |s| s.status.state == "Jog").await.expect("jogging");
+    c.stop().await.unwrap();
+    let asked = std::time::Instant::now();
+    let s = c.wait_for(T, |s| s.status.state != "Jog").await.expect("the jog ends");
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(8), "the jog ended after {took:?}; the fallback takes 10 s");
+    assert!(s.alarm.is_none(), "{:?}", s.alarm);
+    let s = c.wait_for(T, |s| s.status.state == "Idle").await.unwrap();
+    let p = s.status.mpos;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(p, c.state().status.mpos, "machine stays still after stop");
+    assert!(c.state().status.homed, "the position is still known");
+}
+
+/// grblHAL reports Home while it homes and ignores the hold then.
+#[tokio::test]
+async fn stop_ends_homing_on_grblhal() {
+    let sim = Sim::start(1.0, None).unwrap();
+    let c = connect(&sim).await;
+    c.send_line("$22=1", T).await.unwrap();
+    let homing = tokio::spawn({
+        let c = c.clone();
+        async move { c.send_line("$H", T).await }
+    });
+    c.wait_for(T, |s| s.status.state == "Home").await.expect("homing");
+    let asked = std::time::Instant::now();
+    c.stop().await.unwrap();
+    let ended = homing.await.unwrap().map_err(|e| format!("{e:#}"));
+    let took = asked.elapsed();
+    assert_eq!(ended.unwrap_err(), "controller reset (soft reset) before reply");
+    assert!(took < Duration::from_secs(2), "the reset went out after {took:?}");
+    c.wait_for(T, |s| s.status.state != "Home").await.expect("homing ends");
+}
+
+/// The same for a jog during a tool change: the job is paused then.
+#[tokio::test]
+async fn stop_job_ends_a_jog_during_a_tool_change_on_grblhal() {
+    let sim = Sim::start(1.0, None).unwrap();
+    let c = connect(&sim).await;
+    home(&c).await;
+    c.load(job("tc", "G91\nG1 X-5 F1000\nT2 M6\nG1 X-5\n")).await.unwrap();
+    c.run(RunOptions { start_line: 1, tool_change: ToolChangeMode::Pause, ..Default::default() }).await.unwrap();
+    c.wait_for(T, |s| s.job.state == JobState::Paused && s.status.state == "Idle").await.expect("paused for the tool");
+    c.send_line("$J=G91 X-200 F300", T).await.unwrap();
+    c.wait_for(T, |s| s.status.state == "Jog").await.expect("jogging");
+    c.stop().await.unwrap();
+    let asked = std::time::Instant::now();
+    let s = c.wait_for(T, |s| s.job.state == JobState::Stopped).await.expect("job stopped");
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(8), "the stop took {took:?}; the fallback takes 10 s");
+    assert!(s.alarm.is_none(), "{:?}", s.alarm);
+    c.wait_for(T, |s| s.status.state == "Idle").await.expect("no alarm after the stop");
+}
+
 #[tokio::test]
 async fn tool_change_pauses_then_resumes() {
     let sim = Sim::start(1.0, None).unwrap();

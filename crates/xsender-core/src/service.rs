@@ -527,7 +527,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("job_run", RunArgs, Motion, true, "Run the loaded file (optionally from a line). Blocked if the pre-run check fails."),
         op!("job_pause", NoArgs, Safe, true, "Pause the job (feed hold)."),
         op!("job_resume", NoArgs, Motion, true, "Resume a paused job."),
-        op!("job_stop", NoArgs, Safe, true, "Stop the job: hold, then reset."),
+        op!("job_stop", NoArgs, Safe, true, "Stop the job, or any other move: hold, wait until the machine is at rest, then reset."),
         op!("job_status", NoArgs, Safe, true, "Job progress: state, lines, time, pause reason, errors."),
         op!("job_outline", OutlineArgs, Motion, true, "Trace the job outline at safe height."),
         op!("probe", ProbeArgs, Motion, true, "Probe with a touch plate: z, xyz, xy, x or y. Sets work zero."),
@@ -662,12 +662,13 @@ pub struct Service {
     inner: Arc<Inner>,
 }
 
+pub use crate::state::is_wcs;
+
 /// Active work offset (G54..G59.3) from the last `$G`.
 pub fn active_wcs(st: &MachineState) -> Option<String> {
-    st.modal.as_deref()?.split_whitespace().find(|w| is_wcs(w)).map(String::from)
+    st.active_wcs()
 }
 
-/// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
 /// G-code files in a folder, newest first: name, path, size and age.
 pub fn watch_files(dir: &std::path::Path) -> Result<Vec<Value>> {
     const EXT: &[&str] = &["nc", "gcode", "gc", "ngc", "tap", "cnc", "txt"];
@@ -686,10 +687,6 @@ pub fn watch_files(dir: &std::path::Path) -> Result<Vec<Value>> {
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(v.into_iter().map(|x| x.1).collect())
-}
-
-pub fn is_wcs(w: &str) -> bool {
-    matches!(w, "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3")
 }
 
 /// Probe settings for one run: saved settings plus per-run overrides.
@@ -848,9 +845,15 @@ impl Service {
                                         return;
                                     }
                                     for l in stop.lines() {
-                                        let l = xsender_gcode::clean_line(l);
-                                        if !l.is_empty() {
-                                            let _ = m2.inner.ctl.send_line(l, T30).await;
+                                        // A refused line does not end it, so a later M5
+                                        // still goes out. After a Stop or a reset no
+                                        // later line may move the machine again.
+                                        match m2.send_automation(l).await {
+                                            Err(e) if !e.is::<crate::controller::LineRefused>() => {
+                                                m2.inner.ctl.emit(Event::Message { text: format!("The code at job end or stop did not finish: {e:#}") });
+                                                return;
+                                            }
+                                            _ => {}
                                         }
                                     }
                                 });
@@ -1346,9 +1349,12 @@ impl Service {
                 Ok(json!({ "sent": "feed hold" }))
             }
             "cycle_start" => {
-                match ctl.state().job.state {
+                let st = ctl.state();
+                if st.stopping {
+                    bail!("{}", crate::controller::STOPPING);
+                }
+                match st.job.state {
                     JobState::Paused => ctl.resume().await?,
-                    JobState::Stopping => bail!("{}", crate::controller::STOPPING),
                     _ => ctl.realtime(rt::RESUME)?,
                 }
                 Ok(json!({ "sent": "cycle start" }))
@@ -1854,7 +1860,14 @@ impl Service {
                 // Like gSender: stop feeding, let the buffered lines finish,
                 // then run the person's pause code (e.g. lift Z, spindle off).
                 ctl.pause_soft().await?;
-                ctl.wait_for(Duration::from_secs(120), |s| s.is_idle() && s.job.acked >= s.job.sent).await.context("waiting for the machine to stop before the pause code")?;
+                // A stop brings the machine to rest too: the code must not move it then.
+                let st = ctl
+                    .wait_for(Duration::from_secs(120), |s| s.job.state != JobState::Paused || (s.is_idle() && s.job.acked >= s.job.sent))
+                    .await
+                    .context("waiting for the machine to stop before the pause code")?;
+                if st.job.state != JobState::Paused {
+                    bail!("the job is not paused any more; the pause code was not sent");
+                }
                 let sent = self.send_automation(&code).await?;
                 Ok(json!({ "paused": true, "automation": true, "sent": sent }))
             }

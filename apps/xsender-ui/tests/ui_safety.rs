@@ -828,6 +828,20 @@ fn a_bound_cycle_start_key_resumes_through_the_same_checks() {
 }
 
 #[test]
+fn a_bound_cycle_start_key_waits_for_a_stop_without_a_job() {
+    // Between rest and reset the state can read Idle for a moment.
+    for state in ["Hold:0", "Idle"] {
+        let mut m = machine(state);
+        m.stopping = true;
+        let mut h = harness(Tab::Control, status(&m));
+        patch_config(&mut h, json!({ "shortcuts": { "cycle_start": "F5" } }));
+        chord(&mut h, Modifiers::NONE, Key::F5);
+        assert!(calls(&h, "cycle_start").is_empty(), "{state}: nothing is sent");
+        assert!(h.query_by_label_contains("The machine is stopping").is_some(), "{state}: it says why");
+    }
+}
+
+#[test]
 fn a_bound_cycle_start_key_refuses_without_a_connection() {
     // A last snapshot that reads Disconnected is no machine to start:
     // the key says so instead of sending cycle_start (code L4, H35).

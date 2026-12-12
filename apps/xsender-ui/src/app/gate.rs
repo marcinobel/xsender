@@ -39,6 +39,10 @@ impl Gate {
     }
 }
 
+/// A stop waits for the machine to come to rest; the daemon refuses every new
+/// move until its reset, also while the state already reads Idle.
+const STOPPING: &str = "The machine is stopping";
+
 fn connected(m: &MachineState) -> bool {
     m.connection.state == ConnState::Connected
 }
@@ -57,6 +61,9 @@ pub fn tool_change_pause(m: &MachineState) -> bool {
 fn controller_busy(m: &MachineState) -> Option<String> {
     if !connected(m) {
         return Some("Connect a machine first".into());
+    }
+    if m.stopping {
+        return Some(STOPPING.into());
     }
     Some(match m.status.state.as_str() {
         "Idle" => return None,
@@ -115,6 +122,9 @@ pub fn can_resume(m: &MachineState) -> Gate {
     if m.job.state == JobState::Stopping {
         return Gate::closed("The job is stopping");
     }
+    if m.stopping {
+        return Gate::closed(STOPPING);
+    }
     Gate::open()
 }
 
@@ -129,6 +139,7 @@ pub fn machine_quiet(m: &MachineState) -> Gate {
         JobState::Running => return Gate::closed("A job is running"),
         JobState::Paused => return Gate::closed("A job is paused – stop it first"),
         JobState::Stopping => return Gate::closed("The job is stopping"),
+        _ if m.stopping => return Gate::closed(STOPPING),
         _ => {}
     }
     let st = m.status.state.as_str();
@@ -226,7 +237,7 @@ pub fn can_jog(m: &MachineState) -> Gate {
         return Gate::closed("Connect a machine first");
     }
     // Jogging again while a jog runs is how continuous jog moves on.
-    let busy = if m.status.state == "Jog" { None } else { controller_busy(m) };
+    let busy = if m.status.state == "Jog" && !m.stopping { None } else { controller_busy(m) };
     if let Some(why) = busy {
         return Gate::closed(why);
     }
@@ -494,6 +505,16 @@ mod tests {
         let mut off = paused();
         off.connection.state = ConnState::Disconnected;
         assert!(!can_resume(&off).allowed());
+    }
+
+    /// Between rest and reset the state can read Idle for a moment.
+    #[test]
+    fn a_stop_without_a_job_closes_every_motion_gate() {
+        let mut s = m("Idle", JobState::None, None);
+        s.stopping = true;
+        for (name, g) in [("free", machine_free(&s)), ("resume", can_resume(&s)), ("quiet", machine_quiet(&s)), ("jog", can_jog(&s)), ("home", can_home(&s)), ("zero", can_set_zero(&s)), ("helper", controller_idle(&s))] {
+            assert_eq!(g.reason(), "The machine is stopping", "{name}");
+        }
     }
 
     #[test]

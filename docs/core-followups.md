@@ -24,11 +24,14 @@ Question for the owner: a run from a later line (`job_run` with `start_line`) fi
 
 ## From the first real-machine session
 
-Found while fixing hazards H25 and H52 ([PR #2](https://github.com/marcinobel/xsender/pull/2)). The risks are described in [`docs/hazards.md`](hazards.md), "Residual risks".
+Found while fixing hazard H52 ([PR #2](https://github.com/marcinobel/xsender/pull/2)). The risk is described in [`docs/hazards.md`](hazards.md), "Residual risks".
 
 | Item | Today | Recommended |
 |---|---|---|
-| Stop with no job running, for example during a jog or a homing | `Cmd::Stop` in `controller.rs` resets 0.3 s after the hold, moving or not. It also sleeps inside the controller task, which `SDLC.md` forbids (Async). During homing it sends only the hold, so homing goes on | Same rules as a job stop (H25): reset when a report from after the hold says Hold:0 or Idle, with the 10 s fallback and the homing rule, all in `on_tick` without a sleep |
+| `jog_stop` can pass its own jog | One cancel goes out, at once; if it comes before the jog line (`jog_continuous`) or before the board jogs, the jog runs on to the travel limit without a dead-man (H13) | Repeat the cancel while a later report still says Jog, as Stop does; number the jogs, and refuse the line of one that has ended |
+| Wait for Idle in `sync()` (macros, probing, tool change) | An Idle after a stop or a reset counts as the end of the move, so the next line can go out | Count the resets in the state; fail the wait when the count changed |
+| Work offset and stop code after a job | Two separate tasks in `service.rs` select the job's offset again and send the stop code, so a stop code such as `G0 X0 Y0` can run in G54 | One task: first the offset, then the code |
+| Work offset shown with `revert_wcs_at_end` on | xsender sends no `$G` after the job, so the old offset stays on screen | Send `$G` after every job end |
 | Offline rotary values | Not tied to a machine | Store the machine they were saved for |
 
 ## Weak spots in tests and tooling
@@ -39,6 +42,7 @@ Known, not planned yet. Ask the owner before you change the time limit of a test
 |---|---|
 | `parity_rotary::rotary_surfacing_turns_the_stock_on_the_a_axis` | Uses about 115 s of its 120 s limit, so a slower computer can fail it |
 | `parity_job::automations_run_at_start_pause_resume_and_stop` | Its 5 s wait for Z after the resume timed out once on a busy computer; the limit may be too short for the simulator |
+| `sim_controller::connect_reads_firmware_and_settings` | Fails at times on a busy computer (6 of 288 runs before the stop change, 7 of 288 after it): the link counts as connected before the answer to `$G` is there. Likely cause, not proven: the `ok` for the empty line sent at connect is counted as the answer to the first question |
 | `scripts/ui-screenshots.sh` | No time limit for a single picture, so a window that hangs stops the script |
 | `Cargo.toml` | Lists a workspace dependency `crates/xsender-api`, which does not exist; nothing uses it |
 | `SDLC.md` | Nothing enforces its rules: there is no CI and no agent hook |
