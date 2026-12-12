@@ -185,8 +185,8 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Mcp => {
-            let c = client(Origin::Agent).await?;
-            mcp::run(c).await
+            let exe = std::env::current_exe()?;
+            mcp::run(rpc::Reconnecting::new(rpc::socket_path(), Origin::Agent, Some(exe))).await
         }
         Cmd::Ops { name } => {
             let ops = catalog();

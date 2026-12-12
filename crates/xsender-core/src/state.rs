@@ -33,6 +33,12 @@ pub struct Connection {
     /// is the configured fallback.
     #[serde(default)]
     pub firmware_assumed: bool,
+    /// The machine the board names in `$I` (TwoTrees: `[MSG:mechine:LKS_TTC-450Ultra]`).
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The board maker's own firmware version (TwoTrees: `[FW_Version:1.0.41,20250722]`).
+    #[serde(default)]
+    pub vendor_firmware: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -152,6 +158,16 @@ pub struct MachineState {
 }
 
 impl MachineState {
+    /// The board's axis letters: grblHAL says so (`[AXS:]`); a classic Grbl
+    /// board with a 4th axis shows it as a 4th position in its status
+    /// reports. One answer for every part of xsender.
+    pub fn axis_letters(&self) -> String {
+        match &self.connection.axes {
+            Some(a) => a.clone(),
+            None if self.status.a.is_some() => "XYZA".into(),
+            None => "XYZ".into(),
+        }
+    }
     pub fn setting_f64(&self, n: u32) -> Option<f64> {
         self.settings.get(&n).and_then(|v| v.trim().parse().ok())
     }

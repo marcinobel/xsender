@@ -133,6 +133,12 @@ async fn rotary_surfacing_turns_the_stock_on_the_a_axis() {
     assert!(g.contains("G1 X20 A3120\nG1 A3480\n(pass 2") && g.contains("G1 Z13 A3120"), "pass 2 ramps down turning back: {g}");
     assert!(g.ends_with("M5\nG10 L20 P0 A0\nM30\n"));
     assert_eq!(r["info"]["a_used"], json!(true));
+    // Coarse, fast A values so the simulator runs the 3480° job within the
+    // time limit (the values rotary mode used to write). Rotary mode now
+    // keeps the board's own values (hazard H52), so the test sets them.
+    call(&svc, "console_send", json!({ "line": "$103=19.753" })).await;
+    call(&svc, "console_send", json!({ "line": "$113=8000" })).await;
+    call(&svc, "console_send", json!({ "line": "$$" })).await;
     call(&svc, "rotary_mode", json!({ "on": true })).await;
     run_to_end(&svc).await;
     let s = svc.controller().state();
@@ -190,8 +196,11 @@ async fn find_center_touches_both_sides_and_sets_y_and_z() {
 
 #[tokio::test]
 async fn twotrees_ultra_profile_sets_travel_and_rotary() {
-    let (_sim, svc) = sim_service_axes(Some("-460,0,-460,0,-90"), true, 4).await;
+    let (_sim, svc) = sim_service_axes(Some("-465,0,-465,0,-90"), true, 4).await;
     fresh_rotary(&svc).await;
+    // The board's factory rotary values, as on a real TTC450 Ultra.
+    call(&svc, "console_send", json!({ "line": "$103=35.556" })).await;
+    call(&svc, "console_send", json!({ "line": "$113=4000" })).await;
     let r = call(&svc, "machine_profiles", json!({})).await;
     assert_eq!(r["current"], json!("generic"));
     assert!(r["profiles"].as_array().unwrap().iter().any(|p| p["id"] == "twotrees_ttc450_ultra"));
@@ -199,15 +208,17 @@ async fn twotrees_ultra_profile_sets_travel_and_rotary() {
     let r = call(&svc, "machine_profile_set", json!({ "id": "twotrees_ttc450_ultra", "apply_settings": true })).await;
     assert_eq!(r["sent"].as_array().unwrap().len(), 9, "{r}");
     assert!(r["before"]["$130"].is_string(), "old values come back: {r}");
-    assert_eq!((setting(&svc, 130), setting(&svc, 131), setting(&svc, 132), setting(&svc, 110)), (460.0, 460.0, 100.0, 3000.0));
+    assert_eq!((setting(&svc, 130), setting(&svc, 131), setting(&svc, 132), setting(&svc, 110), setting(&svc, 112)), (465.0, 465.0, 100.0, 3000.0, 800.0));
     assert_eq!(setting(&svc, 100), before_steps, "no guessed steps per mm");
     let r = call(&svc, "machine_profiles", json!({})).await;
     assert_eq!((r["current"].clone(), r["suggested"].clone()), (json!("twotrees_ttc450_ultra"), json!("twotrees_ttc450_ultra")));
     // The rotary preset: a real A axis, TwoTrees chuck values.
     let s = call(&svc, "rotary_status", json!({})).await;
     assert_eq!((s["port"].clone(), s["resolution"].clone(), s["axis_height"].clone()), (json!("a_axis"), json!(35.556), json!(50.0)), "{s}");
+    // Rotary mode keeps the board's own A values: nothing to write.
     let r = call(&svc, "rotary_mode", json!({ "on": true })).await;
-    assert!(r["sent"].to_string().contains("$103=35.556"), "{r}");
+    assert_eq!(r["sent"], json!([]), "{r}");
+    assert_eq!((setting(&svc, 103), setting(&svc, 113)), (35.556, 4000.0));
     // Zero Z on the rotation axis by touching the bed 50 mm below it.
     call(&svc, "goto", json!({ "x": -200, "y": -200, "z": -70, "machine": true })).await;
     call(&svc, "rotary_probe_z", json!({ "offset": -50 })).await;

@@ -11,24 +11,27 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
-use xsender_core::rpc::Client;
+use xsender_core::rpc::Reconnecting;
 use xsender_core::service::{catalog, OpSpec};
 
 pub const INSTRUCTIONS: &str = "xsender drives a Grbl/grblHAL CNC router. \
 Start with `status`. Typical flow: connect -> home -> goto/jog over the stock -> zero (or probe) -> file_load -> job_dry_run -> job_run -> job_status. \
-Motion tools may answer APPROVAL_PENDING: a person must approve in the xsender window or with `xsender approve <id>`; then call the same tool again with the same arguments plus `approval_id`. \
+Motion and settings tools wait for a person: the xsender window comes to the front with an Allow box (Allow unlocks after about a second), or the person runs `xsender approve <id>`. \
+Before such a call, tell the person to watch the xsender window and click Allow there (it is separate from your own tool prompt). \
+If nobody answers within 2 minutes the tool answers APPROVAL_PENDING; then call it again with the same arguments plus `approval_id`. \
 job_pause, job_stop, feed_hold, soft_reset and jog_stop always work and never need approval. Never guess coordinates: read `status` and `job_dry_run` first.";
 
 #[derive(Clone)]
 pub struct McpServer {
-    client: Client,
+    /// Links up again by itself after a daemon restart.
+    client: Arc<Reconnecting>,
     ops: Arc<Vec<OpSpec>>,
 }
 
 impl McpServer {
-    pub fn new(client: Client) -> Self {
+    pub fn new(client: Reconnecting) -> Self {
         let ops = catalog().into_iter().filter(|o| o.agent_allowed).collect();
-        McpServer { client, ops: Arc::new(ops) }
+        McpServer { client: Arc::new(client), ops: Arc::new(ops) }
     }
 
     fn tools(&self) -> Vec<Tool> {
@@ -56,8 +59,8 @@ impl McpServer {
                 }
                 let risk = match o.risk {
                     xsender_core::safety::Risk::Safe => "",
-                    xsender_core::safety::Risk::Motion => " [moves the machine: may need a person's approval]",
-                    xsender_core::safety::Risk::Settings => " [changes firmware settings: needs a person's approval]",
+                    xsender_core::safety::Risk::Motion => " [moves the machine: waits until a person clicks Allow in the xsender window]",
+                    xsender_core::safety::Risk::Settings => " [changes firmware settings: waits until a person clicks Allow in the xsender window]",
                 };
                 Tool::new(o.name, format!("{}{}", o.summary, risk), schema)
             })
@@ -98,7 +101,9 @@ impl ServerHandler for McpServer {
     }
 }
 
-pub async fn run(client: Client) -> Result<()> {
+pub async fn run(client: Reconnecting) -> Result<()> {
+    // Fail at start when no daemon can be reached or started.
+    client.client().await?;
     let server = McpServer::new(client);
     let running = server.serve(rmcp::transport::stdio()).await?;
     running.waiting().await?;

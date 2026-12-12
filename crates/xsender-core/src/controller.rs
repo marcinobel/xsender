@@ -278,6 +278,15 @@ struct Actor {
     want_hold: bool,
     dirty: bool,
     trace: Option<std::fs::File>,
+    /// Task that reads from the controller. It owns the read half of the
+    /// port, so it must be stopped for the port to close.
+    reader: Option<tokio::task::JoinHandle<()>>,
+    /// An alarm came while a homing command waited for its reply.
+    homing_alarm: bool,
+    /// When a job was resumed with cycle start, until the controller reports
+    /// a state other than Hold. A status report already on its way still says
+    /// Hold; it must not count as an M0/M1 pause.
+    resumed_at: Option<Instant>,
 }
 
 const POLL: Duration = Duration::from_millis(200);
@@ -292,6 +301,28 @@ pub fn set_lost_after(d: Duration) {
 
 fn lost_after() -> Duration {
     Duration::from_millis(LOST_AFTER_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Longest silence allowed while a homing command (`$H`, `$HX`, ...) waits for
+/// its reply. Classic Grbl boards (TwoTrees TTC450 Ultra) send no status
+/// reports while they home, so the normal limit would drop the link mid-cycle.
+/// Matches the `home` operation's reply timeout.
+const HOMING_SILENCE_MAX: Duration = Duration::from_secs(180);
+
+/// After a resume, how long Hold reports count as old ones sent before the
+/// cycle start landed. A real M0/M1 hold lasts longer and is caught after.
+const STALE_HOLD_AFTER_RESUME: Duration = Duration::from_millis(1500);
+
+/// `$I` answered like classic Grbl 1.1: a version, and `[OPT:]` with exactly
+/// three fields (grblHAL adds more, and says `[FIRMWARE:grblHAL]`).
+fn classic_grbl_info(c: &crate::state::Connection) -> bool {
+    c.version.as_deref().is_some_and(|v| !v.is_empty()) && c.options.as_deref().is_some_and(|o| o.split(',').count() == 3)
+}
+
+/// `$H` or a single-axis homing command (`$HX`, `$HY`, ...).
+fn is_homing_line(t: &str) -> bool {
+    let t = t.trim().to_ascii_uppercase();
+    t == "$H" || (t.len() == 3 && t.starts_with("$H") && "XYZABC".contains(&t[2..]))
 }
 
 impl Actor {
@@ -317,6 +348,9 @@ impl Actor {
             want_hold: false,
             dirty: false,
             trace: None,
+            reader: None,
+            homing_alarm: false,
+            resumed_at: None,
         }
     }
 
@@ -433,6 +467,8 @@ impl Actor {
 
     fn after_reset(&mut self, why: &str) {
         // The controller drops its buffer on reset: fail everything in flight.
+        self.homing_alarm = false;
+        self.resumed_at = None;
         for s in self.sent.drain(..) {
             if let SentKind::User(Some(tx), _) = s.kind {
                 let _ = tx.send(Err(anyhow!("controller reset ({why}) before reply")));
@@ -462,6 +498,11 @@ impl Actor {
             return;
         }
         self.writer = None;
+        // Stop the reader too, or it keeps the port open and a reconnect
+        // fails with "Device or resource busy".
+        if let Some(h) = self.reader.take() {
+            h.abort();
+        }
         self.conn_gen += 1;
         let was = self.st.connection.state;
         self.after_reset("connection lost");
@@ -493,7 +534,7 @@ impl Actor {
                         self.conn_gen += 1;
                         let g = self.conn_gen;
                         let tx = self.rx_tx.clone();
-                        tokio::spawn(async move {
+                        self.reader = Some(tokio::spawn(async move {
                             let mut br = BufReader::new(r);
                             let mut buf = Vec::new();
                             loop {
@@ -516,7 +557,7 @@ impl Actor {
                                     }
                                 }
                             }
-                        });
+                        }));
                         self.writer = Some(w);
                         self.handshake = 0;
                         self.reset_sent = false;
@@ -535,8 +576,15 @@ impl Actor {
             }
             Cmd::SetFirmware(f, reply) => {
                 if self.st.connection.firmware.is_none() {
-                    self.st.connection.firmware = Some(f);
-                    self.st.connection.firmware_assumed = true;
+                    if classic_grbl_info(&self.st.connection) {
+                        // `$I` answered like classic Grbl: a version and the
+                        // three-field `[OPT:codes,blocks,rx]`, no grblHAL tag.
+                        self.st.connection.firmware = Some(Firmware::Grbl);
+                        self.st.connection.firmware_assumed = false;
+                    } else {
+                        self.st.connection.firmware = Some(f);
+                        self.st.connection.firmware_assumed = true;
+                    }
                     self.publish();
                 }
                 let _ = reply.send(());
@@ -775,7 +823,10 @@ impl Actor {
                     bail!("machine must be Idle to resume after a tool change (now {})", self.st.status.state);
                 }
             }
-            _ => self.write_rt(rt::RESUME).await,
+            _ => {
+                self.write_rt(rt::RESUME).await;
+                self.resumed_at = Some(Instant::now());
+            }
         }
         if let Some(j) = &mut self.job {
             if let Some(p) = j.paused_at.take() {
@@ -787,6 +838,15 @@ impl Actor {
         self.emit(Event::Job { state: JobState::Running, message: Some("resumed".into()) });
         self.dirty = true;
         Ok(())
+    }
+
+    /// How long the controller may stay silent before the link counts as lost.
+    fn silence_allowed(&self) -> Duration {
+        if self.sent.iter().any(|s| is_homing_line(&s.text)) {
+            HOMING_SILENCE_MAX.max(lost_after())
+        } else {
+            lost_after()
+        }
     }
 
     async fn on_tick(&mut self) {
@@ -808,7 +868,7 @@ impl Actor {
                 }
                 self.on_closed("handshake timed out".into());
             }
-        } else if silent > lost_after() {
+        } else if silent > self.silence_allowed() {
             self.on_closed(format!("no status report for {:.1}s", silent.as_secs_f64()));
             return;
         }
@@ -941,6 +1001,9 @@ impl Actor {
                 if matches!(code, 1 | 3 | 6 | 7 | 8 | 9 | 10) {
                     self.st.status.homed = false;
                 }
+                if self.sent.iter().any(|s| is_homing_line(&s.text)) {
+                    self.homing_alarm = true;
+                }
                 self.emit(Event::Alarm { code, title: h.title.into(), help: h.help.into() });
                 if matches!(self.st.job.state, JobState::Running | JobState::Paused) {
                     self.st.job.state = JobState::Failed;
@@ -978,6 +1041,13 @@ impl Actor {
                         self.recompute_wco();
                     }
                     "MSG" => {
+                        // TwoTrees boards name the machine in `$I`:
+                        // `[MSG:mechine:LKS_TTC-450Ultra]` (their spelling).
+                        if let Some((k, name)) = value.split_once(':') {
+                            if matches!(k.trim().to_ascii_lowercase().as_str(), "machine" | "mechine") && !name.trim().is_empty() {
+                                self.st.connection.machine = Some(name.trim().to_string());
+                            }
+                        }
                         if !value.is_empty() {
                             self.emit(Event::Message { text: value.clone() });
                         }
@@ -1000,6 +1070,9 @@ impl Actor {
                         self.st.connection.axes = value.split(':').nth(1).map(|s| s.to_string());
                     }
                     "FIRMWARE" if value == "grblHAL" => self.st.connection.firmware = Some(Firmware::GrblHal),
+                    k if k.eq_ignore_ascii_case("FW_Version") => {
+                        self.st.connection.vendor_firmware = Some(value.split(',').next().unwrap_or("").trim().to_string());
+                    }
                     k if k.starts_with('G') || k == "TLO" || k == "HOME" => {
                         if let Some(p) = protocol::parse_coords(&value) {
                             self.st.offsets.insert(k.to_string(), p);
@@ -1024,6 +1097,15 @@ impl Actor {
 
     fn on_ack(&mut self, err: Option<u32>) {
         let Some(s) = self.sent.pop_front() else { return };
+        if is_homing_line(&s.text) {
+            // Classic Grbl reports no homed flag: a full `$H` that ends in
+            // `ok` with no alarm on the way is the proof. (grblHAL's `H:`
+            // field in its status reports still has the last word.)
+            if err.is_none() && !self.homing_alarm && s.text.trim().eq_ignore_ascii_case("$H") {
+                self.st.status.homed = true;
+            }
+            self.homing_alarm = false;
+        }
         self.buffered = self.buffered.saturating_sub(s.len);
         self.dirty = true;
         match s.kind {
@@ -1133,6 +1215,10 @@ impl Actor {
         st.seq += 1;
         st.state = s.state.clone();
         st.substate = s.substate;
+        if s.state != "Hold" {
+            self.resumed_at = None;
+        }
+        let st = &mut self.st.status;
         if let Some(w) = s.wco {
             st.wco = w;
         }
@@ -1182,7 +1268,8 @@ impl Actor {
             self.st.alarm = Some(AlarmInfo { code: 0, title: "Alarm lock".into(), help: "The machine is locked. Home it, or unlock with $X if you know the position is right.".into() });
         }
         // M0 / M1 inside a job: the controller holds by itself.
-        if self.st.job.state == JobState::Running && self.st.status.state == "Hold" && !self.st.job.check_mode {
+        let stale_hold = self.resumed_at.is_some_and(|t| t.elapsed() < STALE_HOLD_AFTER_RESUME);
+        if self.st.job.state == JobState::Running && self.st.status.state == "Hold" && !self.st.job.check_mode && !stale_hold {
             // Report the M0/M1 line itself: the first program pause the
             // controller has accepted (acked or in flight) after the last ack.
             let mut line = self.st.job.current_line;

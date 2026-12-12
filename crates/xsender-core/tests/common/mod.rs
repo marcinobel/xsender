@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod fake_grbl;
+pub mod fake_ttc450;
 
 use serde_json::{json, Value};
 use std::time::Duration;
