@@ -65,3 +65,15 @@ tests in `parity_ttc450.rs`):
 
 Not yet checked on the real machine: rotary mode, a full 360° turn, probing,
 running a job.
+
+## Real-machine sessions
+
+- The owner's TTC450 Ultra (with its TwoTrees rotary) is sometimes connected to
+  the development Mac. It shows up as `/dev/cu.usbserial-210` (CH340, 115200)
+  only on a data-capable USB cable plugged straight into the Mac.
+- Connect with `xsender daemon --connect /dev/cu.usbserial-210@115200`.
+- A webcam looks at the bed: the `webcam` MCP server in `.mcp.json`, camera
+  `emeet-smartcam-s600-3`. Open it with `exposure_auto: true`, or the first
+  picture is black.
+- Every session needs the owner's go-ahead before any motion, and each move is
+  approved by the owner in the xsender window. Agents never approve.
