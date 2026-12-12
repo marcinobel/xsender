@@ -311,8 +311,12 @@ impl App {
         );
 
         section(ui, "Rotary settings");
-        let saved_res = r["resolution"].as_f64().unwrap_or(DEFAULT_RESOLUTION);
-        let saved_max = r["max_rate"].as_f64().unwrap_or(DEFAULT_MAX_RATE);
+        // A board with its own A axis that reports $103 and $113: its values
+        // are the ones in use (the core keeps them; hazard H52), so they are
+        // the baseline here too, not xsender's stored ones.
+        let board = if y_port { None } else { m.setting_f64(103).zip(m.setting_f64(113)).filter(|(r, x)| *r > 0.0 && *x > 0.0) };
+        let saved_res = board.map_or_else(|| r["resolution"].as_f64().unwrap_or(DEFAULT_RESOLUTION), |b| b.0);
+        let saved_max = board.map_or_else(|| r["max_rate"].as_f64().unwrap_or(DEFAULT_MAX_RATE), |b| b.1);
         let mut res = self.rot.resolution.unwrap_or(saved_res);
         let mut max = self.rot.max_rate.unwrap_or(saved_max);
         ui_kit::inset(ui, Tone::Neutral, |ui| {
@@ -320,7 +324,10 @@ impl App {
             super::prefs::field_id(ui, "Max speed", |ui, l| ui.add(egui::DragValue::new(&mut max).range(1.0..=1_000_000.0).speed(10.0).suffix(" °/min")).labelled_by(l));
             let fw = m.setting_f64(if y_port { 101 } else { 103 });
             ui_kit::help(ui, &match fw {
+                _ if board.is_some() => "The board's own values ($103, $113). Saving writes new ones to the board.".into(),
                 Some(v) if !y_port || on => format!("Board now: {v} steps/°"),
+                // A axis: rotary mode writes nothing (H52); only Save does.
+                None if !y_port => "Saving writes these to the board ($103, $113).".into(),
                 _ => "Written to the board when rotary mode is on.".into(),
             });
             let unsaved = (res - saved_res).abs() > SAME || (max - saved_max).abs() > SAME;

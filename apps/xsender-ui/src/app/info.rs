@@ -110,7 +110,14 @@ impl App {
                 ui.end_row();
             };
             let fw = c.firmware.map(|f| format!("{f:?}")).unwrap_or_else(|| "unknown".into());
+            if let Some(name) = &c.machine {
+                kv(ui, "Machine", name.clone());
+            }
             kv(ui, "Firmware", format!("{fw} {}{}", c.version.clone().unwrap_or_default(), if c.firmware_assumed { " (assumed)" } else { "" }));
+            if let Some(v) = &c.vendor_firmware {
+                kv(ui, "Board firmware", v.clone());
+            }
+            kv(ui, "Axes", m.axis_letters());
             kv(ui, "Options", c.options.clone().unwrap_or_default());
             kv(ui, "RX buffer", c.rx_buffer.map(|b| b.to_string()).unwrap_or_default());
             kv(ui, "Homed", if m.status.homed { "yes".into() } else { "no".into() });
