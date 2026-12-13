@@ -1,6 +1,8 @@
 # Open follow-ups
 
-Core changes that wait for the owner, then known weak spots in tests and tooling.
+Core and window changes that wait for the owner, then known weak spots in tests and
+tooling. Open stop dangers are in [`stop-hunt.md`](stop-hunt.md), in the line "Still
+open"; for danger 35 (a stop while a door closes) the owner must choose.
 
 Read this page before you change stop, homing, rotary, tool-change, zeroing or `set_position` code in core. Ask the owner which items to start.
 
@@ -47,8 +49,19 @@ Older faults next to that change, found by reading the code. No test shows them 
 |---|---|---|
 | Link to a board that still works through a full input buffer | Classic Grbl drops bytes that do not fit, so a question of xsender can get lost and later answers are matched to the wrong line: jogs "time out" and no job starts. Stop, reset and disconnect work and clear it | When the board rests and old questions stay unanswered for 2 s, forget them and ask again |
 | New daemon right after `kill` | The old daemon keeps its socket until the machine rests (up to about 20 s), so the new one ends with "already running" | Let the new daemon wait for it |
+
+## From the reviews of "millimetres only" and the tool change
+
+Found by reading the code. No test shows them yet.
+
+| Item | Today | Recommended |
+|---|---|---|
 | Feed per turn (G95) after a tool change | grblHAL names the feed as a whole number, so after a touch xsender does not know a feed such as 0.1 mm per turn. The job then pauses with "undefined feed rate" at the next move without its own F | Take the feed from the program text |
 | Board that never answers `$G` at a tool change | The spindle stops only after three tries, up to 90 s | Stop the spindle after the first try |
+| Positions from a board that reports in inches (`$13=1`) | "Use current position" for the tool sensor and the change spot (`config_set`), and `surfacing_generate` with `from_current`, take them as mm. A saved spot is then 25.4 times too small, also after `$13=0` | Refuse them, as `park_set` does |
+| `probe` at a tool change | With Pause or Run code in a G91 job, the plain `probe` operation leaves G90 behind, so the rest of the job goes to the wrong place. The window guards it; the command line and agents (after approval) are not held | Use the check of the tool-change steps (`tc_step_allowed`) |
+| Probing in G93 | `probe`, `rotary_find_center` and `rotary_probe_z` send no G94, so on a board in G93 the feed counts as a time and the touch can be much too fast | Send G94 first, as the tool-change touch does |
+| Undo offer after a typed position or a zero | The window offers Undo at once, also when the daemon then refuses the change | Offer it after the answer of the daemon |
 
 ## Weak spots in tests and tooling
 
@@ -59,7 +72,8 @@ Known, not planned yet. Ask the owner before you change the time limit of a test
 | `parity_rotary::rotary_surfacing_turns_the_stock_on_the_a_axis` | Uses about 115 s of its 120 s limit, so a slower computer can fail it |
 | `parity_job::automations_run_at_start_pause_resume_and_stop` | Its 5 s wait for Z after the resume timed out once on a busy computer; the limit may be too short for the simulator |
 | `sim_controller::connect_reads_firmware_and_settings` | Fails at times on a busy computer (6 of 288 runs before the stop change, 7 of 288 after it): the link counts as connected before the answer to `$G` is there. Likely cause, not proven: the `ok` for the empty line sent at connect is counted as the answer to the first question |
-| `Sim::start_axes` in `crates/xsender-core/src/sim.rs` | Picks a free port, releases it, then starts the simulator on it. When another program takes the port in between, the simulator exits at once and the test fails after 10 s with "simulator did not open port" (1 full run on 2026-12-13; the exit is confirmed by hand with a taken port). Recommended: when the simulator exits early, try a new port |
+| `parity_jog::diagonal_continuous_jog_moves_two_axes_and_stops`, `parity_rotary::find_center_touches_both_sides_and_sets_y_and_z`, `sim_service::hold_and_reset_work_with_a_full_queue` | Can fail in a full run on a busy computer. Likely cause, not proven: the simulator gets too little processor time. Run the test alone; if it fails there too, the fault is real. The last one guards H7, so do not wave it away |
+| `Sim::start_axes` in `crates/xsender-core/src/sim.rs` | Picks a free port, releases it, then starts the simulator on it. When another program takes the port in between, the simulator exits at once and the test fails after 10 s with "simulator did not open port" (seen in full runs; the exit is confirmed by hand with a taken port). Recommended: when the simulator exits early, try a new port |
 | `scripts/ui-screenshots.sh` | No time limit for a single picture, so a window that hangs stops the script |
 | `Cargo.toml` | Lists a workspace dependency `crates/xsender-api`, which does not exist; nothing uses it |
 | `SDLC.md` | Nothing enforces its rules: there is no CI and no agent hook |

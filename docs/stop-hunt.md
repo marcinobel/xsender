@@ -5,10 +5,13 @@ branch `feature/stop-without-job`, with the new Stop. No real router was used.
 "Classic" is the official Grbl 1.1 source; the TTC450 Ultra's own firmware source
 is not available, so its results are inferred from it.
 
-**Until these are fixed: when the link is gone or xsender has ended, only the
-physical emergency button or the power switch stops the router.**
+**When the link is gone or xsender has crashed, only the physical emergency button
+or the power switch stops the router.** A normal end of xsender and a disconnect
+now stop the machine first (danger 1).
 
 ## The map
+
+This map shows the state before the fixes. The list of dangers below says what is fixed.
 
 ✓ safe · ✗ number = danger below · ? not known · – nothing to stop.
 C = classic Grbl (TTC450 Ultra), H = grblHAL. One sign counts for both.
@@ -40,18 +43,20 @@ its own slow call still runs.
 ## Dangers, worst first
 
 Harm 1–4 (4 = serious injury or fire), chance 1–4, notice 1–3 (3 = no warning).
-"Fixed" means: guarded by tests in `stop_ends_work.rs` (branch
-`feature/no-motion-after-stop`), or in `lost_link.rs`, `daemon_end.rs` and
-`ui_daemon_link.rs` (branch `feature/lost-link`), or in `tool_change_modes.rs`
-(branch `feature/inch-tool-change`). The map above shows the state
-before that.
+"Fixed" means: guarded by tests in `stop_ends_work.rs`
+([PR #6](https://github.com/marcinobel/xsender/pull/6)), in `lost_link.rs`,
+`daemon_end.rs` and `ui_daemon_link.rs`
+([PR #7](https://github.com/marcinobel/xsender/pull/7)), or in
+`tool_change_modes.rs` (branch `feature/inch-tool-change`).
+
+**Still open:** 1 (broken cable or crash only), 4, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 27, 29, 30, 31, 32, 34, 35, 36, 41, 42.
 
 The order is their product, then harm. "Yours" = the owner's normal set-up.
 
 | # | Danger | Harm | Chance | Notice | Yours | Proof | Fix idea |
 |---|---|---|---|---|---|---|---|
 | 18 | With a pause code set, Pause says "Paused" while the router still cuts what it has | 3 | 3 | 3 | no | test | Send Hold, or show "finishing moves" |
-| 1 | **Fixed, but not for a broken cable or a crash.** xsender ends, an agent disconnects (no approval needed), or the cable breaks in a job: the router cuts on, then the spindle (or an M3 laser) stays on | 4 | 3 | 2 | yes | partly | Hold and reset before xsender ends or disconnects; say "use the emergency button" |
+| 1 | **Partly fixed: not for a broken cable or a crash.** xsender ends, an agent disconnects (no approval needed), or the cable breaks in a job: the router cuts on, then the spindle (or an M3 laser) stays on | 4 | 3 | 2 | yes | partly | Hold and reset before xsender ends or disconnects; say "use the emergency button" |
 | 24 | **Fixed.** An agent can use an old "yes" after a stop, or for another program | 4 | 2 | 3 | with agents | 2 tests | A stop, alarm, lost link or new file ends all approvals |
 | 28 | **Fixed.** An agent can end a Hold with `~`, or hide a move behind `;` and a line break, with no approval | 4 | 2 | 3 | with agents | 2 tests | Treat `~` as motion; refuse line breaks and control characters |
 | 5 | The computer sleeps in a job and the job goes on when it wakes | 4 | 2 | 3 | yes | partly | Pause after a time jump; xsender itself keeps the computer awake |
@@ -60,7 +65,7 @@ The order is their product, then harm. "Yours" = the owner's normal set-up.
 | 9 | **Fixed.** After a lost link the "home again" warning is gone, and Go to moves sideways without a lift when not homed | 3 | 3 | 2 | yes | 2 tests | Keep the warning until homing; refuse or warn |
 | 14 | Stop jog in a job deletes program lines | 3 | 2 | 3 | no (H) | simulator | Do not send it in a job |
 | 19 | A cancelled agent call or Ctrl+C does not stop a macro | 3 | 3 | 2 | yes | partly | End the sequence when the caller is gone |
-| 23 | **Fixed.** Continue after a tool change uses old settings: wrong unit, spindle off | 3 | 3 | 2 | no | test | `hazards.md` H65: it asks the board for its modes at the tool change |
+| 23 | **Fixed.** Continue after a tool change uses old settings: wrong modes, spindle off | 3 | 3 | 2 | no | test | `hazards.md` H65: it asks the board for its modes at the tool change |
 | 26 | **Fixed.** A move sent in Hold is reported as failed, and runs after Resume | 3 | 2 | 3 | yes | test | Refuse it in Hold |
 | 29 | A hand move with the laser on leaves the beam on | 4 | 2 | 2 | with laser | partly | Refuse it, or send M5 first |
 | 34 | A stop runs the board's start-up lines (`$N0`, `$N1`), which can start the spindle | 4 | 1 | 3 | only if set | simulator | Read and warn |
@@ -103,8 +108,8 @@ the grblHAL simulator. To run them, copy `hunt_board.rs` to
 `hunt_core.rs` to `crates/xsender-core/tests/`, and the other two to `tests/` of
 their app. Run them one at a time (`--test-threads=1`).
 
-`docs/hazards.md` still says too much in H25 (dangers 30, 31, 32 and 35). Correct the
-row with the fix.
+Known gaps of hazard H25 in `docs/hazards.md`: dangers 30, 31, 32 and 35. Update that
+row with each fix.
 
 ## Not proven, and why
 

@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 245 · open 0 · out of scope 53**
+**Total 299 · done 245 · open 0 · out of scope 54**
 
 ## 1. Connection
 
@@ -400,7 +400,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | stats-alarm-history | Alarm and error history; clear | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm |
 | stats-maintenance | Maintenance tasks: add, edit, delete, reset timer, track run-time | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::maintenance_tasks_add_reset_change_and_delete |
 | stats-maintenance-alert | Maintenance due alert at job end | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::notices_are_kept_listed_by_kind_and_cleared |
-| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location, report inches) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-report-inches | Machine config summary: whether the board reports in inches | out of scope | Owner decision 2026-12-13: metric only, inch support removed |
 | stats-diagnostics | Generate diagnostics ZIP (PDF report, EEPROM, settings, recent alarms, loaded G-code) – xsender: plain-text report instead of PDF | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;crates/xsender-core/src/ziplite.rs::crc_matches_the_standard_value;apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
 | stats-about | About page: version, release notes, resource/community/GitHub links – xsender: version, license, data folder, agent entry points; no release-notes feed (updates out of scope) | done | apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
 

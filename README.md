@@ -5,6 +5,10 @@ aims at feature parity with gSender, and it is CLI- and MCP-native: AI agents
 such as Claude Code can drive the machine through the same operations as the
 desktop window.
 
+xsender works in millimetres only. It refuses programs and commands in inches
+(G20), and it does not move a machine that reports in inches (`$13=1`). Export
+programs in mm, and set `$13=0` on such a machine.
+
 ## Layout
 
 | Path | What it is |
@@ -38,7 +42,7 @@ Platforms:
 ```sh
 scripts/fetch-refs.sh            # simulator (3- and 4-axis) + gSender checkout into .refs/; both are needed for the full test run
 cargo build --workspace
-cargo test --workspace --no-fail-fast
+CI=1 cargo test --workspace --no-fail-fast
 ```
 
 - `scripts/fetch-refs.sh sim` builds only the simulator. That is enough for the
@@ -47,9 +51,11 @@ cargo test --workspace --no-fail-fast
 - No CNC is needed: every machine test runs on the grblHAL simulator
   (`.refs/Simulator/build/grblHAL_sim`, and `build4/` for the A axis). Set
   `XSENDER_SIM` or `XSENDER_SIM4` to use another binary.
-- The simulator is slow. A full run takes about 20 minutes; the slowest single
-  test files take two to three minutes. Run a full run in the background, with its
-  output in a file. Run one file with
+- The simulator is slow. A full run takes about 20 minutes, and up to 50 on a busy
+  computer; the slowest single test files take two to three minutes. Run a full run
+  in the background, with its output in a file. Other heavy work, such as the tests
+  of another project, can make it fail: see "Weak spots in tests and tooling" in
+  `docs/core-followups.md`. Run one file with
   `cargo test -p xsender-core --test parity_rotary`.
 - The grblHAL simulator is not a classic Grbl board. Behaviour seen only on a
   real TwoTrees TTC450 Ultra (silent while homing, no homed flag, machine name
@@ -60,10 +66,19 @@ cargo test --workspace --no-fail-fast
   with a fake board that acts late:
   `crates/xsender-core/tests/common/fake_late_grbl.rs`, tests in
   `stop_late_reports.rs`.
-- Stops, holds and lost links are tested on a fake classic Grbl 1.1 board, built
+- Stops, holds, lost links, millimetres only and tool changes are tested on a fake classic Grbl 1.1 board, built
   from the rules in its source: `crates/xsender-core/tests/common/fake_grbl11.rs`,
-  tests in `stop_ends_work.rs`, `lost_link.rs`, `daemon_end.rs` and
-  `ui_daemon_link.rs`.
+  tests in `stop_ends_work.rs`, `lost_link.rs`, `metric_only.rs`,
+  `tool_change_modes.rs`, `daemon_end.rs` and `ui_daemon_link.rs`.
+- To check a test against code that is already committed, use a copy, so that your
+  working tree stays as it is:
+
+  ```sh
+  mkdir <folder>
+  git archive <commit> | tar -x -C <folder>
+  ln -s "$PWD/.refs" <folder>/.refs       # the simulator
+  # copy the test file and its tests/common/ into <folder>, then run cargo test there
+  ```
 - Tests in one test file share one temporary `XSENDER_HOME`, so they share the
   settings file. A test that depends on a setting must set it first (see
   `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
@@ -114,14 +129,15 @@ stopped until a person, or a new agent session, starts it. See
 
 | Page | What it holds |
 |---|---|
-| [`docs/parity.md`](docs/parity.md) | Every gSender feature, its status and the test that proves it. Edit with `scripts/parity.py`: `set ID STATUS PROOF` (STATUS is `done`, `open` or `out-of-scope`), `stats`. `init` rebuilds the table from the inventory and keeps statuses, so add new rows to the inventory first |
+| [`docs/parity.md`](docs/parity.md) | Every gSender feature, its status and the test that proves it. Edit with `scripts/parity.py`: `set ID STATUS PROOF` (STATUS is `done`, `open` or `out-of-scope`), `stats`. Add a new row to the inventory first, then by hand to the table. `init` rebuilds the table from the inventory: it keeps statuses, but it deletes the "xsender: …" notes in the feature column |
 | [`docs/gsender-inventory.md`](docs/gsender-inventory.md) | Raw feature list with gSender source paths (commit 19b19e3) |
 | [`docs/hazards.md`](docs/hazards.md) | What can go wrong on a real machine, the guard, and its test |
+| [`docs/stop-hunt.md`](docs/stop-hunt.md) | What each way to stop does in each machine state, the dangers found, and which are fixed |
 | [`docs/licenses.md`](docs/licenses.md) | gSender, SolidCraft and grblHAL license check and how each is used |
 | [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
 | [`SDLC.md`](SDLC.md) | How every change is built: test-first loop, honest tests, design rules, code smells, reviews, definition of done. Its sources: [`docs/sdlc-sources.md`](docs/sdlc-sources.md) |
 | [`docs/decisions.md`](docs/decisions.md) | Owner decisions on scope and way of working, newest first |
-| [`docs/core-followups.md`](docs/core-followups.md) | Core changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, rotary, tool-change, zeroing or `set_position` code |
+| [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, rotary, tool-change, zeroing or `set_position` code |
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
 
