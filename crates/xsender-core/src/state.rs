@@ -155,6 +155,10 @@ pub struct MachineState {
     /// Firmware `$n=value` settings.
     pub settings: BTreeMap<u32, String>,
     pub job: JobStatus,
+    /// `$13` changed: the positions here can still be in the units from before,
+    /// until the board has told its position and its offsets again.
+    #[serde(default)]
+    pub units_changed: bool,
     /// A stop waits for the machine to come to rest; nothing new starts.
     #[serde(default)]
     pub stopping: bool,

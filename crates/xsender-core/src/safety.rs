@@ -261,6 +261,17 @@ pub fn board_text(line: &str) -> String {
 /// `$13`: the board reports in inches.
 pub const REPORT_INCHES: u32 = 13;
 
+/// The positions and speeds in the reports of this board are inches (`$13`
+/// is on), so they must not be used as mm.
+pub fn reports_inches(st: &MachineState) -> bool {
+    st.setting_f64(REPORT_INCHES).is_some_and(|v| v != 0.0)
+}
+
+/// No sign that the positions of this state are anything but mm.
+pub fn positions_in_mm(st: &MachineState) -> bool {
+    !reports_inches(st) && !st.units_changed
+}
+
 /// Number and value of a setting line such as `$13=0`. Boards read the number
 /// as a decimal, so `$013=0` is the same setting.
 fn setting_written(text: &str) -> Option<(u32, &str)> {

@@ -135,6 +135,9 @@ impl App {
             if ui.checkbox(&mut here, "Start at the current position (not at work zero)").changed() {
                 self.surf["from_current"] = json!(here);
             }
+            if here && xsender_core::safety::reports_inches(m) {
+                ui_kit::off_line(ui, "Start at the current position does not work", super::REPORTS_INCHES);
+            }
         });
 
         let fields_ok = if check.errors.is_empty() { Gate::open() } else { Gate::closed("Fix the fields marked with ! first") };

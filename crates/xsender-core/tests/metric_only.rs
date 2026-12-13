@@ -151,6 +151,75 @@ async fn positions_in_inches_are_not_used() {
     assert!(b.ran().is_empty(), "{:?}", b.ran());
 }
 
+/// The place of the machine is wrong too, but only a program from there needs it.
+#[tokio::test]
+async fn surfacing_does_not_start_at_a_position_in_inches() {
+    let _turn = TURN.lock().await;
+    let (_b, svc) = connected(|i| i.reports_inches = true).await;
+    call(&svc, "file_load_text", json!({ "name": "mm.nc", "gcode": JOB })).await;
+    let size = json!({ "width": 20, "length": 20, "depth": 0.5, "bit_diameter": 6, "feed": 800, "rpm": 8000 });
+    let mut from_here = size.clone();
+    from_here["from_current"] = json!(true);
+    let r = op(&svc, "surfacing_generate", from_here.clone()).await;
+    assert!(r.as_ref().is_err_and(|e| e.contains("$13=0")), "{r:?}");
+    assert_eq!(svc.loaded_file().unwrap().name, "mm.nc", "the program from before stays");
+    op(&svc, "surfacing_generate", size).await.unwrap();
+    op(&svc, "console_send", json!({ "line": "$13=0" })).await.unwrap();
+    op(&svc, "surfacing_generate", from_here).await.unwrap();
+}
+
+/// The zero point was read in inches at the link; the board tells it again only
+/// in every tenth report, so old numbers must not count as mm until then.
+#[tokio::test]
+async fn positions_are_right_at_once_after_the_switch_to_mm() {
+    let _turn = TURN.lock().await;
+    let file = home_dir().join("mm-settings.txt");
+    std::fs::write(&file, "$13=0\n").unwrap();
+    for (name, a) in [
+        ("console_send", json!({ "line": "$13=0" })),
+        ("settings_set", json!({ "key": 13, "value": "0" })),
+        ("settings_set_many", json!({ "values": { "13": "0" } })),
+        ("settings_import", json!({ "path": file })),
+    ] {
+        let (b, svc) = connected(|i| { i.reports_inches = true; i.homing_on = false; i.g54 = [-5.0, -6.0, -50.0]; }).await;
+        op(&svc, name, a).await.unwrap();
+        b.clear();
+        op(&svc, "goto", json!({ "z": -1, "relative": true })).await.unwrap();
+        assert!(b.ran().contains(&"G90 G0 Z29".to_string()), "{name}: the machine stands at work Z 30: {:?}", b.ran());
+        assert_eq!(svc.controller().state().status.wpos, [-5.0, -4.0, 30.0], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn without_the_new_zero_point_positions_are_not_used() {
+    let _turn = TURN.lock().await;
+    let (b, svc) = connected(|i| { i.reports_inches = true; i.g54 = [-5.0, -6.0, -50.0]; }).await;
+    b.i.lock().unwrap().hides_offsets = true;
+    op(&svc, "console_send", json!({ "line": "$13=0" })).await.unwrap();
+    b.clear();
+    for (name, a) in [("goto", json!({ "z": -1, "relative": true })), ("park_set", json!({})), ("set_position", json!({ "x": 5 }))] {
+        let r = op(&svc, name, a).await;
+        assert!(r.as_ref().is_err_and(|e| e.contains("not known in mm yet")), "{name}: {r:?}");
+    }
+    assert!(b.ran().is_empty(), "{:?}", b.ran());
+    b.i.lock().unwrap().hides_offsets = false;
+    op(&svc, "offsets", json!({})).await.unwrap();
+    op(&svc, "park_set", json!({})).await.unwrap();
+}
+
+/// A stop just after `$13=0` drops the question for the zero point.
+#[tokio::test]
+async fn a_reset_before_the_new_zero_point_came_does_not_block_motion() {
+    let _turn = TURN.lock().await;
+    let (b, svc) = connected(|i| { i.reports_inches = true; i.homing_on = false; i.g54 = [-5.0, -6.0, -50.0]; }).await;
+    b.i.lock().unwrap().late_offsets = true;
+    op(&svc, "console_send", json!({ "line": "$13=0" })).await.unwrap();
+    op(&svc, "soft_reset", json!({})).await.unwrap();
+    b.clear();
+    op(&svc, "goto", json!({ "z": -1, "relative": true })).await.unwrap();
+    assert!(b.ran().contains(&"G90 G0 Z29".to_string()), "{:?}", b.ran());
+}
+
 #[tokio::test]
 async fn a_typed_setting_counts_at_once() {
     let _turn = TURN.lock().await;

@@ -102,6 +102,11 @@ impl Tab {
     }
 }
 
+/// Why the position of the machine cannot be used, and the way out (hazard H34).
+const REPORTS_INCHES: &str = "The machine reports in inches. Type $13=0 in the console first.";
+/// `$13` changed and the board has not told its position again (hazard H34).
+const UNITS_CHANGED: &str = "The positions are not known in mm yet, so the machine will not move. Type $# in the console when it rests.";
+
 /// Pages of the Tools tab.
 pub const TOOL_PAGES: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
 /// Short labels of the Tools pages in their segmented switch (same order),

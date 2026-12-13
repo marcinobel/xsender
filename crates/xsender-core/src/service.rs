@@ -710,6 +710,11 @@ struct Inner {
     program: tokio::sync::Mutex<()>,
     /// The board can still be in relative mode (G91) after a probe that failed.
     relative: std::sync::atomic::AtomicBool,
+    /// What a probe took from a waiting job: the job must not go on before it
+    /// is back (see [`toolchange::Owed`]).
+    owed: Mutex<Option<toolchange::Owed>>,
+    /// Held while a probe works in a waiting job: the job does not go on then.
+    waiting_work: tokio::sync::Mutex<()>,
 }
 
 /// The lines of a person's code that go to the board.
@@ -800,7 +805,11 @@ fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
 const T30: Duration = Duration::from_secs(30);
 /// Longest wait for the end of a hold or a tool change: a person decides it.
 const HOLD_MAX: Duration = Duration::from_secs(3600);
+/// How long the new positions may take after `$13` changed: one report (200 ms)
+/// and the answer to `$#`.
+const NEW_POSITIONS_MAX: Duration = Duration::from_secs(2);
 const EXPIRED: &str = "expired";
+const OWED_AFTER_HOLD: &str = "The hold is over. Resume again: xsender first puts back the place and the modes of the job.";
 const HOLD_ENDED_AT_TOOL_CHANGE: &str = "The hold is over. The job still waits at the tool change.";
 
 impl Service {
@@ -827,6 +836,8 @@ impl Service {
             commands: Default::default(),
             program: Default::default(),
             relative: Default::default(),
+            owed: Default::default(),
+            waiting_work: Default::default(),
         });
         let svc = Service { inner, since: None, program: 0 };
         svc.spawn_watchers();
@@ -1088,9 +1099,11 @@ impl Service {
         let mut a = if a.is_null() { json!({}) } else { a };
         let risk = self.risk_of(&spec, &a);
         // Its positions and speeds would be read 25.4 times too small.
-        let reads_positions = risk == Risk::Motion || matches!(name, "set_position" | "park_set" | "laser_mode");
-        if reads_positions && self.inner.ctl.state().setting_f64(safety::REPORT_INCHES).is_some_and(|v| v != 0.0) {
-            bail!("the machine reports in inches, and xsender works in millimetres only, so nothing was sent; set $13=0 first");
+        let reads_positions = risk == Risk::Motion
+            || matches!(name, "set_position" | "park_set" | "laser_mode")
+            || (name == "surfacing_generate" && a.get("from_current") == Some(&json!(true)));
+        if reads_positions {
+            self.positions_in_mm().await?;
         }
         let approval_id = a.as_object_mut().and_then(|o| o.remove("approval_id")).and_then(|v| v.as_u64());
         if origin == Origin::Agent {
@@ -1108,6 +1121,22 @@ impl Service {
             }
         }
         self.work_since(self.inner.ctl.mark(), self.file_revision()).dispatch(name, a, origin).await
+    }
+
+    /// An error when the positions of the machine are not in mm. Right after
+    /// `$13=0` it waits for the new ones.
+    async fn positions_in_mm(&self) -> Result<()> {
+        let settled = |s: &MachineState| !s.units_changed || safety::reports_inches(s) || s.connection.state != ConnState::Connected;
+        // A timeout is told below, from the state.
+        let _ = self.inner.ctl.wait_for(NEW_POSITIONS_MAX, settled).await;
+        let st = self.inner.ctl.state();
+        if safety::reports_inches(&st) {
+            bail!("the machine reports in inches, and xsender works in millimetres only, so nothing was sent; set $13=0 first");
+        }
+        if st.units_changed && st.connection.state == ConnState::Connected {
+            bail!("the positions are not known in mm yet after the change of $13, so nothing was sent; read the work offsets again ($#) when the machine rests");
+        }
+        Ok(())
     }
 
     /// What the arguments of a request only name, so it can change after a
@@ -1648,6 +1677,9 @@ impl Service {
                 let line = x.line.trim().to_string();
                 if matches!(line.as_str(), "!" | "~" | "?") {
                     match line.as_str() {
+                        "~" if ctl.state().job.state == JobState::Paused && (self.owed() || self.inner.waiting_work.try_lock().is_err()) => {
+                            bail!("a probe in the waiting job is not over, or its modes and place are not back yet; use Resume, which waits for it and puts them back first")
+                        }
                         "~" => ctl.release(self.since).await?,
                         other => ctl.realtime(other.as_bytes()[0])?,
                     }
@@ -2138,8 +2170,23 @@ impl Service {
                 if st.status.state != "Idle" {
                     bail!("machine must be Idle to probe (now {})", st.status.state);
                 }
+                self.tc_step_allowed("probe", self.tc_config().strategy)?;
                 let pc = probe_config(self.config().probe, &x)?;
-                self.run_probe(x.kind, x.corner.unwrap_or_default(), &pc).await
+                // Owner decision 2026-12-13: a probe works in any pause of a job,
+                // and the job goes on as before: in its modes, from its place.
+                let _work = if st.job_active() {
+                    if x.kind != ProbeKind::Z {
+                        bail!("only Z may be probed while a job waits: a new X or Y zero would move the rest of the job; stop the job first");
+                    }
+                    let work = self.waiting_work()?;
+                    self.keep_job_modes(Some((st.status.mpos[2], pc.fast_feed))).await?;
+                    Some(work)
+                } else {
+                    None
+                };
+                let res = self.run_probe(x.kind, x.corner.unwrap_or_default(), &pc).await;
+                let back = self.put_job_back().await;
+                res.and_then(|v| back.map(|_| v))
             }
             "probe_plan" => {
                 let x: ProbeArgs = args(a)?;
@@ -2813,6 +2860,14 @@ impl Service {
                 return self.tc_continue(false).await;
             }
         }
+        let work = match self.waiting_work() {
+            Ok(w) => w,
+            Err(e) if !st.on_hold() => return Err(e),
+            Err(_) => return self.end_hold_only("The hold is over and the probe goes on. Resume again when it is done.").await,
+        };
+        if self.owed() && st.on_hold() {
+            return self.end_hold_only(OWED_AFTER_HOLD).await;
+        }
         let mut sent = Vec::new();
         let user_pause = st.job.state == JobState::Paused && matches!(st.job.pause_reason, Some(crate::state::PauseReason::User));
         let cut_short = pause_code.resume.sent > 0;
@@ -2826,12 +2881,16 @@ impl Service {
             if !st.is_idle() {
                 bail!("the resume code needs a stopped machine (now {}); wait for the pause to finish", st.status.state);
             }
+            self.put_tool_back().await?;
             sent = self.run_once(&mut pause_code.resume, &code).await?;
             // G4 P0 is answered only when every move before it is done.
             self.send_for("G4 P0", Duration::from_secs(120)).await?;
         }
+        // Last, so that the resume code cannot change them again.
+        self.put_job_back().await?;
         self.inner.ctl.resume_since(self.since).await?;
         *pause_code = PauseCode::default();
+        drop(work);
         Ok(json!({ "resumed": true, "automation": !sent.is_empty(), "sent": sent }))
     }
 
@@ -2895,6 +2954,8 @@ impl Service {
         let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
         let spindle_dwell = (cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0).then_some(cfg.spindle_delay_s);
         ctl.run_since(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.toolchange.controller_mode(), spindle_dwell }, self.since).await?;
+        // A new job owes nothing to an old one.
+        *self.inner.owed.lock().unwrap() = None;
         Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
     }
 
@@ -3154,6 +3215,11 @@ impl Service {
             for _ in 0..20 {
                 let Ok(st) = me.inner.ctl.wait_for(HOLD_MAX, |s| over(s) || !s.on_hold()).await else { break };
                 if over(&st) {
+                    return;
+                }
+                // Putting back the modes of a waiting job sets its distance mode.
+                if me.owed() {
+                    me.inner.relative.store(false, Ordering::SeqCst);
                     return;
                 }
                 if me.send("G90").await.is_ok() {

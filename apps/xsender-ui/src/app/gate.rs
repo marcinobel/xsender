@@ -165,6 +165,16 @@ pub fn can_set_zero(m: &MachineState) -> Gate {
 
 /// Why only Z may change at a tool change.
 pub const ONLY_Z_AT_TOOL_CHANGE: &str = "Only Z can change at a tool change";
+/// See [`ONLY_Z_AT_TOOL_CHANGE`]: a new X or Y zero would move the rest of the job.
+pub const ONLY_Z_WHILE_A_JOB_WAITS: &str = "Only Z can change while a job waits";
+
+/// Owner decision 2026-12-13: refuse now, convert later (issue #8).
+pub const RELATIVE_JOB_WAITS: &str = "The job waits in relative moves (G91): it would go on from wherever the probe leaves the tool. Stop the job first.";
+
+/// Whether the board's last `$G` says relative moves (G91).
+pub fn relative_moves(m: &MachineState) -> bool {
+    m.modal.as_deref().is_some_and(|s| s.split_whitespace().any(|w| w == "G91"))
+}
 
 /// Zero or a work position may change on `axis` ("X", "Y", "Z" or "A"): as
 /// `can_set_zero`, and at a tool change only Z – X and Y keep the job's
@@ -181,7 +191,8 @@ pub fn can_set_zero_axis(m: &MachineState, axis: &str) -> Gate {
 /// with the controller idle (setting Z for the new tool is part of the
 /// change). The window adds what only it knows (see `App::probe_gate`).
 pub fn can_probe(m: &MachineState) -> Gate {
-    if tool_change_pause(m) {
+    // The daemon puts the modes of the job back (owner decision 2026-12-13).
+    if tool_change_pause(m) || (m.job.state == JobState::Paused && connected(m)) {
         return controller_idle(m);
     }
     machine_free(m)

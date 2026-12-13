@@ -38,6 +38,9 @@ pub struct Inner {
     pub hold_at_touch: bool,
     /// The answer to the first `G38.2` is still on its way when `!` comes.
     pub late_touch: bool,
+    /// The next `G38.2` moves until the test calls [`Board::touch_now`].
+    pub touch_waits: bool,
+    pub touch_held: bool,
     /// Nothing the board says arrives any more; it still gets and does everything.
     pub mute: bool,
     /// `$C` switches check mode, and leaving it restarts the board
@@ -60,12 +63,24 @@ pub struct Inner {
     pub relative: bool,
     /// `G93` or `G95`; empty means G94.
     pub feed_mode: String,
+    /// `G1`, `G2`, `G3` or `G81`; empty means G0.
+    pub motion: String,
+    /// The next line equal to one of these is refused (error 20), once each.
+    pub refuses: Vec<String>,
     /// The speed in the reports when an override changes it; `$G` keeps the `S` word.
     pub overridden_rpm: Option<u32>,
     /// Machine X after somebody moved it; -10 without.
     pub x: Option<f64>,
-    /// `$13=1`.
+    /// `$13=1`: reports and `$#` are in inches (report.c:printFloat_CoordValue).
     pub reports_inches: bool,
+    /// The G54 offset in mm. When it is not zero, only every tenth report tells it
+    /// (config.h:REPORT_WCO_REFRESH_IDLE_COUNT).
+    pub g54: [f64; 3],
+    reports: u32,
+    /// `$#` gets the `ok` of an older line: no offsets in it.
+    pub hides_offsets: bool,
+    /// The next `$#` before a reset gets no answer: the reset drops it.
+    pub late_offsets: bool,
     /// `$N0=G20`: the board starts in inch mode.
     pub starts_in_inches: bool,
     /// Only the first `$G` gets an answer without modes.
@@ -97,6 +112,12 @@ fn word(l: &str, c: char) -> Option<f64> {
 }
 
 impl Inner {
+    /// Three lengths as this board writes them now.
+    fn lengths(&self, mm: [f64; 3]) -> String {
+        let (unit, digits) = if self.reports_inches { (25.4, 4) } else { (1.0, 3) };
+        mm.map(|v| format!("{:.digits$}", v / unit)).join(",")
+    }
+
     fn line(&mut self, l: String) -> String {
         let moving = self.state == "Run";
         if l.starts_with("$J=") {
@@ -121,7 +142,9 @@ impl Inner {
                 return format!("$13={}\r\n$20={h}\r\n$22={h}\r\n$32=1\r\n$100=250.000\r\n$110=3000.000\r\n$111=3000.000\r\n$112=1500.000\r\n$130=300.000\r\n$131=300.000\r\n$132=100.000\r\nok\r\n", self.reports_inches as u8);
             }
             "$I" if !moving => return "[VER:1.1h.20190825:]\r\n[OPT:V,15,128]\r\nok\r\n".into(),
-            "$#" if !moving => return "[G54:0.000,0.000,0.000]\r\n[G92:0.000,0.000,0.000]\r\n[TLO:0.000]\r\n[PRB:0.000,0.000,0.000:0]\r\nok\r\n".into(),
+            "$#" if self.hides_offsets => return "ok\r\n".into(),
+            "$#" if std::mem::take(&mut self.late_offsets) => return String::new(),
+            "$#" if !moving => return format!("[G54:{}]\r\n[G92:0.000,0.000,0.000]\r\n[TLO:0.000]\r\n[PRB:0.000,0.000,0.000:0]\r\nok\r\n", self.lengths(self.g54)),
             "$I" | "$#" => return "error:8\r\n".into(),
             "$G" if self.hides_modes || std::mem::take(&mut self.hides_modes_once) => return "ok\r\n".into(),
             "$G" => {
@@ -129,7 +152,8 @@ impl Inner {
                 let feed_mode = if self.feed_mode.is_empty() { "G94" } else { &self.feed_mode };
                 let spindle = if self.spindle { "M3" } else { "M5" };
                 let distance = if self.relative { "G91" } else { "G90" };
-                let a = format!("[GC:G0 G54 G17 {units} {distance} {feed_mode} {spindle} M9 T0 F{:.0} S8000]\r\nok\r\n", self.feed);
+                let motion = if self.motion.is_empty() { "G0" } else { &self.motion };
+                let a = format!("[GC:{motion} G54 G17 {units} {distance} {feed_mode} {spindle} M9 T0 F{:.0} S8000]\r\nok\r\n", self.feed);
                 if std::mem::take(&mut self.late_modes) {
                     self.kept = Some(a);
                     return String::new();
@@ -168,6 +192,10 @@ impl Inner {
         if self.state == "Check" {
             return "ok\r\n".into();
         }
+        if let Some(k) = self.refuses.iter().position(|r| *r == l) {
+            self.refuses.remove(k);
+            return "error:20\r\n".into();
+        }
         self.ran.push(l.clone());
         if let Some(change) = self.at_next_line.take() {
             change(self);
@@ -177,6 +205,11 @@ impl Inner {
             return "ALARM:5\r\n[PRB:-10.000,-10.000,-50.000:0]\r\nok\r\n".into();
         }
         if self.late_touch && l.starts_with("G38.2") {
+            return String::new();
+        }
+        if l.starts_with("G38.2") && std::mem::take(&mut self.touch_waits) {
+            self.touch_held = true;
+            self.state = "Run".into();
             return String::new();
         }
         if self.touches && l.starts_with("G38.2") {
@@ -195,6 +228,9 @@ impl Inner {
         if has("G21") { self.inch = false; }
         if has("G90") { self.relative = false; }
         if has("G91") { self.relative = true; }
+        for m in ["G0", "G1", "G2", "G3", "G81"] {
+            if has(m) { self.motion = m.into(); }
+        }
         for m in ["G93", "G94", "G95"] {
             if has(m) { self.feed_mode = m.into(); }
         }
@@ -253,7 +289,12 @@ impl Inner {
             b'?' if self.state == "Home" || self.kept.is_some() => {}
             b'?' => {
                 let s = if self.late_run && self.state == "Idle" { "Run" } else if self.state == "Hold" { "Hold:0" } else if self.state == "Door" { "Door:0" } else { &self.state };
-                return format!("<{s}|MPos:{:.3},-10.000,-20.000|FS:0,{}|WCO:0.000,0.000,0.000>\r\n", self.x.unwrap_or(-10.0), if self.spindle { self.overridden_rpm.unwrap_or(8000) } else { 0 });
+                let wco = if self.g54 == [0.0; 3] || self.reports.is_multiple_of(10) { format!("|WCO:{}", self.lengths(self.g54)) } else { String::new() };
+                let at = self.lengths([self.x.unwrap_or(-10.0), -10.0, -20.0]);
+                let speed = if self.spindle { self.overridden_rpm.unwrap_or(8000) } else { 0 };
+                let report = format!("<{s}|MPos:{at}|FS:0,{speed}{wco}>\r\n");
+                self.reports += 1;
+                return report;
             }
             b'!' => {
                 self.rx.push("!".into());
@@ -290,6 +331,8 @@ impl Inner {
                 self.late_run = false;
                 self.spindle = false;
                 self.inch = self.starts_in_inches;
+                // A question that waits for its answer is gone with the reset.
+                self.late_offsets = false;
                 self.input.clear();
                 self.half.clear();
                 self.busy = None;
@@ -395,6 +438,13 @@ impl Board {
         i.say.push_str(&a);
     }
     pub fn answer_waits(&self) -> bool { self.i.lock().unwrap().kept.is_some() }
+    /// The `G38.2` held by `touch_waits` touches now.
+    pub fn touch_now(&self) {
+        let mut i = self.i.lock().unwrap();
+        assert!(std::mem::take(&mut i.touch_held), "a touch waits");
+        i.state = "Idle".into();
+        i.say.push_str(TOUCHED);
+    }
     pub async fn until(&self, what: &str, f: impl Fn(&Inner) -> bool) {
         for _ in 0..1500 {
             if f(&self.i.lock().unwrap()) {

@@ -8,6 +8,18 @@ use serde_json::json;
 use xsender_ui::app::Tab;
 
 #[test]
+fn surfacing_from_here_says_that_a_position_in_inches_does_not_work() {
+    let mut m = machine("Idle");
+    m.settings.insert(13, "1".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    let why = "Start at the current position does not work: the machine reports in inches. Type $13=0 in the console first.";
+    assert!(h.query_by_label(why).is_none(), "only when it is chosen");
+    h.get_by_label("Start at the current position (not at work zero)").click();
+    h.run_steps(2);
+    assert!(h.query_by_label(why).is_some(), "no visible reason");
+}
+
+#[test]
 fn surfacing_choices_preview_copy_and_load() {
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
     h.get_by_label("Width (X)").set_value_accesskit(300.0);

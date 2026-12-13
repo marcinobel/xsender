@@ -48,6 +48,17 @@ fn a_machine_that_reports_in_inches_shows_a_warning_with_the_way_out() {
 }
 
 #[test]
+fn positions_not_known_in_mm_yet_say_so() {
+    let mut m = at([1.0, 2.0, 0.0], [-4.0, -4.0, -1.0]);
+    m.units_changed = true;
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label_contains("The positions are not known in mm yet");
+    m.units_changed = false;
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label_contains("not known in mm").is_none());
+}
+
+#[test]
 fn a_axis_row_and_jog_buttons_appear_with_a_fourth_axis() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [0.0; 3])));
     assert!(h.query_by_label("Set 0 A").is_none());

@@ -67,7 +67,107 @@ fn modes_to_restore(modes: &str, reported_rpm: f64) -> Vec<String> {
     lines
 }
 
+/// The lines that put back how a job moves: feed mode and feed, units,
+/// distance mode, and the motion mode last (a probe leaves G0).
+pub(super) fn job_motion_modes(modes: &str) -> Vec<String> {
+    let mut lines: Vec<String> = modes_to_restore(modes, 0.0).into_iter().filter(|l| !l.starts_with('M')).collect();
+    lines.extend(modes.split_whitespace().find(|w| ["G0", "G1"].contains(w)).map(String::from));
+    lines
+}
+
+/// What a probe took from a waiting job (owner decision 2026-12-13).
+#[derive(Clone, Debug)]
+pub(super) struct Owed {
+    /// The count of interruptions when it was taken: a stop or alarm since ends
+    /// the job, and the debt with it.
+    interruptions: u64,
+    /// The job's modes, from `$G`.
+    modes: String,
+    /// Machine Z to go back to, and the feed to go down at.
+    back: Option<(f64, f64)>,
+}
+
 impl Service {
+    /// Asks for the modes of the waiting job before a probe changes them, and
+    /// keeps them, with the place to go back to, until [`Self::put_job_back`].
+    /// An error when they cannot be put back.
+    pub(super) async fn keep_job_modes(&self, back: Option<(f64, f64)>) -> Result<()> {
+        let modes = self.metric_modes().await?;
+        let has = |word: &str| modes.split_whitespace().any(|w| w == word);
+        // Owner decision 2026-12-13: refuse now, convert later (issue #8).
+        if has("G91") {
+            bail!("the job waits in relative moves (G91), and it would go on from wherever the probe leaves the tool; stop the job first");
+        }
+        if !has("G0") && !has("G1") {
+            bail!("the job waits in an arc or drilling mode, which xsender cannot put back after a probe; stop the job, or pause it on a straight move");
+        }
+        let feed = modes.split_whitespace().find_map(|w| w.strip_prefix('F').and_then(|v| v.parse::<f64>().ok()));
+        if has("G95") && feed.is_none_or(|f| f <= 0.0) {
+            bail!("the board does not name the feed per turn of the job (it reports whole numbers only), so it could not be put back after a probe; stop the job first");
+        }
+        let interruptions = self.inner.ctl.state().interruptions;
+        *self.inner.owed.lock().unwrap() = Some(Owed { interruptions, modes, back });
+        Ok(())
+    }
+
+    /// The debt of the job that waits now, if any. A debt of a job that a stop
+    /// or an alarm ended is dropped here.
+    fn owed_now(&self) -> Option<Owed> {
+        let st = self.inner.ctl.state();
+        let mut owed = self.inner.owed.lock().unwrap();
+        if owed.as_ref().is_some_and(|o| o.interruptions != st.interruptions || st.job.state != JobState::Paused) {
+            *owed = None;
+        }
+        owed.clone()
+    }
+
+    /// Whether the job that waits must get something back before it goes on.
+    pub(super) fn owed(&self) -> bool {
+        self.owed_now().is_some()
+    }
+
+    /// Marks a probe in the waiting job, or refuses while one works.
+    pub(super) fn waiting_work(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.inner.waiting_work.try_lock().map_err(|_| anyhow!("a probe in the waiting job is not over yet; wait for it to end"))
+    }
+
+    /// Takes the tool back to where the probe started, if it is owed.
+    pub(super) async fn put_tool_back(&self) -> Result<()> {
+        let Some(Owed { back: Some((z, feed)), .. }) = self.owed_now() else { return Ok(()) };
+        self.back_to_machine_z(z, feed).await.map_err(|e| self.not_back(e))?;
+        if let Some(o) = self.inner.owed.lock().unwrap().as_mut() {
+            o.back = None;
+        }
+        Ok(())
+    }
+
+    /// Puts back what [`Self::keep_job_modes`] kept: the place first, then the
+    /// modes. The error says that the job must not go on; Resume tries again.
+    pub(super) async fn put_job_back(&self) -> Result<()> {
+        self.put_tool_back().await?;
+        let Some(o) = self.owed_now() else { return Ok(()) };
+        for l in job_motion_modes(&o.modes) {
+            self.send(&l).await.map_err(|e| self.not_back(e))?;
+        }
+        *self.inner.owed.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn not_back(&self, e: anyhow::Error) -> anyhow::Error {
+        self.inner.ctl.emit(Event::Message { text: format!("The place or the modes of the waiting job were not put back ({e:#}). Resume tries again; it does not go on without them.") });
+        e.context("the place or the modes of the waiting job were not put back; Resume tries again")
+    }
+
+    /// Back to machine Z `z` after a probe in a waiting job: up at once, down
+    /// at `feed`.
+    pub(super) async fn back_to_machine_z(&self, z: f64, feed: f64) -> Result<()> {
+        self.sync().await?;
+        let now = self.inner.ctl.state().status.mpos[2];
+        let line = if z >= now { format!("G53 G0 Z{}", fmt_num(z)) } else { format!("G53 G1 Z{} F{}", fmt_num(z), fmt_num(feed)) };
+        self.send(&line).await?;
+        self.sync().await
+    }
+
     pub(super) fn tc_config(&self) -> ToolChangeConfig {
         self.config().toolchange
     }
@@ -310,23 +410,31 @@ impl Service {
         self.sync().await
     }
 
-    /// Why a step must not run at the tool change the job waits at, if any.
-    fn tc_step_allowed(&self, step: &str, strategy: TcStrategy) -> Result<()> {
+    /// Why a step, or a plain `probe`, must not run in the job that waits, if
+    /// any.
+    pub(super) fn tc_step_allowed(&self, step: &str, strategy: TcStrategy) -> Result<()> {
         let st = self.inner.ctl.state();
-        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(PauseReason::ToolChange { .. })) {
+        if !st.job_active() {
             return Ok(());
-        }
-        let t = self.inner.tc.lock().unwrap();
-        if !t.active {
-            bail!(CHANGE_NOT_READY);
         }
         let changes: &[&str] = match step {
             "manual_location" => &["G21", "G90"],
             "probe_initial" | "probe_length" | "probe_new" | "probe_plate" => &["G21", "G90", "G94"],
             _ => &[],
         };
+        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(PauseReason::ToolChange { .. })) {
+            if !changes.is_empty() {
+                bail!("this changes the modes of the board (G21, G90 or G94), and the job that waits would go on with them; stop the job first");
+            }
+            return Ok(());
+        }
+        let t = self.inner.tc.lock().unwrap();
+        if !t.active {
+            bail!(CHANGE_NOT_READY);
+        }
         let has = |mode: &str| t.restore.iter().any(|l| l.split_whitespace().next() == Some(mode));
-        if !puts_modes_back(strategy) && !changes.iter().all(|mode| has(mode)) {
+        // The plate step puts the modes back itself.
+        if !puts_modes_back(strategy) && step != "probe_plate" && !changes.iter().all(|mode| has(mode)) {
             bail!("this step changes the modes of this job (G21, G90 or G94), and this tool change strategy does not put them back; set Z by hand instead (step `zero_here`)");
         }
         Ok(())
@@ -338,6 +446,15 @@ impl Service {
         self.tc_step_allowed(step, c.strategy)?;
         let fixed = c.strategy == TcStrategy::FixedSensor;
         let pc = self.config().probe;
+        // Continue puts nothing back with these strategies.
+        let keeps = step == "probe_plate" && !puts_modes_back(c.strategy) && self.inner.ctl.state().job_active();
+        let _work = if keeps {
+            let work = self.waiting_work()?;
+            self.keep_job_modes(None).await?;
+            Some(work)
+        } else {
+            None
+        };
         let res: Result<Value> = async {
             match step {
                 "choose_full" | "choose_probe_only" => {
@@ -396,7 +513,11 @@ impl Service {
         if res.is_err() {
             self.end_relative_mode().await;
         }
-        res
+        if !keeps {
+            return res;
+        }
+        let back = self.put_job_back().await;
+        res.and_then(|v| back.map(|_| v))
     }
 
     /// Goes back to where the job stopped, puts the modes back, resumes.
@@ -428,6 +549,7 @@ impl Service {
         let Ok(mut run) = self.inner.tool_change_code.try_lock() else {
             bail!("the job is already on its way on after the tool change; wait, or stop it");
         };
+        let _work = self.waiting_work()?;
         let mut sent = vec![];
         if c.strategy == TcStrategy::Code {
             sent = self.run_once(&mut run, &c.post_code).await?;
@@ -458,6 +580,7 @@ impl Service {
                 self.send(l).await?;
             }
         }
+        self.put_job_back().await?;
         self.sync().await?;
         self.inner.ctl.resume_since(self.since).await?;
         // Before the lock is free: the next tool change sets it again.

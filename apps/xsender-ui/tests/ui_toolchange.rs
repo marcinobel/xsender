@@ -219,6 +219,69 @@ fn settings_choose_strategy_positions_first_tool_and_code() {
     h.get_by_label("After the change");
 }
 
+/// Hazard H34: the numbers are inches, and the settings are in mm.
+#[test]
+fn a_position_in_inches_is_not_saved_for_the_sensor_or_the_change_spot() {
+    let mut m = machine("Idle");
+    m.status.mpos = [-11.0, -11.0, -1.2];
+    m.settings.insert(13, "1".into());
+    let mut h = harness(Tab::Settings, status(&m));
+    settings_page(&mut h, "Tool change");
+    h.run_steps(2);
+    patch_config(&mut h, json!({ "toolchange": { "strategy": "fixed_sensor", "move_to_manual": true } }));
+    let before = calls(&h, "config_set").len();
+    let buttons = ["Use current position for Sensor (machine)", "Use current position for Change spot (machine)"];
+    for label in buttons {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(2);
+        assert_eq!(calls(&h, "config_set").len(), before, "{label}: {:?}", calls(&h, "config_set"));
+    }
+    m.settings.insert(13, "0".into());
+    set_status(&mut h, status(&m));
+    for label in buttons {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(2);
+    }
+    assert_eq!(calls(&h, "config_set").len(), before + 2, "in mm both buttons save the place");
+}
+
+/// The reason must not need a mouse.
+#[test]
+fn the_settings_say_why_the_position_buttons_are_off() {
+    let mut m = machine("Idle");
+    m.settings.insert(13, "1".into());
+    let mut h = harness(Tab::Settings, status(&m));
+    settings_page(&mut h, "Tool change");
+    patch_config(&mut h, json!({ "toolchange": { "strategy": "fixed_sensor", "move_to_manual": true } }));
+    let why = "\"Use current position\" is off: the machine reports in inches. Type $13=0 in the console first.";
+    assert!(h.query_by_label(why).is_some(), "no visible reason");
+    m.settings.insert(13, "0".into());
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label(why).is_none());
+}
+
+/// An Undo would move Z zero back while the job waits, and the job would go on
+/// with it; zero may not change there by hand either.
+#[test]
+fn a_probe_in_a_waiting_job_offers_no_undo() {
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 4;
+    m.job.pause_reason = Some(PauseReason::User);
+    let mut h = harness(Tab::Probe, status(&m));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
+    h.run_steps(3);
+    h.get_by_label("Probe…").click();
+    h.run_steps(2);
+    h.get_by_label("Start without testing…").click();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click();
+    h.run_steps(3);
+    assert_eq!(calls(&h, "probe"), vec![json!({ "kind": "z" })]);
+    h.get_by_label_contains("Zero set");
+    assert!(h.query_by_label("Undo the probe zero").is_none());
+}
+
 #[test]
 fn acknowledge_shortcut_only_in_tool_state() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
@@ -348,28 +411,62 @@ fn pause_and_code_say_what_continue_does_and_offer_set_z() {
     assert!(h.query_by_label("Set Z for the new tool").is_none());
 }
 
+/// Owner decision 2026-12-13: the probe works in any pause of a job; the daemon
+/// puts the modes of the job back.
 #[test]
-fn a_job_in_other_modes_never_probes_at_a_pause_tool_change() {
-    // Probing ends in G90 and G94, and Pause does not put G91 or G93 back.
+fn the_plate_works_at_a_pause_tool_change_in_any_mode() {
+    for modes in ["G21 G90 G93", "G21 G90 G95"] {
+        let mut h = paused_with("pause", modes, json!(["change"]), false);
+        get_within(&h, "Tool change card", "Probe the work surface").click();
+        h.run_steps(2);
+        assert_eq!(calls(&h, "toolchange_step"), vec![json!({ "step": "probe_plate" })], "{modes}");
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
+        h.run_steps(3);
+        assert!(!h.get_by_label("Probe…").accesskit_node().is_disabled(), "{modes}");
+    }
+}
+
+/// Owner decision 2026-12-13 (later the same day): "Refuse now, convert later":
+/// a job in relative moves (G91) is not probed while it waits (issue #8).
+#[test]
+fn a_relative_job_is_not_probed_while_it_waits() {
     let mut h = paused_with("pause", "G21 G91", json!(["change"]), false);
     let plate = get_within(&h, "Tool change card", "Probe the work surface");
-    assert!(plate.accesskit_node().is_disabled(), "the plate is off for a relative job");
-    plate.click();
-    h.run_steps(2);
-    assert!(calls(&h, "toolchange_step").is_empty());
-    h.get_by_label_contains("relative-mode job (G91)");
-    // Zero by hand stays.
-    get_within(&h, "Tool change card", "Zero Z here (paper method)").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "toolchange_step"), json!({ "step": "zero_here" }));
-    // The Probe tab follows the same rule.
+    assert!(plate.accesskit_node().is_disabled());
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
     h.run_steps(3);
     assert!(h.get_by_label("Probe…").accesskit_node().is_disabled());
-    // F2 in G93 ("half a minute") would become 2 mm/min.
-    let h = paused_with("pause", "G21 G90 G93", json!(["change"]), false);
-    assert!(get_within(&h, "Tool change card", "Probe the work surface").accesskit_node().is_disabled());
-    h.get_by_label_contains("job with its own feed mode (G93 or G95)");
+    assert!(h.query_all_by_label_contains("relative moves (G91)").next().is_some());
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 4;
+    m.job.pause_reason = Some(PauseReason::User);
+    m.modal = Some("G1 G54 G17 G21 G91 G94 M5 M9 T0 F600 S0".into());
+    let mut h = harness(Tab::Probe, status(&m));
+    h.run_steps(3);
+    assert!(h.get_by_label("Probe…").accesskit_node().is_disabled());
+    assert!(h.query_all_by_label_contains("relative moves (G91)").next().is_some());
+}
+
+#[test]
+fn the_probe_tab_sets_z_in_a_job_paused_by_hand() {
+    let mut m = machine("Idle");
+    m.job.state = JobState::Paused;
+    m.job.total_lines = 4;
+    m.job.pause_reason = Some(PauseReason::User);
+    let mut h = harness(Tab::Probe, status(&m));
+    h.run_steps(3);
+    h.get_by_label("Probe…").click();
+    h.run_steps(2);
+    h.get_by_label("Start without testing…").click();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "probe"), vec![json!({ "kind": "z" })]);
+    h.get_by_label("XYZ").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Probe…").accesskit_node().is_disabled(), "XYZ would move X and Y zero");
+    h.get_by_label_contains("choose the Z routine");
 }
 
 #[test]

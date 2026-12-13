@@ -112,10 +112,6 @@ pub(super) fn goes_back(strategy: &str) -> bool {
     matches!(strategy, "standard" | "flexible" | "fixed_sensor")
 }
 
-/// Why the plate cannot be used at this tool change: probing ends in G90 and
-/// G94, and with Pause or Run code nothing puts the modes of the job back.
-pub(super) const RELATIVE_PROBE: &str = "Relative-mode job (G91) – probing would leave it in G90. Zero Z by hand";
-pub(super) const FEED_MODE_PROBE: &str = "Job with its own feed mode (G93 or G95) – probing would leave it in G94. Zero Z by hand";
 /// Why "I changed the tool" waits.
 pub(super) const SPINDLE_ON: &str = "Stop the spindle first";
 /// Why the probe, zero and step buttons wait: a helper step (or Continue)
@@ -338,38 +334,28 @@ impl App {
         self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string()
     }
 
-    /// Why the probe's own modes (it leaves G90 and G94 behind) would
-    /// change the job at its tool change: the program set G91 or G93 before
-    /// the M6 line, or (when it sets none) the controller's last parser
-    /// state says so. `None` while the program is being read.
-    fn tc_probe_changes_job(&self, m: &MachineState) -> Option<Option<&'static str>> {
-        let Some(PauseReason::ToolChange { line, .. }) = m.job.pause_reason else { return Some(None) };
+    /// Whether the job that waits is in relative moves (G91): the program up
+    /// to where it waits says so, or the board's last `$G` does.
+    pub(super) fn job_in_relative_moves(&self, m: &MachineState) -> bool {
+        let line = match m.job.pause_reason {
+            Some(PauseReason::ToolChange { line, .. }) => line + 1,
+            _ => m.job.sent + 1,
+        };
         let prog = self.program.lock().unwrap();
-        let p = prog.as_ref()?;
-        let (modal, _) = xsender_gcode::state_before_line(&p.lines, line + 1);
-        let said = |word: &str| m.modal.as_deref().is_some_and(|g| g.split_whitespace().any(|w| w == word));
-        Some(if !modal.absolute || said("G91") {
-            Some(RELATIVE_PROBE)
-        } else if modal.inverse_time || said("G93") || said("G95") {
-            Some(FEED_MODE_PROBE)
-        } else {
-            None
-        })
+        let by_program = prog.as_ref().is_some_and(|p| !xsender_gcode::state_before_line(&p.lines, line.min(p.lines.len() + 1)).0.absolute);
+        by_program || gate::relative_moves(m)
     }
 
-    /// Whether the touch plate may set Z at this tool change: always with
-    /// a re-zero strategy (it puts the modes back), and with Pause or Run
-    /// code only for a job in G90 and G94 (see `RELATIVE_PROBE`).
+    /// Whether the touch plate may set Z at this tool change. With Pause or
+    /// Run code the daemon puts the modes of the job back after the touch
+    /// (owner decision 2026-12-13), but a job in relative moves would go on
+    /// from the plate.
     pub(super) fn tc_plate_gate(&self, m: &MachineState) -> Gate {
-        let t = self.tc_status(m).unwrap_or(json!({}));
-        if goes_back(&self.tc_strategy(&t)) {
-            return Gate::open();
+        let goes_back = self.tc_status(m).is_some_and(|t| goes_back(&self.tc_strategy(&t)));
+        if !goes_back && self.job_in_relative_moves(m) {
+            return Gate::closed(gate::RELATIVE_JOB_WAITS);
         }
-        match self.tc_probe_changes_job(m) {
-            None => Gate::closed("Reading the program…"),
-            Some(Some(why)) => Gate::closed(why),
-            Some(None) => Gate::open(),
-        }
+        Gate::open()
     }
 
     /// What the Hold slot offers: Hold whenever something moves (a jog at
@@ -946,7 +932,8 @@ impl App {
                 flags(me, ui, "skip_dialog", "Do not wait for me (pause: no message; code: run both parts at once)");
             }
         });
-        let here = m.map(|m| m.status.mpos);
+        let in_inches = m.is_some_and(xsender_core::safety::reports_inches);
+        let here = m.filter(|m| xsender_core::safety::positions_in_mm(m)).map(|m| m.status.mpos);
         let pos_row = |me: &mut App, ui: &mut egui::Ui, key: &str, label: &str| {
             if !me.row_shown(ui, label) {
                 return;
@@ -954,7 +941,7 @@ impl App {
             let p: [f64; 3] = serde_json::from_value(tc[key].clone()).unwrap_or([0.0; 3]);
             super::prefs::field(ui, label, |ui| {
                 ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).text_style(crate::theme::ty::mono_small()));
-                let r = ui_kit::btn_sm(ui, "Use current position", true);
+                let r = ui_kit::btn_sm(ui, "Use current position", here.is_some());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
                 if r.clicked()
                     && let Some(h) = here
@@ -990,6 +977,11 @@ impl App {
                     if super::control::gated_btn(ui, "Measure tool length now", &free).clicked() {
                         me.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
                     }
+                }
+                if in_inches {
+                    ui_kit::off_line(ui, "\"Use current position\" is off", super::REPORTS_INCHES);
+                } else if m.is_some_and(|m| m.units_changed) {
+                    ui_kit::off_line(ui, "\"Use current position\" is off", super::UNITS_CHANGED);
                 }
             });
         }

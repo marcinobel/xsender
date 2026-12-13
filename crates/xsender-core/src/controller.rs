@@ -429,6 +429,7 @@ struct Actor {
     /// a state other than Hold. A status report already on its way still says
     /// Hold; it must not count as an M0/M1 pause.
     resumed_at: Option<Instant>,
+    units_due: UnitsDue,
 }
 
 const POLL: Duration = Duration::from_millis(200);
@@ -496,6 +497,13 @@ fn is_homing_line(t: &str) -> bool {
     t == "$H" || (t.len() == 3 && t.starts_with("$H") && "XYZABC".contains(&t[2..]))
 }
 
+/// What the board must tell again after `$13` changed.
+#[derive(Default)]
+struct UnitsDue {
+    report: bool,
+    offsets: bool,
+}
+
 impl Actor {
     fn new(state_tx: watch::Sender<MachineState>, ev: broadcast::Sender<Event>, holds: Arc<AtomicU64>) -> Self {
         let (rx_tx, rx_rx) = mpsc::unbounded_channel();
@@ -533,6 +541,7 @@ impl Actor {
             reader: None,
             homing_alarm: false,
             resumed_at: None,
+            units_due: UnitsDue::default(),
         }
     }
 
@@ -797,6 +806,7 @@ impl Actor {
                     return;
                 }
                 self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, ..Default::default() };
+                self.units_due = UnitsDue::default();
                 self.st.connection.state = ConnState::Connecting;
                 self.st.connection.target = Some(target.clone());
                 self.dirty = true;
@@ -1420,6 +1430,10 @@ impl Actor {
         if self.wcs_before_reset.is_some() {
             self.pending.push_front(("$G".into(), SentKind::Internal));
         }
+        // The question for the zero point in the new units can be among them.
+        if self.units_due.offsets {
+            self.queue_internal("$#");
+        }
     }
 
     fn queue_internal(&mut self, line: &str) {
@@ -1481,7 +1495,12 @@ impl Actor {
                 self.dirty = true;
             }
             Incoming::Setting(n, v) => {
+                let known = self.st.settings.contains_key(&n);
+                let before = crate::safety::reports_inches(&self.st);
                 self.st.settings.insert(n, v);
+                if known && before != crate::safety::reports_inches(&self.st) {
+                    self.units_changed();
+                }
                 self.collect(&line);
                 self.dirty = true;
             }
@@ -1571,6 +1590,10 @@ impl Actor {
     fn on_ack(&mut self, err: Option<u32>) {
         let Some(s) = self.sent.pop_front() else { return };
         self.polls.line_acked(s.polls);
+        if err.is_none() && crate::safety::board_text(&s.text) == "$#" && !self.st.offsets.is_empty() {
+            self.units_due.offsets = false;
+            self.units_settled();
+        }
         if is_homing_line(&s.text) {
             // Classic Grbl reports no homed flag: a full `$H` that ends in
             // `ok` with no alarm on the way is the proof. (grblHAL's `H:`
@@ -1673,6 +1696,19 @@ impl Actor {
         st.wpos = [st.mpos[0] - wco[0], st.mpos[1] - wco[1], st.mpos[2] - wco[2]];
     }
 
+    /// `$13` is another one now. Answers come in order, so every report from here
+    /// on has the new units; the offsets must be asked for again.
+    fn units_changed(&mut self) {
+        self.units_due = UnitsDue { report: true, offsets: true };
+        self.st.units_changed = true;
+        self.st.offsets.clear();
+        self.queue_internal("$#");
+    }
+
+    fn units_settled(&mut self) {
+        self.st.units_changed = self.units_due.report || self.units_due.offsets;
+    }
+
     fn pending_hold(&mut self) {
         self.want_hold = true;
     }
@@ -1733,6 +1769,11 @@ impl Actor {
             st.wpos = w;
             st.mpos = [w[0] + st.wco[0], w[1] + st.wco[1], w[2] + st.wco[2]];
         }
+        if s.mpos.is_some() || s.wpos.is_some() {
+            self.units_due.report = false;
+            self.units_settled();
+        }
+        let st = &mut self.st.status;
         st.a = s.a_axis;
         if let Some(f) = s.feed {
             st.feed = f;

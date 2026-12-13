@@ -807,8 +807,10 @@ impl App {
                 }
             });
         });
-        if m.setting_f64(xsender_core::safety::REPORT_INCHES).is_some_and(|v| v != 0.0) {
+        if xsender_core::safety::reports_inches(m) {
             ui.label(RichText::new("The machine reports in inches, so these positions are wrong and it will not move. Type $13=0 in the console.").color(T.warn));
+        } else if m.units_changed {
+            ui.label(RichText::new(super::UNITS_CHANGED).color(T.warn));
         }
         let wcs = xsender_core::service::active_wcs(m).unwrap_or_else(|| "G54".into());
         ui.horizontal(|ui| {

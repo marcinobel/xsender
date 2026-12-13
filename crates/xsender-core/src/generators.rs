@@ -280,7 +280,8 @@ pub enum ProbeStep {
 pub fn probe_steps(kind: ProbeKind, corner: Corner, c: &ProbeConfig) -> Vec<ProbeStep> {
     use crate::config::PlateKind;
     use ProbeStep::*;
-    let mut s = vec![Send("G91 G21".into())];
+    // G94: with G93 the feed would be a time, and the touch far too fast.
+    let mut s = vec![Send("G91 G21".into()), Send("G94".into())];
     // A 3D probe touches the stock itself: its tip is the "bit" and there is
     // no plate to subtract.
     let (r, z_top, wall) = match c.plate {

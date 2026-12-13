@@ -558,6 +558,8 @@ impl Service {
         let res: Result<(f64, f64, f64)> = async {
             self.send("G91").await?;
             self.send("G21").await?;
+            // With G93 the feed would be a time, and the touch far too fast.
+            self.send("G94").await?;
             self.tc_probe("G38.2 Z-30 F150".into()).await?;
             self.send("G0 Z2").await?;
             // Back side: come in from +Y.
@@ -624,6 +626,8 @@ impl Service {
         let lines = [
             "G91".to_string(),
             "G21".into(),
+            // With G93 the feed would be a time, and the touch far too fast.
+            "G94".into(),
             "G38.2 Z-30 F150".into(),
             "G0 Z1".into(),
             "G38.2 Z-2 F50".into(),
