@@ -36,6 +36,23 @@ pub struct Inner {
     pub hold_at_touch: bool,
     /// The answer to the first `G38.2` is still on its way when `!` comes.
     pub late_touch: bool,
+    /// Nothing the board says arrives any more; it still gets and does everything.
+    pub mute: bool,
+    /// `$C` switches check mode, and leaving it restarts the board
+    /// (system.c:system_execute_line, 'C').
+    pub has_check_mode: bool,
+    /// The bytes `!` and `^X` get lost on the way.
+    pub loses_stops: bool,
+    /// The planner and the input are full of long moves: lines wait, `?` does not.
+    pub reads_no_lines: bool,
+    /// `$H` ends in alarm 8 and then `ok` (limits.c, report.c).
+    pub homing_fails: bool,
+    /// The board starts again at its first line, as an Arduino does when the port opens.
+    pub restarts_at_first_line: bool,
+    /// The next `$$` comes just when the board starts to move: error 8.
+    pub refuses_settings_once: bool,
+    /// `$G` gets the `ok` of an older line: no modes in it.
+    pub hides_modes: bool,
     pub cut: bool,
     half: Vec<u8>,
     input: VecDeque<String>,
@@ -74,7 +91,7 @@ impl Inner {
             return "ok\r\n".into();
         }
         match l.as_str() {
-            "$$" if moving => return "error:8\r\n".into(),
+            "$$" if moving || std::mem::take(&mut self.refuses_settings_once) => return "error:8\r\n".into(),
             "$$" => {
                 let h = self.homing_on as u8;
                 return format!("$20={h}\r\n$22={h}\r\n$32=1\r\n$100=250.000\r\n$110=3000.000\r\n$111=3000.000\r\n$112=1500.000\r\n$130=300.000\r\n$131=300.000\r\n$132=100.000\r\nok\r\n");
@@ -82,12 +99,17 @@ impl Inner {
             "$I" if !moving => return "[VER:1.1h.20190825:]\r\n[OPT:V,15,128]\r\nok\r\n".into(),
             "$#" if !moving => return "[G54:0.000,0.000,0.000]\r\n[G92:0.000,0.000,0.000]\r\n[TLO:0.000]\r\n[PRB:0.000,0.000,0.000:0]\r\nok\r\n".into(),
             "$I" | "$#" => return "error:8\r\n".into(),
+            "$G" if self.hides_modes => return "ok\r\n".into(),
             "$G" => return format!("[GC:G0 G54 G17 {} G90 G94 {} M9 T0 F0 S8000]\r\nok\r\n", if self.inch { "G20" } else { "G21" }, if self.spindle { "M3" } else { "M5" }),
             "$X" => {
                 if self.state == "Alarm" {
                     self.state = "Idle".into();
                 }
                 return "[MSG:Caution: Unlocked]\r\nok\r\n".into();
+            }
+            "$H" if self.homing_fails => {
+                self.state = "Alarm".into();
+                return "ALARM:8\r\nok\r\n".into();
             }
             "$H" => {
                 self.ran.push(l);
@@ -99,6 +121,17 @@ impl Inner {
         }
         if self.state == "Alarm" {
             return "error:9\r\n".into();
+        }
+        if self.has_check_mode && l == "$C" {
+            if self.state == "Check" {
+                self.state = "Idle".into();
+                return "[MSG:Disabled]\r\nok\r\n\r\nGrbl 1.1h ['$' for help]\r\n".into();
+            }
+            self.state = "Check".into();
+            return "[MSG:Enabled]\r\nok\r\n".into();
+        }
+        if self.state == "Check" {
+            return "ok\r\n".into();
         }
         self.ran.push(l.clone());
         if self.probe_misses && l.starts_with("G38.2") {
@@ -147,20 +180,31 @@ impl Inner {
                 self.busy = None;
                 out.push_str("ok\r\n");
             }
-            if self.state == "Hold" {
+            if matches!(self.state.as_str(), "Hold" | "Door") {
+                break;
+            }
+            if self.reads_no_lines {
                 break;
             }
             let Some(l) = self.input.pop_front() else { break };
+            if std::mem::take(&mut self.restarts_at_first_line) {
+                self.input.clear();
+                out.push_str("\r\nGrbl 1.1h ['$' for help]\r\n");
+                break;
+            }
             out.push_str(&self.line(l));
         }
         out
     }
 
     fn byte(&mut self, b: u8) -> String {
+        if self.loses_stops && matches!(b, b'!' | 0x18) {
+            return String::new();
+        }
         match b {
             b'?' if self.state == "Home" => {}
             b'?' => {
-                let s = if self.late_run && self.state == "Idle" { "Run" } else if self.state == "Hold" { "Hold:0" } else { &self.state };
+                let s = if self.late_run && self.state == "Idle" { "Run" } else if self.state == "Hold" { "Hold:0" } else if self.state == "Door" { "Door:0" } else { &self.state };
                 return format!("<{s}|MPos:-10.000,-10.000,-20.000|FS:0,{}|WCO:0.000,0.000,0.000>\r\n", if self.spindle { 8000 } else { 0 });
             }
             b'!' => {
@@ -252,7 +296,10 @@ impl Board {
                     if i.lock().unwrap().cut {
                         break;
                     }
-                    let said = std::mem::take(&mut *out.lock().unwrap());
+                    let mut said = std::mem::take(&mut *out.lock().unwrap());
+                    if i.lock().unwrap().mute {
+                        said.clear();
+                    }
                     if !said.is_empty() && w.write_all(said.as_bytes()).await.is_err() {
                         break;
                     }

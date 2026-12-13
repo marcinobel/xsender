@@ -479,7 +479,7 @@ pub fn catalog() -> Vec<OpSpec> {
     vec![
         op!("ports_list", NoArgs, Safe, true, "List serial/USB ports."),
         op!("connect", ConnectArgs, Safe, true, "Connect to a controller by serial port or TCP address (default: last used)."),
-        op!("disconnect", NoArgs, Safe, true, "Disconnect from the controller."),
+        op!("disconnect", NoArgs, Safe, true, "Disconnect from the controller. Stops the machine first when it moves, holds, runs a job or has the spindle on."),
         op!("status", NoArgs, Safe, true, "Full machine state: connection, position, job, alarm, loaded file, pending approvals."),
         op!("home", AxesArgs, Motion, true, "Home the machine ($H) or single axes ($HX...)."),
         op!("unlock", NoArgs, Safe, true, "Clear an alarm lock ($X). Use only when the position is known to be right."),
@@ -594,6 +594,12 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("maintenance_reset", NameArgs, Safe, true, "Mark a maintenance task done (reset its timer)."),
         op!("diagnostics", PathArgs, Safe, true, "Write a diagnostics bundle (state, settings, alarms, console, file info) to a JSON file."),
     ]
+}
+
+/// Operations that stop the machine. They never need a new daemon: one that just
+/// starts has no link to the machine.
+pub fn is_stop(op: &str) -> bool {
+    matches!(op, "soft_reset" | "feed_hold" | "jog_stop" | "job_stop" | "job_pause")
 }
 
 pub fn find_op(name: &str) -> Option<OpSpec> {
@@ -728,6 +734,27 @@ pub fn active_wcs(st: &MachineState) -> Option<String> {
     st.active_wcs()
 }
 
+/// Whether the board reads lengths in inches, from the last `$G`.
+fn in_inches(st: &MachineState) -> bool {
+    st.modal.as_deref().is_some_and(|m| has_word(m, "G20"))
+}
+
+fn has_word(modes: &str, word: &str) -> bool {
+    modes.split_whitespace().any(|w| w == word)
+}
+
+/// A length or a feed in mm as the number to send to a board in this mode.
+fn length_word(mm: f64, inch: bool) -> String {
+    const MM_PER_INCH: f64 = 25.4;
+    fmt_num(if inch { mm / MM_PER_INCH } else { mm })
+}
+
+/// The link broke in a job: nobody knows where the machine stands. A disconnect
+/// that saw the machine stop leaves the job `Stopped` instead.
+fn lost_in_a_job(st: &MachineState) -> bool {
+    st.job.state == JobState::Failed && st.connection.state == ConnState::Disconnected
+}
+
 /// G-code files in a folder, newest first: name, path, size and age.
 pub fn watch_files(dir: &std::path::Path) -> Result<Vec<Value>> {
     const EXT: &[&str] = &["nc", "gcode", "gc", "ngc", "tap", "cnc", "txt"];
@@ -787,7 +814,9 @@ impl Service {
             console: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
             jog_deadline: Mutex::new(None),
-            file_rev: AtomicU64::new(0),
+            // Not from 0: the window keeps a program by its revision, also when
+            // another xsender with another program takes over.
+            file_rev: AtomicU64::new(now_ms()),
             fw: Mutex::new(Default::default()),
             idle_delay_restore: Mutex::new(None),
             globals: Mutex::new(Default::default()),
@@ -881,7 +910,7 @@ impl Service {
                             let st = ended.unwrap_or_else(|_| me.inner.ctl.state());
                             let secs = st.job.elapsed_seconds;
                             let (_, name) = job_started.take().unwrap_or((Instant::now(), st.job.name.clone().unwrap_or_default()));
-                            if st.connection.state == ConnState::Disconnected {
+                            if lost_in_a_job(&st) {
                                 me.inner.zeros.lock().unwrap().connection_lost_during_job = true;
                             }
                             config::append_history(&HistoryEntry {
@@ -1372,12 +1401,20 @@ impl Service {
         Some(l.max[2] - self.config().safe_height)
     }
 
-    async fn lift_to_safe(&self) -> Result<()> {
+    /// Lifts Z before a sideways move, or refuses when no safe height is known.
+    async fn lift_to_safe(&self, inch: bool) -> Result<()> {
         let st = self.inner.ctl.state();
-        if let Some(z) = self.safe_machine_z(&st) {
-            if st.status.mpos[2] < z {
-                self.send(&format!("G53 G0 Z{}", fmt_num(z))).await?;
-            }
+        let (z, now, line) = if let Some(z) = self.safe_machine_z(&st) {
+            (z, st.status.mpos[2], "G53 G0 Z")
+        } else if st.setting_f64(22) == Some(0.0) {
+            // No homing switches: the machine height is never known, so the safe
+            // height counts from the work zero.
+            (self.config().safe_height, st.status.wpos[2], "G90 G0 Z")
+        } else {
+            bail!("the machine is not homed, or its travel is unknown, so xsender cannot lift the bit to a safe height before it moves sideways; home it first, or move it with the jog buttons");
+        };
+        if now < z {
+            self.send(&format!("{line}{}", length_word(z, inch))).await?;
         }
         Ok(())
     }
@@ -1475,7 +1512,7 @@ impl Service {
                     c.last_target = Some(target);
                     let _ = c.save();
                 }
-                *self.inner.zeros.lock().unwrap() = ZeroTracker::default();
+                self.inner.zeros.lock().unwrap().linked_again();
                 let backup = self.after_connect_settings();
                 let st = ctl.state();
                 Ok(json!({ "backup": backup, "connected": true, "firmware": st.connection.firmware, "version": st.connection.version, "state": st.status.state, "alarm": st.alarm }))
@@ -1498,8 +1535,10 @@ impl Service {
                 let x: AxesArgs = args(a)?;
                 let st = self.require_connected()?;
                 self.require_spindle_off(&st, "home")?;
+                let mut all_axes = true;
                 let cmd = match x.axes.as_deref().map(|s| s.to_uppercase()) {
                     Some(ax) if !ax.is_empty() && ax != "XYZ" => {
+                        all_axes = "XYZ".chars().all(|c| ax.contains(c));
                         let mut last = None;
                         for c in ax.chars().filter(|c| "XYZA".contains(*c)) {
                             last = Some(self.send_for(&format!("$H{c}"), Duration::from_secs(180)).await?);
@@ -1519,8 +1558,10 @@ impl Service {
                 if st.status.state == "Alarm" {
                     bail!("homing failed: {:?}", st.alarm);
                 }
-                self.inner.zeros.lock().unwrap().zeroed_since_home = [false; 3];
-                self.inner.zeros.lock().unwrap().connection_lost_during_job = false;
+                {
+                    let mut zeros = self.inner.zeros.lock().unwrap();
+                    if all_axes { zeros.homed() } else { zeros.zeroed_since_home = [false; 3] }
+                }
                 self.unlocked().await;
                 Ok(json!({ "homed": true, "mpos": st.status.mpos }))
             }
@@ -1577,7 +1618,7 @@ impl Service {
                 let t = Duration::from_secs_f64(x.timeout_s.unwrap_or(30.0).clamp(0.1, 3600.0));
                 // Rotary on the Y port: A moves go to the Y motor.
                 let line = if self.rotary_y_active() {
-                    let inch = ctl.state().modal.as_deref().is_some_and(|m| m.split_whitespace().any(|w| w == "G20"));
+                    let inch = in_inches(&ctl.state());
                     rotary::a_to_y(&line, inch)
                 } else {
                     line
@@ -2889,17 +2930,25 @@ impl Service {
                 }
             }
         }
+        // A program in inches leaves the board in G20, so ask it now.
+        let reply = self.send("$G").await?;
+        let modes = reply.lines.join(" ").replace([':', ']'], " ");
+        let inch = match (has_word(&modes, "G20"), has_word(&modes, "G21")) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => bail!("the machine did not say whether it works in mm or inches, so nothing was sent; try again when it rests"),
+        };
         let pre = if x.machine { "G53 " } else { "G90 " };
-        let mv = match x.feed { Some(f) => format!("G1 F{}", fmt_num(self.cap_feed(&st, f, [x.x.is_some(), x.y.is_some(), x.z.is_some(), false]))), None => "G0".into() };
+        let mv = match x.feed { Some(f) => format!("G1 F{}", length_word(self.cap_feed(&st, f, [x.x.is_some(), x.y.is_some(), x.z.is_some(), false]), inch)), None => "G0".into() };
         if x.x.is_some() || x.y.is_some() {
-            self.lift_to_safe().await?;
+            self.lift_to_safe(inch).await?;
             let mut l = format!("{pre}{mv}");
-            if let Some(v) = x.x { l.push_str(&format!(" X{}", fmt_num(v))); }
-            if let Some(v) = x.y { l.push_str(&format!(" Y{}", fmt_num(v))); }
+            if let Some(v) = x.x { l.push_str(&format!(" X{}", length_word(v, inch))); }
+            if let Some(v) = x.y { l.push_str(&format!(" Y{}", length_word(v, inch))); }
             self.send(&l).await?;
         }
         if let Some(z) = x.z {
-            self.send(&format!("{pre}{mv} Z{}", fmt_num(z))).await?;
+            self.send(&format!("{pre}{mv} Z{}", length_word(z, inch))).await?;
         }
         self.sync().await?;
         let st = self.inner.ctl.state();
@@ -3072,7 +3121,14 @@ impl Service {
 
     /// A person's own line can unlock the board too.
     async fn after_command(&self, line: &str) {
-        if matches!(safety::board_text(line).as_str(), "$X" | "$H") {
+        let line = safety::board_text(line);
+        // Classic Grbl says `ok` after a failed homing too. A state with a newer
+        // report knows how it ended.
+        let seq = self.inner.ctl.state().status.seq;
+        if line == "$H" && self.inner.ctl.wait_for(T30, |s| s.status.seq > seq).await.is_ok_and(|s| s.status.homed) {
+            self.inner.zeros.lock().unwrap().connection_lost_during_job = false;
+        }
+        if matches!(line.as_str(), "$X" | "$H") {
             self.unlocked().await;
         }
     }
@@ -3117,5 +3173,23 @@ fn merge(a: &mut Value, b: &Value) {
             }
         }
         (a, b) => *a = b.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_is_lost_only_when_it_failed_with_the_link_gone() {
+        let lost = |job, link| {
+            let mut st = MachineState::default();
+            st.job.state = job;
+            st.connection.state = link;
+            lost_in_a_job(&st)
+        };
+        assert!(lost(JobState::Failed, ConnState::Disconnected));
+        assert!(!lost(JobState::Stopped, ConnState::Disconnected), "a disconnect saw it stop");
+        assert!(!lost(JobState::Failed, ConnState::Connected), "an alarm ended it, and the link is there");
     }
 }

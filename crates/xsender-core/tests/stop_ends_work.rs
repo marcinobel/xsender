@@ -366,6 +366,31 @@ async fn a_soft_reset_ends_the_whole_macro_too() {
     assert!(!after_reset(&b.rx()).iter().any(|l| l.contains("Z-5")), "{:?}", b.rx());
 }
 
+/// The same on a homed machine, where go-to has nothing else to refuse.
+#[tokio::test]
+async fn a_goto_in_hold_on_a_homed_machine_does_not_run_after_resume() {
+    let _turn = TURN.lock().await;
+    let (b, svc) = connected().await;
+    op(&svc, "home", json!({})).await.unwrap();
+    held(&svc).await;
+    let r = op(&svc, "goto", json!({ "x": -77 })).await;
+    op(&svc, "cycle_start", json!({})).await.unwrap();
+    tokio::time::sleep(S).await;
+    assert!(!b.ran().iter().any(|l| l.contains("X-77")), "goto answered {r:?}, then Resume ran {:?}", b.ran());
+}
+
+/// The same with a typed move.
+#[tokio::test]
+async fn a_move_typed_in_hold_does_not_run_after_resume() {
+    let _turn = TURN.lock().await;
+    let (b, svc) = cutting().await;
+    held(&svc).await;
+    let r = op(&svc, "console_send", json!({ "line": "G0 X77", "timeout_s": 1 })).await;
+    op(&svc, "cycle_start", json!({})).await.unwrap();
+    tokio::time::sleep(S).await;
+    assert!(!b.ran().iter().any(|l| l.contains("X77")), "the move answered {r:?}, then Resume ran {:?}", b.ran());
+}
+
 /// The last report still says Idle: the board has not reported the hold yet.
 #[tokio::test]
 async fn a_move_right_behind_a_hold_is_refused() {

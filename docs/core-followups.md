@@ -42,6 +42,16 @@ Older faults, found by reading the code. No test shows them yet.
 | Start of a tool change | The task in `service.rs` that starts `tc_begin` reads the state right after the "paused" event, which goes out just before the new state. If it is too early, the spindle stop and the safe lift do not run (suspected, rare) | Wait for the paused state, as the end of a job does |
 | `settings_list` in a hold, grblHAL board | Before the board's texts were read once, it still asks for them (`ensure_fwinfo`); the board is silent in a hold, so this can take 40 s | Skip it in a hold |
 
+## From the reviews of "lost link"
+
+Older faults next to that change, found by reading the code. No test shows them yet.
+
+| Item | Today | Recommended |
+|---|---|---|
+| **Tool change in an inch program** (fixed sensor, or "go to the change position") | `tc_begin`, `tc_to_sensor`, `tc_lift` and the step `manual_location` in `service/toolchange.rs` send `G53 G0 Z...` in millimetres while the board can still be in G20, so a lift to -10 mm goes down towards -254 mm | Send `G21` before the first move; the modes of the job are put back at the end already |
+| Link to a board that still works through a full input buffer | Classic Grbl drops bytes that do not fit, so a question of xsender can get lost and later answers are matched to the wrong line: jogs "time out" and no job starts. Stop, reset and disconnect work and clear it | When the board rests and old questions stay unanswered for 2 s, forget them and ask again |
+| New daemon right after `kill` | The old daemon keeps its socket until the machine rests (up to about 20 s), so the new one ends with "already running" | Let the new daemon wait for it |
+
 ## Weak spots in tests and tooling
 
 Known, not planned yet. Ask the owner before you change the time limit of a test.
@@ -51,6 +61,7 @@ Known, not planned yet. Ask the owner before you change the time limit of a test
 | `parity_rotary::rotary_surfacing_turns_the_stock_on_the_a_axis` | Uses about 115 s of its 120 s limit, so a slower computer can fail it |
 | `parity_job::automations_run_at_start_pause_resume_and_stop` | Its 5 s wait for Z after the resume timed out once on a busy computer; the limit may be too short for the simulator |
 | `sim_controller::connect_reads_firmware_and_settings` | Fails at times on a busy computer (6 of 288 runs before the stop change, 7 of 288 after it): the link counts as connected before the answer to `$G` is there. Likely cause, not proven: the `ok` for the empty line sent at connect is counted as the answer to the first question |
+| `Sim::start_axes` in `crates/xsender-core/src/sim.rs` | Picks a free port, releases it, then starts the simulator on it. When another program takes the port in between, the simulator exits at once and the test fails after 10 s with "simulator did not open port" (1 full run on 2026-12-13; the exit is confirmed by hand with a taken port). Recommended: when the simulator exits early, try a new port |
 | `scripts/ui-screenshots.sh` | No time limit for a single picture, so a window that hangs stops the script |
 | `Cargo.toml` | Lists a workspace dependency `crates/xsender-api`, which does not exist; nothing uses it |
 | `SDLC.md` | Nothing enforces its rules: there is no CI and no agent hook |

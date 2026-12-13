@@ -81,10 +81,14 @@ pub(super) fn approval_preview(a: &Value, m: &MachineState, safe_height: f64) ->
 }
 
 /// The work Z a `goto` moves X and Y at: the safe height (`safe_height` mm
-/// under the top of Z travel) when travel is known and the tool is below it,
-/// else where the tool is – the same rule as the daemon's lift.
+/// under the top of Z travel, or without homing above the work zero) when the
+/// tool is below it, else where the tool is – the same rule as the daemon's
+/// lift. Not homed, the daemon refuses the move.
 pub(super) fn xy_height(m: &MachineState, safe_height: f64) -> f64 {
     let here = m.status.wpos[2];
+    if !m.status.homed && m.setting_f64(22) == Some(0.0) {
+        return here.max(safe_height);
+    }
     let safe = xsender_core::safety::machine_limits(m).filter(|_| m.status.homed).map(|l| l.max[2] - safe_height - m.status.wco[2]);
     safe.map_or(here, |z| z.max(here))
 }
@@ -617,5 +621,21 @@ impl App {
             ui.label(RichText::new(format!("{:.0} s ago", a["age_s"].as_f64().unwrap_or(0.0))).color(T.text));
             ui.end_row();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview shows the lift that the daemon makes.
+    #[test]
+    fn without_homing_the_move_is_at_the_safe_height_above_work_zero() {
+        let mut m = MachineState::default();
+        m.settings.insert(22, "0".into());
+        m.status.wpos = [0.0, 0.0, 1.0];
+        assert_eq!(xy_height(&m, 10.0), 10.0);
+        m.status.wpos[2] = 30.0;
+        assert_eq!(xy_height(&m, 10.0), 30.0, "never down");
     }
 }

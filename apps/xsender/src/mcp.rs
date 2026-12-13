@@ -19,7 +19,7 @@ Start with `status`. Typical flow: connect -> home -> goto/jog over the stock ->
 Motion and settings tools wait for a person: the xsender window comes to the front with an Allow box (Allow unlocks after about a second), or the person runs `xsender approve <id>`. \
 Before such a call, tell the person to watch the xsender window and click Allow there (it is separate from your own tool prompt). \
 If nobody answers within 2 minutes the tool answers APPROVAL_PENDING; then call it again with the same arguments plus `approval_id`. \
-job_pause, job_stop, feed_hold, soft_reset and jog_stop always work and never need approval. Never guess coordinates: read `status` and `job_dry_run` first.";
+job_pause, job_stop, feed_hold, soft_reset and jog_stop never need approval. If one of them answers with an error, the machine was not stopped: tell the person at once to use the emergency button of the machine. Never guess coordinates: read `status` and `job_dry_run` first.";
 
 #[derive(Clone)]
 pub struct McpServer {

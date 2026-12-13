@@ -875,7 +875,7 @@ impl App {
             });
             ui.separator();
             let Some(m) = m.as_ref() else {
-                let text = if daemon_down { "Waiting for the xsender daemon…" } else { "Starting…" };
+                let text = if self.daemon_ended() { "Not connected" } else if daemon_down { "Waiting for the xsender daemon…" } else { "Starting…" };
                 ui.label(RichText::new(text).color(T.dim));
                 return;
             };

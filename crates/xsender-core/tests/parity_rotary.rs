@@ -220,6 +220,8 @@ async fn twotrees_ultra_profile_sets_travel_and_rotary() {
     assert_eq!(r["sent"], json!([]), "{r}");
     assert_eq!((setting(&svc, 103), setting(&svc, 113)), (35.556, 4000.0));
     // Zero Z on the rotation axis by touching the bed 50 mm below it.
+    // The board forgets its homing when the travel changes.
+    call(&svc, "home", json!({})).await;
     call(&svc, "goto", json!({ "x": -200, "y": -200, "z": -70, "machine": true })).await;
     call(&svc, "rotary_probe_z", json!({ "offset": -50 })).await;
     call(&svc, "console_send", json!({ "line": "$#" })).await;

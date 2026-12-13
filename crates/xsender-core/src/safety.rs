@@ -74,7 +74,19 @@ pub struct Preflight {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ZeroTracker {
     pub zeroed_since_home: [bool; 3],
+    /// The link broke in a job, and the machine was not homed since.
     pub connection_lost_during_job: bool,
+}
+
+impl ZeroTracker {
+    /// A new link: what was zeroed is not known, a lost link is not forgotten.
+    pub fn linked_again(&mut self) {
+        self.zeroed_since_home = [false; 3];
+    }
+    /// All axes are homed.
+    pub fn homed(&mut self) {
+        *self = ZeroTracker::default();
+    }
 }
 
 pub fn preflight(info: &FileInfo, st: &MachineState, policy: &MachinePolicy, zeros: &ZeroTracker) -> Preflight {
@@ -99,7 +111,9 @@ pub fn preflight(info: &FileInfo, st: &MachineState, policy: &MachinePolicy, zer
             warnings.push(issue("homing_disabled", "Homing is off ($22=0): xsender cannot check the job against machine travel."));
         }
     }
-    if zeros.connection_lost_during_job {
+    // Without homing switches, zeroing every axis again is all a person can do.
+    let found_again = !homing_enabled && zeros.zeroed_since_home == [true; 3];
+    if zeros.connection_lost_during_job && !found_again {
         warnings.push(issue("connection_lost", "The connection dropped during the last job. Re-home and check the work zero before running."));
     }
     let wco = st.status.wco;
@@ -297,6 +311,18 @@ mod tests {
         let l = machine_limits(&machine(true)).unwrap();
         assert_eq!(l.min, [-300.0, -300.0, -100.0]);
         assert_eq!(l.max, [0.0; 3]);
+    }
+
+    /// A machine without homing switches can only be zeroed again by hand.
+    #[test]
+    fn the_lost_link_warning_ends_without_homing_once_all_axes_are_zeroed() {
+        let warned = |homing: &str, zeroed: [bool; 3]| {
+            let mut st = machine(false);
+            st.settings.insert(22, homing.into());
+            let zeros = ZeroTracker { zeroed_since_home: zeroed, connection_lost_during_job: true };
+            preflight(&info("G0 X1\n"), &st, &MachinePolicy::default(), &zeros).warnings.iter().any(|w| w.id == "connection_lost")
+        };
+        assert_eq!([warned("0", [true, true, false]), warned("0", [true; 3]), warned("1", [true; 3])], [true, false, true]);
     }
 
     #[test]

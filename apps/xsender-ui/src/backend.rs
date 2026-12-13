@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xsender_core::controller::Event;
@@ -85,13 +86,25 @@ pub struct Backend {
 }
 
 const CONSOLE_MAX: usize = 2000;
+const RETRY_EVERY: Duration = Duration::from_secs(2);
+/// The daemon was there and has ended. `daemon_error` starts with this text
+/// then; the reason why a Retry did not work can follow.
+pub const DAEMON_GONE: &str = "The daemon has ended, so the stop buttons here do not work. If the machine moves or its spindle turns, use its emergency button. The window links up again by itself when the daemon is back; Retry starts it.";
 
 impl Backend {
+    /// Talks to the daemon, and starts it when there is none yet.
     pub fn start(ctx: egui::Context) -> Backend {
+        // The daemon binary sits next to this one.
+        let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xsender"))).unwrap_or_else(|| "xsender".into());
+        Self::start_with(ctx, exe)
+    }
+
+    /// The same with `exe` as the daemon program.
+    pub fn start_with(ctx: egui::Context, exe: PathBuf) -> Backend {
         let rt = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio"));
         let b = Backend { offline: false, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx, retry: Arc::default() };
         let me = b.clone();
-        b.rt.spawn(async move { me.run().await });
+        b.rt.spawn(async move { me.run(exe).await });
         b
     }
 
@@ -101,22 +114,49 @@ impl Backend {
         Backend { offline: true, rt, client: Arc::new(Mutex::new(None)), shared: Arc::new(Mutex::new(Shared::default())), ctx, retry: Arc::default() }
     }
 
-    async fn run(self) {
-        // The daemon binary sits next to this one.
-        let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xsender"))).unwrap_or_else(|| "xsender".into());
-        let client = loop {
-            match rpc::connect_or_spawn(&exe, Origin::Ui).await {
-                Ok(c) => break c,
-                Err(e) => {
-                    self.shared.lock().unwrap().daemon_error = Some(format!("{e:#}"));
-                    self.ctx.request_repaint();
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                        _ = self.retry.notified() => {}
-                    }
+    async fn run(self, exe: PathBuf) {
+        // The first time the window starts the daemon. Later a person may have
+        // ended it on purpose, so then only Retry starts it.
+        let mut may_start = true;
+        let mut was_linked = false;
+        loop {
+            let found = if may_start { rpc::connect_or_spawn(&exe, Origin::Ui).await } else { Client::connect(&rpc::socket_path(), Origin::Ui).await };
+            match found {
+                Ok(client) => {
+                    self.follow(client).await;
+                    may_start = false;
+                    was_linked = true;
+                    // A Retry from before the link ended does not count.
+                    let _ = tokio::time::timeout(Duration::ZERO, self.retry.notified()).await;
+                    self.lost(DAEMON_GONE.into());
                 }
+                // The warning about the stop buttons stays.
+                Err(e) if may_start && was_linked => {
+                    may_start = false;
+                    self.lost(format!("{DAEMON_GONE} {e:#}"));
+                }
+                Err(e) if may_start => self.lost(format!("{e:#}")),
+                Err(_) => {}
             }
-        };
+            tokio::select! {
+                _ = tokio::time::sleep(RETRY_EVERY) => {}
+                _ = self.retry.notified() => may_start = true,
+            }
+        }
+    }
+
+    /// No daemon: nothing that the window knew is true any more.
+    fn lost(&self, why: String) {
+        *self.client.lock().unwrap() = None;
+        let mut s = self.shared.lock().unwrap();
+        s.status = None;
+        s.daemon_error = Some(why);
+        drop(s);
+        self.ctx.request_repaint();
+    }
+
+    /// Shows the machine of this daemon until the daemon ends.
+    async fn follow(&self, client: Client) {
         self.shared.lock().unwrap().daemon_error = None;
         *self.client.lock().unwrap() = Some(client.clone());
         // Console history first, then live events.
@@ -127,21 +167,25 @@ impl Backend {
             }
         }
         let me = self.clone();
-        tokio::spawn(async move { me.events().await });
-        loop {
-            match client.call("status", json!({})).await {
-                Ok(v) => {
-                    self.shared.lock().unwrap().status = Some(v);
-                    self.ctx.request_repaint();
-                }
-                Err(e) => {
-                    self.shared.lock().unwrap().daemon_error = Some(format!("{e:#}"));
-                    self.ctx.request_repaint();
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+        let events = tokio::spawn(async move { me.events().await });
+        while client.is_alive() {
+            let answer = client.call("status", json!({})).await;
+            {
+                let mut s = self.shared.lock().unwrap();
+                match answer {
+                    Ok(v) => {
+                        s.status = Some(v);
+                        s.daemon_error = None;
+                    }
+                    // The end of the link: [`Self::lost`] says it.
+                    Err(_) if !client.is_alive() => break,
+                    Err(e) => s.daemon_error = Some(format!("{e:#}")),
                 }
             }
+            self.ctx.request_repaint();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        events.abort();
     }
 
     async fn events(self) {
@@ -152,8 +196,8 @@ impl Backend {
         }
     }
 
-    /// Tries to reach (or start) the daemon again now instead of at the
-    /// next 2 s retry. Does nothing once connected.
+    /// Starts the daemon, or reaches it, now instead of at the next try. Does
+    /// nothing once connected.
     pub fn retry_daemon(&self) {
         self.retry.notify_one();
     }
@@ -293,6 +337,10 @@ pub fn op_label(op: &str) -> String {
 /// A daemon error in plain words. The raw text stays in the notice's
 /// details; this is what the toast shows.
 pub fn humanize(err: &str) -> String {
+    // Advice for a machine that nobody can stop from here: shown as it is.
+    if err.contains("emergency button") {
+        return sentence(err);
+    }
     let low = err.to_lowercase();
     let plain = [
         ("connection refused", "Nothing answered at that address. Check the address and that the machine is on."),
@@ -310,8 +358,12 @@ pub fn humanize(err: &str) -> String {
     }
     // anyhow's "{:#}" joins context and cause with ": "; the outer part is the
     // most readable on its own.
-    let first = err.split(": ").next().unwrap_or(err).trim();
-    let mut c = first.chars();
+    sentence(err.split(": ").next().unwrap_or(err))
+}
+
+/// With a capital letter and a full stop.
+fn sentence(text: &str) -> String {
+    let mut c = text.trim().chars();
     let mut s: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
     if !s.is_empty() && !s.ends_with(['.', '!', '?']) {
         s.push('.');

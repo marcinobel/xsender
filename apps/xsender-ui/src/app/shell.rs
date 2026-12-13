@@ -5,6 +5,7 @@
 
 use super::toolchange::GoOn;
 use super::{fmt_time, gate, rotary, App, Tab};
+use crate::backend::DAEMON_GONE;
 use crate::theme::{self, elevation, layout as metrics, radius, space, ty, Tone, T};
 use crate::ui_kit::{self, icons::Icon, tone_btn, tone_btn_hint, tone_btn_sized, Choice, Confirm};
 use egui::{vec2, Align, Align2, Color32, Id, Layout, Order, Rect, RichText, Stroke};
@@ -156,11 +157,17 @@ fn right_group(ui: &mut egui::Ui, last_w: &mut f32, add: impl FnOnce(&mut egui::
 
 impl App {
     /// The derived state shown in the pill, the rail and the title.
-    pub(super) fn shown_state(m: &Option<MachineState>) -> (String, Tone) {
+    pub(super) fn shown_state(&self, m: &Option<MachineState>) -> (String, Tone) {
         match m {
             Some(m) => gate::display_state(m),
+            None if self.daemon_ended() => ("Not connected".into(), Tone::Neutral),
             None => ("Starting".into(), Tone::Neutral),
         }
+    }
+
+    /// The daemon was there and has ended: only Retry starts it again.
+    pub(super) fn daemon_ended(&self) -> bool {
+        self.be.shared.lock().unwrap().daemon_error.as_ref().is_some_and(|e| e.starts_with(DAEMON_GONE))
     }
 
     pub(super) fn top_bar(&mut self, ctx: &egui::Context, m: &Option<MachineState>, status: &Option<Value>) {
@@ -199,7 +206,7 @@ impl App {
                     // Stop now's right edge: the bell and its gap after it.
                     let cluster_right = row.right() - bell - space::S - gap;
                     right_group(ui, &mut w, |ui| {
-                        let (label, tone) = Self::shown_state(m);
+                        let (label, tone) = self.shown_state(m);
                         let word = m.as_ref().map(|m| gate::state_word(m).0).unwrap_or_else(|| label.clone());
                         // The percent shows once: in the progress chip, or
                         // in the narrow action bar; the pill keeps it only
@@ -300,7 +307,7 @@ impl App {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
                 if ui_kit::btn_sm(ui, "Disconnect", true).clicked() {
                     // Anything but a quiet idle machine asks first: a job, a
-                    // jog, homing or a probe would carry on without xsender.
+                    // jog, homing or a probe would be stopped.
                     if job_on || m.status.state != "Idle" {
                         self.confirm_disconnect = true;
                     } else {
@@ -321,15 +328,15 @@ impl App {
         let (title, body) = match m.as_ref().map(|m| (m.job.state, m.status.state.as_str())) {
             Some((JobState::Running | JobState::Stopping, _)) => (
                 "Disconnect while a job runs?",
-                "A job is running. Disconnecting stops sending G-code: the machine finishes the few lines it already has and then stops, mid-cut.",
+                "A job is running. Disconnecting stops the machine and its spindle first, mid-cut, and ends the job.",
             ),
             Some((JobState::Paused, _)) => (
                 "Disconnect from a paused job?",
-                "A job is paused. Disconnecting ends it: it cannot be resumed afterwards, and the spindle state is left as it is.",
+                "A job is paused. Disconnecting stops the machine and its spindle first and ends the job: it cannot be resumed afterwards.",
             ),
             _ => (
                 "Disconnect while the machine moves?",
-                "The machine is not idle (jogging, homing or probing). After a disconnect xsender cannot stop it: a jog may run on to the end of travel.",
+                "The machine is not idle (jogging, homing or probing). Disconnecting stops the machine and its spindle first. Home it after the next connect if homing was stopped.",
             ),
         };
         let c = Confirm { id: "disconnect", title, body, safe: "Keep connected", risky: "Disconnect anyway", risky_tone: Tone::Danger };
@@ -518,7 +525,7 @@ impl App {
     /// The 4 px band under the top bar in the state colour. It pulses only
     /// in alarm, and never with reduce motion.
     pub(super) fn state_rail(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
-        let (_, tone) = Self::shown_state(m);
+        let (_, tone) = self.shown_state(m);
         let mut c = ui_kit::tone_color(tone);
         self.rail_color = c;
         if tone == Tone::Danger && !theme::reduce_motion() {
@@ -539,7 +546,7 @@ impl App {
                 ui.set_height(bar.height() - 2.0 * space::XS);
                 ui.horizontal_centered(|ui| {
                     let Some(m) = m.as_ref() else {
-                        ui.label(RichText::new("Starting…").small().color(T.dim));
+                        ui.label(RichText::new(if self.daemon_ended() { "Not connected" } else { "Starting…" }).small().color(T.dim));
                         return;
                     };
                     let caption = |ui: &mut egui::Ui, t: &str| {
@@ -765,19 +772,22 @@ impl App {
     }
 
     /// While the daemon cannot be reached: what is happening, the command to
-    /// start it by hand, and Retry.
+    /// start it by hand, and Retry. After it has ended: that the stop buttons
+    /// do not work now.
     pub(super) fn daemon_card(&mut self, ctx: &egui::Context) {
         let Some(err) = self.be.shared.lock().unwrap().daemon_error.clone() else { return };
+        let ended = self.daemon_ended();
+        let title = if ended { "The xsender daemon has ended" } else { "Waiting for the xsender daemon" };
         let frame = theme::card_frame().shadow(elevation::e3()).inner_margin(egui::Margin::same(space::L as i8));
         egui::Area::new(Id::unique("daemon")).anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO).order(Order::Foreground).accessible_name("Daemon status").show(ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_max_width(DAEMON_CARD_W);
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new());
-                    let t = ui.label(RichText::new("Waiting for the xsender daemon").text_style(ty::heading()));
-                    ui_kit::a11y::heading_named(&t, 2, "Waiting for the xsender daemon");
+                    let t = ui.label(RichText::new(title).text_style(ty::heading()));
+                    ui_kit::a11y::heading_named(&t, 2, title);
                 });
-                ui.label("The window talks to the machine through a background service, the daemon. xsender starts it by itself; if it does not come up, start it in a terminal:");
+                ui.label(if ended { &err } else { "The window talks to the machine through a background service, the daemon. xsender starts it by itself; if it does not come up, start it in a terminal:" });
                 ui.label(RichText::new(DAEMON_CMD).monospace().color(T.text));
                 ui.horizontal(|ui| {
                     if ui_kit::btn_sm(ui, "Copy command", true).clicked() {
@@ -787,7 +797,9 @@ impl App {
                         self.be.retry_daemon();
                     }
                 });
-                ui.label(RichText::new(err).small().color(T.dim));
+                if !ended {
+                    ui.label(RichText::new(err).small().color(T.dim));
+                }
             });
         });
     }
@@ -880,7 +892,7 @@ impl App {
 
     /// Window title: "{file} – {state} – xsender".
     pub(super) fn window_title(&mut self, ctx: &egui::Context, status: &Option<Value>, m: &Option<MachineState>) {
-        let (label, _) = Self::shown_state(m);
+        let (label, _) = self.shown_state(m);
         let file = status.as_ref().and_then(|s| s["file"]["name"].as_str());
         let title = match file {
             Some(f) => format!("{f} – {label} – xsender"),

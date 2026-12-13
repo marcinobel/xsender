@@ -95,7 +95,7 @@ pub type Since = Option<Mark>;
 
 enum Cmd {
     Connect(Target, oneshot::Sender<Result<()>>),
-    Disconnect(oneshot::Sender<()>),
+    Disconnect(oneshot::Sender<Result<()>>),
     Line(String, Since, oneshot::Sender<Result<Reply>>),
     Load(JobSpec, oneshot::Sender<()>),
     Unload,
@@ -152,12 +152,21 @@ impl Controller {
         let _ = self.events.send(e);
     }
 
-    /// Sends a real-time byte. Never waits behind queued lines.
+    /// Sends a real-time byte. Never waits behind queued lines. An error when
+    /// there is no link: a stop that goes nowhere must not look like one.
     pub fn realtime(&self, b: u8) -> Result<()> {
+        self.require_link()?;
         if b == rt::HOLD {
             self.holds.fetch_add(1, Ordering::SeqCst);
         }
         self.rt.send(b).map_err(|_| anyhow!("controller task stopped"))
+    }
+
+    fn require_link(&self) -> Result<()> {
+        if self.state.borrow().connection.state == ConnState::Disconnected {
+            bail!("{NO_LINK}");
+        }
+        Ok(())
     }
 
     async fn ask<T>(&self, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Result<T> {
@@ -169,8 +178,11 @@ impl Controller {
     pub async fn connect(&self, target: Target) -> Result<()> {
         self.ask(|tx| Cmd::Connect(target, tx)).await?
     }
+    /// Ends the link. A machine that moves, holds, runs a job or has its spindle
+    /// on is stopped first; an error means that nobody saw it stop. Takes at most
+    /// about 20 s.
     pub async fn disconnect(&self) -> Result<()> {
-        self.ask(Cmd::Disconnect).await
+        self.ask(Cmd::Disconnect).await?
     }
     /// Sends one line and waits for `ok` (or `error:`). It is part of no work:
     /// neither an earlier stop nor a hold refuses it. Operations use
@@ -222,6 +234,7 @@ impl Controller {
     }
     /// Cycle start without a job: ends a hold, unless one came after `since`.
     pub async fn release(&self, since: Since) -> Result<()> {
+        self.require_link()?;
         let mark = since.unwrap_or_else(|| self.mark());
         self.ask(|tx| Cmd::Release(mark, tx)).await?
     }
@@ -242,6 +255,7 @@ impl Controller {
     /// Stops the job, or any other move: feed hold, wait for the machine to come
     /// to rest, soft reset. Returns when the stop is on, not when it is done.
     pub async fn stop(&self) -> Result<()> {
+        self.require_link()?;
         // Not counted as a hold: a resume asked for just before is accepted, and
         // the stop holds again behind it.
         self.rt.send(rt::HOLD).map_err(|_| anyhow!("controller task stopped"))?;
@@ -331,6 +345,36 @@ struct ActiveJob {
     finishing_since: Option<Instant>,
 }
 
+/// A disconnect on its way: look at the machine, stop it if it needs that, wait
+/// until the board answers after the reset, then close the link.
+struct Closing {
+    replies: Vec<oneshot::Sender<Result<()>>>,
+    since: Instant,
+    step: CloseStep,
+    /// A reset went out without a look at the machine: nobody saw it stop.
+    blind: bool,
+}
+
+enum CloseStep {
+    /// This many reports can still be older than the disconnect.
+    Look(u64),
+    /// A report from after the disconnect came.
+    Judge,
+    /// The machine is being stopped.
+    Stop,
+    /// The reset went out at this time.
+    Reset(Instant),
+}
+
+/// What a disconnect does next.
+enum CloseNext {
+    Wait,
+    Stop,
+    JudgeAgain,
+    ResetNow,
+    Close { seen_at_rest: bool },
+}
+
 struct Actor {
     state_tx: watch::Sender<MachineState>,
     ev: broadcast::Sender<Event>,
@@ -347,10 +391,21 @@ struct Actor {
     connect_reply: Option<(oneshot::Sender<Result<()>>, Instant)>,
     handshake: u8,
     last_status: Instant,
+    /// The last status report; `last_status` is that of any line.
+    last_report: Instant,
+    /// The last banner of the board.
+    welcomed: Option<Instant>,
     polls: StatusPolls,
     /// A stop that waits for the machine to come to rest. Nothing new is sent
     /// until then: the reset would hit it in motion.
     stop: Option<PendingStop>,
+    /// A disconnect that waits until the machine is at rest.
+    closing: Option<Closing>,
+    /// The settings and modes of the board are not read yet: it moved or was on
+    /// hold when the link was made. They are read at rest.
+    board_unread: bool,
+    /// When `$C` was last accepted. Leaving check mode restarts the board.
+    check_mode_switched: Option<Instant>,
     holds: Arc<AtomicU64>,
     /// When the last feed hold went out, and how many reports from before it can
     /// still come. Until one from after it arrives, the state shown is too old.
@@ -413,6 +468,7 @@ fn classic_grbl_info(c: &crate::state::Connection) -> bool {
     c.version.as_deref().is_some_and(|v| !v.is_empty()) && c.options.as_deref().is_some_and(|o| o.split(',').count() == 3)
 }
 
+const BY_USER: &str = "disconnected by user";
 /// Why a line of older work is refused.
 pub(crate) const STOPPED: &str = "this was stopped, because a stop, a reset, an alarm or a lost link came after it began";
 /// Why nothing is sent in a hold: the board would carry it out after Resume.
@@ -420,6 +476,16 @@ pub(crate) const ON_HOLD: &str = "the machine is on hold and takes no commands; 
 /// A board that answers no `?` for this long after a hold (homing) will not
 /// report it any more.
 const HOLD_REPORT_MAX: Duration = Duration::from_secs(3);
+
+/// Why a stop without a link is an error.
+pub(crate) const NO_LINK: &str = "not connected to the machine, so nothing was sent; if it moves or its spindle turns, use its emergency button";
+/// Grbl: this command needs a machine at rest.
+const ERROR_NOT_IDLE: u32 = 8;
+/// A disconnect hears nothing from the board for this long: it resets blindly.
+const CLOSE_SILENT_MAX: Duration = Duration::from_secs(3);
+/// Longest wait of a disconnect for the machine to come to rest. Longer than the
+/// fallback of a stop, which ends nearly every stop before this.
+const CLOSE_REST_MAX: Duration = Duration::from_secs(15);
 
 /// Why nothing new starts while a stop waits for its reset.
 pub(crate) const STOPPING: &str = "the machine is stopping; wait until it has stopped";
@@ -449,8 +515,13 @@ impl Actor {
             connect_reply: None,
             handshake: 0,
             last_status: Instant::now(),
+            last_report: Instant::now(),
+            welcomed: None,
             polls: StatusPolls::default(),
             stop: None,
+            closing: None,
+            board_unread: false,
+            check_mode_switched: None,
             holds,
             hold_sent: None,
             restarting: None,
@@ -483,7 +554,7 @@ impl Actor {
     }
 
     fn publish(&mut self) {
-        self.st.stopping = self.stop.is_some();
+        self.st.stopping = self.ending();
         if let Some(j) = &self.job {
             let el = j
                 .started
@@ -515,7 +586,7 @@ impl Actor {
             tokio::select! {
                 biased;
                 Some(b) = rt_rx.recv() => {
-                    if b == rt::RESUME && self.stop.is_some() {
+                    if b == rt::RESUME && self.ending() {
                         // It could start the machine just before the reset.
                         self.emit(Event::Console { dir: "info".into(), text: "cycle start ignored: the machine is stopping".into() });
                     } else {
@@ -541,6 +612,7 @@ impl Actor {
                 self.want_hold = false;
                 self.write_rt(rt::HOLD).await;
             }
+            self.advance_close().await;
             self.pump().await;
             if self.dirty {
                 self.publish();
@@ -613,6 +685,11 @@ impl Actor {
         }
     }
 
+    /// A stop or a disconnect is on: nothing new may start.
+    fn ending(&self) -> bool {
+        self.stop.is_some() || self.closing.is_some()
+    }
+
     /// Whatever pauses the job, an older resume must not end it.
     fn pause_job(&mut self) {
         self.holds.fetch_add(1, Ordering::SeqCst);
@@ -660,17 +737,27 @@ impl Actor {
             }
         }
         self.buffered = 0;
-        if let Some(j) = &mut self.job {
-            if matches!(self.st.job.state, JobState::Running | JobState::Paused | JobState::Stopping) {
-                let stopped = self.st.job.state == JobState::Stopping;
-                self.st.job.state = if stopped { JobState::Stopped } else { JobState::Failed };
-                self.st.job.message = Some(format!("job ended by {why}"));
-                self.st.job.pause_reason = None;
-                j.paused_at.get_or_insert_with(Instant::now);
-                let st = self.st.job.state;
-                self.emit(Event::Job { state: st, message: self.st.job.message.clone() });
-            }
+        self.dirty = true;
+        // While a disconnect waits, the job ends with the link: only then it is
+        // known whether somebody saw the machine stop.
+        if self.closing.is_none() || self.writer.is_none() {
+            // Without a link nobody saw the stop end.
+            let stopped = self.st.job.state == JobState::Stopping && self.writer.is_some();
+            self.end_job(if stopped { JobState::Stopped } else { JobState::Failed }, format!("job ended by {why}"));
         }
+    }
+
+    /// Ends the job in hand, if there is one.
+    fn end_job(&mut self, end: JobState, why: String) {
+        if !matches!(self.st.job.state, JobState::Running | JobState::Paused | JobState::Stopping) {
+            return;
+        }
+        let Some(j) = &mut self.job else { return };
+        j.paused_at.get_or_insert_with(Instant::now);
+        self.st.job.state = end;
+        self.st.job.message = Some(why);
+        self.st.job.pause_reason = None;
+        self.emit(Event::Job { state: end, message: self.st.job.message.clone() });
         self.dirty = true;
     }
 
@@ -692,6 +779,9 @@ impl Actor {
         self.st.status.state = "Disconnected".into();
         if let Some((tx, _)) = self.connect_reply.take() {
             let _ = tx.send(Err(anyhow!("connection closed: {why}")));
+        }
+        for tx in self.closing.take().into_iter().flat_map(|c| c.replies) {
+            let _ = tx.send(Err(anyhow!("the link broke before the machine was seen at rest ({why}); it can still move or its spindle can turn, so use its emergency button")));
         }
         if was != ConnState::Disconnected {
             self.emit(Event::Connection { state: ConnState::Disconnected, message: Some(why) });
@@ -741,6 +831,7 @@ impl Actor {
                         }));
                         self.writer = Some(w);
                         self.handshake = 0;
+                        self.board_unread = false;
                         self.reset_sent = false;
                         self.last_status = Instant::now();
                         self.polls = StatusPolls::default();
@@ -787,17 +878,26 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::Disconnect(reply) => {
-                if self.writer.is_some() {
-                    self.on_closed("disconnected by user".into());
+                if self.writer.is_none() {
+                    let _ = reply.send(Ok(()));
+                } else if self.st.status.seq == 0 {
+                    // Nothing was ever heard from it: maybe not even a machine.
+                    self.on_closed(BY_USER.into());
+                    let _ = reply.send(Ok(()));
+                } else if let Some(closing) = &mut self.closing {
+                    closing.replies.push(reply);
+                } else {
+                    self.closing = Some(Closing { replies: vec![reply], since: Instant::now(), step: CloseStep::Look(self.polls.open()), blind: false });
+                    self.dirty = true;
+                    self.write_rt(rt::STATUS).await;
                 }
-                let _ = reply.send(());
             }
             Cmd::Line(line, since, reply) => {
                 if self.writer.is_none() || self.st.connection.state != ConnState::Connected {
                     let _ = reply.send(Err(anyhow!("not connected")));
                     return;
                 }
-                if self.stop.is_some() {
+                if self.ending() {
                     let _ = reply.send(Err(anyhow!("{STOPPING}")));
                     return;
                 }
@@ -875,7 +975,7 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::Release(mark, reply) => {
-                let r = if self.stop.is_some() {
+                let r = if self.ending() {
                     Err(anyhow!("{STOPPING}"))
                 } else if let Some(no) = self.no_resume(mark) {
                     Err(no)
@@ -893,10 +993,11 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::Stop(reply) => {
+                let linked = self.writer.is_some();
                 self.request_stop().await;
                 // The reply says that the stop is on: the state must show it.
                 self.publish();
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(if linked { Ok(()) } else { Err(anyhow!("{NO_LINK}")) });
             }
         }
     }
@@ -905,7 +1006,7 @@ impl Actor {
         if self.st.connection.state != ConnState::Connected {
             bail!("not connected");
         }
-        if self.stop.is_some() {
+        if self.ending() {
             bail!("{STOPPING}");
         }
         if self.restarting.is_some() {
@@ -1031,7 +1132,8 @@ impl Actor {
         let job = running || self.st.job.state == JobState::Paused;
         // First the state, then the bytes: a write that fails closes the link,
         // and that must end this stop too.
-        self.stop = Some(PendingStop::new(self.polls.open(), job, &self.st.status.state));
+        // Before the link ends, only a reset is sure to turn the spindle off.
+        self.stop = Some(PendingStop::new(self.polls.open(), job || self.closing.is_some(), &self.st.status.state));
         self.interrupt();
         if job {
             self.st.job.state = JobState::Stopping;
@@ -1075,8 +1177,75 @@ impl Actor {
         }
     }
 
+    /// The machine has work that only a stop ends, whatever the last report says.
+    fn has_work(&self) -> bool {
+        let mut waiting = self.sent.iter().map(|s| &s.text).chain(self.pending.iter().map(|(line, _)| line));
+        self.st.job_active() || waiting.any(|line| !crate::safety::is_question_or_setting(line))
+    }
+
+    /// The last report shows no move, no hold and no spindle.
+    fn rests(&self) -> bool {
+        let st = &self.st.status;
+        let spindle = st.spindle_rpm > 0.0 || st.accessories.spindle_cw || st.accessories.spindle_ccw;
+        matches!(st.state.as_str(), "Idle" | "Alarm" | "Check" | "Sleep") && !spindle
+    }
+
+    fn next_of_close(&self, closing: &Closing) -> CloseNext {
+        let silent = self.last_status.max(closing.since).elapsed() > CLOSE_SILENT_MAX;
+        let too_long = closing.since.elapsed() > CLOSE_REST_MAX;
+        match closing.step {
+            CloseStep::Look(_) | CloseStep::Judge | CloseStep::Stop if too_long => CloseNext::ResetNow,
+            CloseStep::Look(_) | CloseStep::Judge if self.stop.is_some() || self.has_work() => CloseNext::Stop,
+            CloseStep::Look(_) if silent => CloseNext::ResetNow,
+            CloseStep::Look(_) => CloseNext::Wait,
+            CloseStep::Judge if self.rests() => CloseNext::Close { seen_at_rest: true },
+            CloseStep::Judge => CloseNext::Stop,
+            // It ended without a reset of ours: in an alarm the spindle can be on.
+            CloseStep::Stop if self.stop.is_none() => CloseNext::JudgeAgain,
+            CloseStep::Stop if silent => CloseNext::ResetNow,
+            CloseStep::Stop => CloseNext::Wait,
+            CloseStep::Reset(_) if self.restarting.is_some() => CloseNext::Wait,
+            // Its banner, or a report from after the reset. Any other line proves nothing.
+            CloseStep::Reset(at) => CloseNext::Close { seen_at_rest: self.welcomed.is_some_and(|t| t > at) || (self.last_report > at && self.rests()) },
+        }
+    }
+
+    /// Takes the next step of a disconnect.
+    async fn advance_close(&mut self) {
+        let Some(mut closing) = self.closing.take() else { return };
+        if let Some(at) = self.restarting {
+            closing.step = CloseStep::Reset(at);
+        }
+        let next = self.next_of_close(&closing);
+        match next {
+            CloseNext::Close { seen_at_rest } => {
+                // Else the end of the link ends it as failed. A blind reset can
+                // come in a move, and then the position is not known either.
+                if seen_at_rest && !closing.blind {
+                    self.end_job(JobState::Stopped, "stopped by user".into());
+                }
+                self.on_closed(BY_USER.into());
+                for tx in closing.replies {
+                    let _ = tx.send(if seen_at_rest { Ok(()) } else { Err(anyhow!("the machine did not answer, so nobody knows whether it stopped; if it moves or its spindle turns, use its emergency button")) });
+                }
+                return;
+            }
+            CloseNext::Stop => closing.step = CloseStep::Stop,
+            CloseNext::JudgeAgain => closing.step = CloseStep::Judge,
+            CloseNext::ResetNow => closing.blind = true,
+            CloseNext::Wait => {}
+        }
+        // Back in its place first: a write that fails ends it with an error.
+        self.closing = Some(closing);
+        match next {
+            CloseNext::Stop => self.request_stop().await,
+            CloseNext::ResetNow => self.write_rt(rt::RESET).await,
+            CloseNext::Wait | CloseNext::JudgeAgain | CloseNext::Close { .. } => {}
+        }
+    }
+
     async fn resume_job(&mut self) -> Result<()> {
-        if self.stop.is_some() {
+        if self.ending() {
             bail!("{STOPPING}");
         }
         if self.st.job.state != JobState::Paused {
@@ -1136,13 +1305,18 @@ impl Actor {
                 self.reset_sent = true;
                 self.write_raw(&[rt::RESET]).await;
             }
-            if since > Duration::from_secs(10) {
+            if since > Duration::from_secs(10) && self.st.status.seq > 0 && silent < lost_after() {
+                // It reports but answers no line: its planner is full of long
+                // moves. A link is the only way to stop it from here.
+                self.finish_handshake();
+            } else if since > Duration::from_secs(10) {
                 if let Some((tx, _)) = self.connect_reply.take() {
                     let _ = tx.send(Err(anyhow!("no reply from controller (is it Grbl/grblHAL, right baud rate?)")));
                 }
                 self.on_closed("handshake timed out".into());
             }
-        } else if silent > self.silence_allowed() {
+        } else if self.closing.is_none() && silent > self.silence_allowed() {
+            // A disconnect has its own, shorter limits, and still tries a reset.
             self.on_closed(format!("no status report for {:.1}s", silent.as_secs_f64()));
             return;
         }
@@ -1180,7 +1354,7 @@ impl Actor {
 
     /// Moves lines from the queues into the controller buffer while they fit.
     async fn pump(&mut self) {
-        if self.writer.is_none() || self.stop.is_some() || self.restarting.is_some() {
+        if self.writer.is_none() || self.ending() || self.restarting.is_some() {
             return;
         }
         loop {
@@ -1239,6 +1413,8 @@ impl Actor {
     /// question for the work offset.
     fn restarted(&mut self) {
         self.restarting = None;
+        // The reset dropped the questions that waited, if any did.
+        self.board_unread |= self.st.settings.is_empty();
         if self.wcs_before_reset.is_some() {
             self.pending.push_front(("$G".into(), SentKind::Internal));
         }
@@ -1281,14 +1457,23 @@ impl Actor {
             }
             Incoming::Status(s) => self.on_status(s).await,
             Incoming::Welcome { firmware, version } => {
+                self.welcomed = Some(Instant::now());
                 self.st.connection.firmware = Some(firmware);
                 self.st.connection.version = Some(version);
-                // A banner means the controller (re)started and emptied its buffer.
-                if !self.sent.is_empty() {
-                    self.after_reset("controller restart");
-                } else if self.restarting.is_none() {
-                    // Not the answer to a reset of ours: it restarted by itself.
+                self.st.connection.firmware_assumed = false;
+                let left_check_mode = self.check_mode_switched.take().is_some_and(|t| t.elapsed() < RESTART_MAX);
+                if self.restarting.is_none() && left_check_mode && self.sent.is_empty() {
                     self.interrupt();
+                } else if self.restarting.is_none() {
+                    // Not the answer to a reset of ours: it restarted by itself. Its
+                    // buffer is empty, and after a power dip its position is gone.
+                    self.after_reset("controller restart");
+                    self.st.status.homed = false;
+                    // It is back in G54 and its default modes.
+                    self.st.modal = None;
+                    self.board_unread = true;
+                    // While connecting, the next report starts the questions again.
+                    self.handshake = 0;
                 }
                 self.restarted();
                 self.dirty = true;
@@ -1343,11 +1528,19 @@ impl Actor {
                             self.st.connection.rx_buffer = Some(rx);
                             self.rx_limit = rx.saturating_sub(1).clamp(64, 1023);
                         }
+                        // Read late, after a guess was made for the link.
+                        if self.st.connection.firmware_assumed && classic_grbl_info(&self.st.connection) {
+                            self.st.connection.firmware = Some(Firmware::Grbl);
+                            self.st.connection.firmware_assumed = false;
+                        }
                     }
                     "AXS" => {
                         self.st.connection.axes = value.split(':').nth(1).map(|s| s.to_string());
                     }
-                    "FIRMWARE" if value == "grblHAL" => self.st.connection.firmware = Some(Firmware::GrblHal),
+                    "FIRMWARE" if value == "grblHAL" => {
+                        self.st.connection.firmware = Some(Firmware::GrblHal);
+                        self.st.connection.firmware_assumed = false;
+                    }
                     k if k.eq_ignore_ascii_case("FW_Version") => {
                         self.st.connection.vendor_firmware = Some(value.split(',').next().unwrap_or("").trim().to_string());
                     }
@@ -1385,6 +1578,9 @@ impl Actor {
             }
             self.homing_alarm = false;
         }
+        if err.is_none() && crate::safety::board_text(&s.text) == "$C" {
+            self.check_mode_switched = Some(Instant::now());
+        }
         self.buffered = self.buffered.saturating_sub(s.len);
         self.dirty = true;
         match s.kind {
@@ -1405,6 +1601,8 @@ impl Actor {
                 }
             }
             SentKind::Internal => {
+                // It moved again before it read the question.
+                self.board_unread |= err == Some(ERROR_NOT_IDLE);
                 if self.handshake > 0 && self.sent.iter().all(|x| !matches!(x.kind, SentKind::Internal)) && self.pending.iter().all(|x| !matches!(x.1, SentKind::Internal)) {
                     self.finish_handshake();
                 }
@@ -1477,8 +1675,17 @@ impl Actor {
         self.want_hold = true;
     }
 
+    /// Asks the board what it is, and for its settings, offsets and modes.
+    fn read_board(&mut self) {
+        self.board_unread = false;
+        for q in ["$I", "$$", "$#", "$G"] {
+            self.queue_internal(q);
+        }
+    }
+
     fn finish_handshake(&mut self) {
         self.handshake = 0;
+        self.board_unread |= self.st.settings.is_empty();
         self.st.connection.state = ConnState::Connected;
         self.st.connection.last_error = None;
         if let Some((tx, _)) = self.connect_reply.take() {
@@ -1490,9 +1697,17 @@ impl Actor {
 
     async fn on_status(&mut self, s: protocol::StatusReport) {
         self.last_status = Instant::now();
+        self.last_report = self.last_status;
         self.polls.answered();
         if let Some(stop) = &mut self.stop {
             stop.on_report(&s.state, Instant::now());
+        }
+        if let Some(Closing { step, .. }) = &mut self.closing {
+            match step {
+                CloseStep::Look(0) => *step = CloseStep::Judge,
+                CloseStep::Look(older) => *older -= 1,
+                _ => {}
+            }
         }
         self.hold_sent = match self.hold_sent {
             Some((at, older)) if older > 0 => Some((at, older - 1)),
@@ -1574,11 +1789,14 @@ impl Actor {
             }
             self.emit(Event::Job { state: JobState::Paused, message: Some("paused by controller (M0/M1 or hold)".into()) });
         }
-        if self.connect_reply.is_some() && self.handshake == 0 {
+        if self.connect_reply.is_some() && self.st.on_hold() {
+            // It reads no lines now, but it can be stopped or resumed.
+            self.finish_handshake();
+        } else if self.connect_reply.is_some() && self.handshake == 0 {
             self.handshake = 1;
-            for q in ["$I", "$$", "$#", "$G"] {
-                self.queue_internal(q);
-            }
+            self.read_board();
+        } else if self.board_unread && self.connect_reply.is_none() && matches!(self.st.status.state.as_str(), "Idle" | "Alarm") {
+            self.read_board();
         }
         self.dirty = true;
     }
