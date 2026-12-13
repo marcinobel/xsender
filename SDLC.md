@@ -200,4 +200,4 @@ does not depend on it. Ask when:
 - the next step touches the real machine, commits, pushes, publishes or flashes
   firmware without the owner's go-ahead in this session.
 
-Decide the rest yourself and note it in one line. Never commit secrets or `.mcp.json`.
+Decide the rest yourself and note it in one line. Never commit secrets.

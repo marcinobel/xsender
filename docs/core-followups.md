@@ -4,7 +4,7 @@ Core and window changes that wait for the owner, then known weak spots in tests 
 tooling. Open stop dangers are in [`stop-hunt.md`](stop-hunt.md), in the line "Still
 open"; for danger 35 (a stop while a door closes) the owner must choose.
 
-Read this page before you change stop, homing, rotary, tool-change, zeroing or `set_position` code in core. Ask the owner which items to start.
+Read this page before you change stop, homing, probing, pause and resume, rotary, tool-change, zeroing or `set_position` code in core. Ask the owner which items to start.
 
 ## From the UI redesign
 
@@ -58,8 +58,9 @@ Found by reading the code. No test shows them yet.
 |---|---|---|
 | Feed per turn (G95) after a tool change | grblHAL names the feed as a whole number, so after a touch xsender does not know a feed such as 0.1 mm per turn. The job then pauses with "undefined feed rate" at the next move without its own F | Take the feed from the program text |
 | Board that never answers `$G` at a tool change | The spindle stops only after three tries, up to 90 s | Stop the spindle after the first try |
-| Moves while a job waits | In a G91 job that is paused, or at a tool change with Pause or Run code, these leave G90 behind, so the rest of the job goes to the wrong place: `goto` and `goto_zero` to a work position, `job_outline`, and `park` or a machine go-to on a machine that is not homed (its lift sends G90). Command line and agents (after approval) | Refuse them while a job waits, or put the mode of the job back after the move |
+| Moves while a job waits | In a G91 job that is paused, or at a tool change with Pause or Run code, these leave G90 behind, so the rest of the job goes to the wrong place: `goto` and `goto_zero` to a work position, `job_outline`, and `park` or a machine go-to on a machine that is not homed (its lift sends G90). The command line and agents (after approval) can start them | Refuse them while a job waits, or put the mode of the job back after the move |
 | Modes after the other tool-change steps | With Standard, Flexible and Fixed sensor, Continue puts back the feed mode, mm and the distance mode, but not G0 or G1: a job line without its own G1 after the change runs as a rapid. Most CAM programs write G1 again | Put the motion mode back too, as a probe in a pause does |
+| Failed way back, then Continue | A plain `probe` at a Standard, Flexible or Fixed sensor tool change whose way back fails leaves the way back owed. Continue then goes to where the job stopped, and after that the owed way back moves Z to where the probe started, so the job can go on at the wrong height. Found by reading the code; no test | Drop the owed way back at Continue with these strategies, which go back by themselves; start with a test that fails |
 | Plate step with Run code | A probe through the helper's plate step with the Run code strategy keeps and puts back the modes as with Pause, but only the Pause strategy has a test | Add a test for `TcStrategy::Code` |
 | Agent approval text for a probe in a pause | The approval box does not say that a probe in a waiting job also sets Z zero, moves the tool back and puts back the modes of the job | Add one line to the approval summary |
 | Units check before the approval wait | The check that positions are in mm runs before an agent's approval wait, not again after it | Check again after the approval |

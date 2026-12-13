@@ -79,10 +79,14 @@ cutting and while homing; hazard H25).
   the development Mac. It shows up as `/dev/cu.usbserial-210` (CH340, 115200)
   only on a data-capable USB cable plugged straight into the Mac.
 - Connect with `xsender daemon --connect /dev/cu.usbserial-210@115200`.
-- A webcam looks at the bed: the `webcam` MCP server in `.mcp.json` (a local
-  file, not in git; ask the owner if it is missing), camera
+- A webcam looks at the bed: the `webcam` MCP server in `.mcp.json` (in git; its
+  paths point into the owner's home folder, so on another computer register
+  your own with a local-scope MCP setting instead of editing the file), camera
   `emeet-smartcam-s600-3`. Open it with `exposure_auto: true`, or the first
   picture is black.
+- `.mcp.json` also registers `xsender`: the debug build, on the default socket,
+  which is the socket of a daemon on the real machine. Build from green code
+  before a session; for the simulator, set `XSENDER_SOCKET`.
 - Every session needs the owner's go-ahead before any motion, and each move is
   approved by the owner in the xsender window. Agents never approve.
 - Agents move the real machine only through the MCP tools. A shell command such

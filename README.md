@@ -137,7 +137,7 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
 | [`SDLC.md`](SDLC.md) | How every change is built: test-first loop, honest tests, design rules, code smells, reviews, definition of done. Its sources: [`docs/sdlc-sources.md`](docs/sdlc-sources.md) |
 | [`docs/decisions.md`](docs/decisions.md) | Owner decisions on scope and way of working, newest first |
-| [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, rotary, tool-change, zeroing or `set_position` code |
+| [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, probing, pause and resume, rotary, tool-change, zeroing or `set_position` code |
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
 
