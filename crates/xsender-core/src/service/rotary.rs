@@ -321,9 +321,12 @@ impl Service {
         }
     }
 
-    /// Reloads the loaded file into the controller (after a mode change).
+    /// Reloads the loaded file into the controller (after a mode change). Only
+    /// while `change_program` is held.
     pub(super) async fn reload_stream(&self) -> Result<()> {
         let Some(f) = self.loaded_file() else { return Ok(()) };
+        // Other lines go out now: an approval for the old ones is over.
+        self.inner.file_rev.fetch_add(1, Ordering::Relaxed);
         let spec = JobSpec { name: f.name.clone(), lines: self.stream_lines(&f.lines), estimated_seconds: f.info.estimated_seconds };
         self.inner.ctl.load(spec).await
     }
@@ -436,6 +439,7 @@ impl Service {
 
     /// Turns rotary mode on or off.
     pub(super) async fn rotary_mode(&self, on: bool) -> Result<Value> {
+        let _program = self.change_program()?;
         let st = self.rotary_require_idle()?;
         let mut c = self.config().rotary;
         let port = effective_port(&c, &st);
@@ -605,7 +609,7 @@ impl Service {
         let (rear, front, z) = match res {
             Ok(v) => v,
             Err(e) => {
-                let _ = self.send("G90").await;
+                self.end_relative_mode().await;
                 return Err(e);
             }
         };
@@ -646,13 +650,10 @@ impl Service {
             "G90".into(),
         ];
         for l in &lines {
-            if l.starts_with("G38") {
-                if let Err(e) = self.tc_probe(l.clone()).await {
-                    let _ = self.send("G90").await;
-                    return Err(e);
-                }
-            } else {
-                self.send(l).await?;
+            let r = if l.starts_with("G38") { self.tc_probe(l.clone()).await.map(drop) } else { self.send(l).await.map(drop) };
+            if let Err(e) = r {
+                self.end_relative_mode().await;
+                return Err(e);
             }
         }
         self.sync().await?;

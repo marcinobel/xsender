@@ -29,10 +29,18 @@ Found while fixing hazard H52 ([PR #2](https://github.com/marcinobel/xsender/pul
 | Item | Today | Recommended |
 |---|---|---|
 | `jog_stop` can pass its own jog | One cancel goes out, at once; if it comes before the jog line (`jog_continuous`) or before the board jogs, the jog runs on to the travel limit without a dead-man (H13) | Repeat the cancel while a later report still says Jog, as Stop does; number the jogs, and refuse the line of one that has ended |
-| Wait for Idle in `sync()` (macros, probing, tool change) | An Idle after a stop or a reset counts as the end of the move, so the next line can go out | Count the resets in the state; fail the wait when the count changed |
 | Work offset and stop code after a job | Two separate tasks in `service.rs` select the job's offset again and send the stop code, so a stop code such as `G0 X0 Y0` can run in G54 | One task: first the offset, then the code |
 | Work offset shown with `revert_wcs_at_end` on | xsender sends no `$G` after the job, so the old offset stays on screen | Send `$G` after every job end |
 | Offline rotary values | Not tied to a machine | Store the machine they were saved for |
+
+## From the reviews of "no motion after a stop"
+
+Older faults, found by reading the code. No test shows them yet.
+
+| Item | Today | Recommended |
+|---|---|---|
+| Start of a tool change | The task in `service.rs` that starts `tc_begin` reads the state right after the "paused" event, which goes out just before the new state. If it is too early, the spindle stop and the safe lift do not run (suspected, rare) | Wait for the paused state, as the end of a job does |
+| `settings_list` in a hold, grblHAL board | Before the board's texts were read once, it still asks for them (`ensure_fwinfo`); the board is silent in a hold, so this can take 40 s | Skip it in a hold |
 
 ## Weak spots in tests and tooling
 

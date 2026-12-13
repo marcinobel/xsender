@@ -6,7 +6,7 @@
 
 use crate::codes;
 use crate::config::{self, Config, HistoryEntry, Macro, MachinePolicy, MaintenanceTask};
-use crate::controller::{Controller, Event, JobSpec, RunOptions};
+use crate::controller::{Controller, Event, JobSpec, Mark, RunOptions};
 use crate::generators::{self, Corner, OutlineStyle, ProbeKind, ProbeStep, SurfacingParams};
 use crate::protocol::{self, rt};
 use crate::safety::{self, Preflight, Risk, ZeroTracker};
@@ -626,7 +626,44 @@ struct Approval {
     args: Value,
     created: Instant,
     approved: bool,
+    /// When it was asked: a later stop ends it.
+    since: Mark,
+    /// What the arguments only name, such as the text of a macro.
+    subject: Option<String>,
     waiter: Option<oneshot::Sender<bool>>,
+}
+
+/// How far the person's code of the current pause is.
+#[derive(Default)]
+struct PauseCode {
+    /// Pause code ran, so the resume code is due.
+    ran: bool,
+    resume: CodeRun,
+}
+
+/// How far a person's code got that must run once before the job goes on. A
+/// hold can cut it short; its lines must not go out twice.
+#[derive(Default)]
+struct CodeRun {
+    code: String,
+    /// Lines of it that the board has.
+    sent: usize,
+    /// [`Inner::commands`] after its last line.
+    commands: u64,
+    /// The machine or the code changed after it was cut short: the person was
+    /// told, and the rest does not run.
+    by_hand: bool,
+}
+
+/// The board can have this line, also when its answer did not come in time.
+fn reached_board(r: &Result<crate::controller::Reply>) -> bool {
+    r.as_ref().err().is_none_or(|e| e.is::<crate::controller::NoAnswer>())
+}
+
+/// A line that can change what the machine does next: no question, no dwell.
+fn is_command(line: &str) -> bool {
+    let dwell = safety::board_text(line).strip_prefix("G4P").is_some_and(|t| t.parse::<f64>().is_ok());
+    !dwell && !safety::is_question_or_setting(line)
 }
 
 /// The loaded program.
@@ -655,11 +692,33 @@ struct Inner {
     globals: Mutex<std::collections::BTreeMap<String, f64>>,
     /// The current tool change (if a job waits at an M6).
     tc: Mutex<toolchange::TcState>,
+    /// Held while a person's pause or resume code runs: no resume until it is
+    /// done.
+    pause_code: tokio::sync::Mutex<PauseCode>,
+    /// Held while Continue works at a tool change, so it never runs twice at once.
+    tool_change_code: tokio::sync::Mutex<CodeRun>,
+    /// Commands that the board got from any work (see [`is_command`]).
+    commands: std::sync::atomic::AtomicU64,
+    /// Held while the program changes, and while a job starts, from its check to
+    /// its first line.
+    program: tokio::sync::Mutex<()>,
+    /// The board can still be in relative mode (G91) after a probe that failed.
+    relative: std::sync::atomic::AtomicBool,
+}
+
+/// The lines of a person's code that go to the board.
+fn automation_lines(code: &str) -> Vec<String> {
+    code.lines().map(xsender_gcode::clean_line).filter(|l| !l.is_empty()).collect()
 }
 
 #[derive(Clone)]
 pub struct Service {
     inner: Arc<Inner>,
+    /// Set in the copy that carries out one piece of work: its lines are refused
+    /// after a stop, a reset, an alarm or a lost link.
+    since: crate::controller::Since,
+    /// The program revision when that work was asked for.
+    program: u64,
 }
 
 pub use crate::state::is_wcs;
@@ -711,6 +770,10 @@ fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
 }
 
 const T30: Duration = Duration::from_secs(30);
+/// Longest wait for the end of a hold or a tool change: a person decides it.
+const HOLD_MAX: Duration = Duration::from_secs(3600);
+const EXPIRED: &str = "expired";
+const HOLD_ENDED_AT_TOOL_CHANGE: &str = "The hold is over. The job still waits at the tool change.";
 
 impl Service {
     pub fn new(ctl: Controller) -> Self {
@@ -729,10 +792,25 @@ impl Service {
             idle_delay_restore: Mutex::new(None),
             globals: Mutex::new(Default::default()),
             tc: Mutex::new(Default::default()),
+            pause_code: Default::default(),
+            tool_change_code: Default::default(),
+            commands: Default::default(),
+            program: Default::default(),
+            relative: Default::default(),
         });
-        let svc = Service { inner };
+        let svc = Service { inner, since: None, program: 0 };
         svc.spawn_watchers();
         svc
+    }
+
+    /// A copy for work that began at `since` with the program of that revision.
+    fn work_since(&self, since: Mark, program: u64) -> Service {
+        Service { inner: self.inner.clone(), since: Some(since), program }
+    }
+
+    /// A copy for work that follows from the state `st`.
+    fn work_after(&self, st: &MachineState) -> Service {
+        self.work_since(Mark { interruptions: st.interruptions, ..self.inner.ctl.mark() }, self.file_revision())
     }
 
     pub fn controller(&self) -> &Controller {
@@ -783,7 +861,7 @@ impl Service {
                         JobState::Paused => {
                             let st = me.inner.ctl.state();
                             if let Some(crate::state::PauseReason::ToolChange { tool, line }) = st.job.pause_reason {
-                                let m2 = me.clone();
+                                let m2 = me.work_after(&st);
                                 tokio::spawn(async move {
                                     if let Err(e) = m2.tc_begin(tool, line).await {
                                         m2.inner.ctl.emit(Event::Message { text: format!("Tool change: {e:#}") });
@@ -798,7 +876,9 @@ impl Service {
                             job_started = Some((Instant::now(), name));
                         }
                         JobState::Completed | JobState::Stopped | JobState::Failed => {
-                            let st = me.inner.ctl.state();
+                            // The event comes just before the state that goes with it.
+                            let ended = me.inner.ctl.wait_for(Duration::from_secs(2), |s| s.job.state == *state).await;
+                            let st = ended.unwrap_or_else(|_| me.inner.ctl.state());
                             let secs = st.job.elapsed_seconds;
                             let (_, name) = job_started.take().unwrap_or((Instant::now(), st.job.name.clone().unwrap_or_default()));
                             if st.connection.state == ConnState::Disconnected {
@@ -827,18 +907,22 @@ impl Service {
                             // put back the work offset the job started in.
                             let keep = start_wcs.take().filter(|w| w != "G54" && !me.config().revert_wcs_at_end);
                             if let (Some(w), true) = (keep, st.connection.state == ConnState::Connected) {
-                                let m2 = me.clone();
+                                let m2 = me.work_after(&st);
                                 tokio::spawn(async move {
                                     let _ = m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await;
-                                    if m2.inner.ctl.send_line("$G", T30).await.is_ok() && active_wcs(&m2.inner.ctl.state()).as_deref() != Some(w.as_str()) {
-                                        let _ = m2.inner.ctl.send_line(w.clone(), T30).await;
-                                        let _ = m2.inner.ctl.send_line("$G", T30).await;
+                                    if m2.send("$G").await.is_ok() && active_wcs(&m2.inner.ctl.state()).as_deref() != Some(w.as_str()) {
+                                        let _ = m2.send(&w).await;
+                                        let _ = m2.send("$G").await;
                                     }
                                 });
                             }
                             let stop = me.config().automations.on_stop;
-                            if !stop.trim().is_empty() && st.connection.state == ConnState::Connected {
-                                let m2 = me.clone();
+                            let stop = if st.job.check_mode { String::new() } else { stop };
+                            if !stop.trim().is_empty() && (*state == JobState::Failed || st.alarm.is_some()) {
+                                // After an alarm or a reset in motion the position can be wrong.
+                                me.inner.ctl.emit(Event::Message { text: "The code at job end or stop was not sent, because the job failed or an alarm came.".into() });
+                            } else if !stop.trim().is_empty() && st.connection.state == ConnState::Connected {
+                                let m2 = me.work_after(&st);
                                 tokio::spawn(async move {
                                     // Never send the stop code into an alarm or a moving machine.
                                     if m2.inner.ctl.wait_for(T30, |s| s.is_idle()).await.is_err() {
@@ -972,40 +1056,86 @@ impl Service {
                 Risk::Settings => true,
             };
             if needs {
-                self.gate(name, &a, approval_id, &policy).await?;
+                // What a person allowed is tied to the moment of the request.
+                let program = self.file_revision();
+                let since = self.gate(name, &a, approval_id, &policy).await?;
+                return self.work_since(since, program).dispatch(name, a, origin).await;
             }
         }
-        self.dispatch(name, a, origin).await
+        self.work_since(self.inner.ctl.mark(), self.file_revision()).dispatch(name, a, origin).await
     }
 
-    async fn gate(&self, op: &str, a: &Value, approval_id: Option<u64>, policy: &MachinePolicy) -> Result<()> {
+    /// What the arguments of a request only name, so it can change after a
+    /// person allowed it: the loaded program, the text of a macro.
+    fn subject(&self, op: &str, a: &Value) -> Option<String> {
+        match op {
+            "job_run" | "job_outline" => Some(format!("program {}", self.file_revision())),
+            "macro_run" => {
+                let name = a.get("name")?.as_str()?;
+                config::load_macros().into_iter().find(|m| m.name == name).map(|m| m.gcode)
+            }
+            _ => None,
+        }
+    }
+
+    /// Why nobody can allow or use this request any more, if so.
+    fn over(&self, x: &Approval, policy: &MachinePolicy) -> Option<&'static str> {
+        let now = self.inner.ctl.mark();
+        let resumes = matches!(x.op.as_str(), "job_resume" | "cycle_start" | "toolchange_continue") || x.args["line"].as_str().is_some_and(|l| l.trim() == "~");
+        if x.since.interruptions != now.interruptions {
+            Some("was ended by a stop, a reset, an alarm or a lost link")
+        } else if resumes && x.since.holds != now.holds {
+            Some("was ended by a later hold")
+        } else if x.subject != self.subject(&x.op, &x.args) {
+            Some("was for an earlier version of this program or macro")
+        } else if x.created.elapsed().as_secs() > policy.approval_timeout_s {
+            Some(EXPIRED)
+        } else {
+            None
+        }
+    }
+
+    /// Drops every request that is over. A call that still waits for its answer
+    /// ends.
+    fn drop_old_approvals(&self) {
+        let policy = self.policy();
+        self.inner.approvals.lock().unwrap().retain(|x| self.over(x, &policy).is_none());
+    }
+
+    /// Waits for a person to allow the request; returns the moment it was asked.
+    async fn gate(&self, op: &str, a: &Value, approval_id: Option<u64>, policy: &MachinePolicy) -> Result<Mark> {
+        let subject = self.subject(op, a);
         // A request approved earlier: consume it if it matches.
         if let Some(id) = approval_id {
             let mut ap = self.inner.approvals.lock().unwrap();
             if let Some(pos) = ap.iter().position(|x| x.id == id) {
                 if ap[pos].op == op && &ap[pos].args == a {
-                    if ap[pos].approved {
+                    if let Some(why) = self.over(&ap[pos], policy) {
                         ap.remove(pos);
-                        return Ok(());
+                        bail!("approval {id} {why}; ask again");
+                    }
+                    if ap[pos].approved {
+                        return Ok(ap.remove(pos).since);
                     }
                 } else {
                     bail!("approval {id} was for a different request");
                 }
             } else {
-                bail!("approval {id} not found (expired, denied or already used)");
+                bail!("approval {id} not found (denied, already used, expired, or ended by a stop, a hold or a change of the program); ask again");
             }
         }
         let summary = self.describe(op, a);
         let (tx, rx) = oneshot::channel();
-        let id = match approval_id {
+        let (id, since) = match approval_id {
             Some(id) => {
                 let mut ap = self.inner.approvals.lock().unwrap();
-                let x = ap.iter_mut().find(|x| x.id == id).unwrap();
+                let x = ap.iter_mut().find(|x| x.id == id).ok_or_else(|| anyhow!("approval {id} not found; ask again"))?;
                 x.waiter = Some(tx);
-                id
+                (id, x.since)
             }
             None => {
                 let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+                let since = self.inner.ctl.mark();
                 self.inner.approvals.lock().unwrap().push(Approval {
                     id,
                     op: op.into(),
@@ -1013,19 +1143,45 @@ impl Service {
                     args: a.clone(),
                     created: Instant::now(),
                     approved: false,
+                    since,
+                    subject: subject.clone(),
                     waiter: Some(tx),
                 });
                 self.inner.ctl.emit(Event::Approval { id, op: op.into(), summary: summary.clone(), state: "pending".into() });
-                id
+                (id, since)
             }
         };
         let wait = Duration::from_secs(policy.approval_timeout_s.min(120));
-        match tokio::time::timeout(wait, rx).await {
+        let answer = tokio::select! {
+            biased;
+            _ = self.inner.ctl.wait_for(Duration::from_secs(u64::from(u32::MAX)), |s| s.interruptions != since.interruptions) => {
+                self.drop_old_approvals();
+                self.inner.ctl.emit(Event::Approval { id, op: op.into(), summary: summary.clone(), state: "expired".into() });
+                bail!("{}; ask again: {summary}", crate::controller::STOPPED);
+            }
+            answer = tokio::time::timeout(wait, rx) => answer,
+        };
+        // Nobody may have read the list since the request was over.
+        {
+            let mut ap = self.inner.approvals.lock().unwrap();
+            if let Some(pos) = ap.iter().position(|x| x.id == id)
+                && let Some(why) = self.over(&ap[pos], policy).filter(|w| *w != EXPIRED)
+            {
+                ap.remove(pos);
+                bail!("this request {why}; ask again: {summary}");
+            }
+        }
+        match answer {
             Ok(Ok(true)) => {
                 self.inner.approvals.lock().unwrap().retain(|x| x.id != id);
-                Ok(())
+                if self.subject(op, a) != subject {
+                    bail!("the program or macro changed while this request waited; ask again: {summary}");
+                }
+                Ok(since)
             }
-            Ok(_) => bail!("a person denied this request (approval {id}): {summary}"),
+            // Dropped while it waited.
+            Ok(Err(_)) => bail!("this request ended, because the program or macro changed, a hold came, or it got too old; ask again: {summary}"),
+            Ok(Ok(false)) => bail!("a person denied this request (approval {id}): {summary}"),
             Err(_) => {
                 let expired = {
                     let mut ap = self.inner.approvals.lock().unwrap();
@@ -1084,6 +1240,7 @@ impl Service {
     }
 
     pub fn approvals(&self) -> Vec<ApprovalInfo> {
+        self.drop_old_approvals();
         self.inner
             .approvals
             .lock()
@@ -1101,6 +1258,7 @@ impl Service {
     }
 
     fn decide(&self, id: u64, yes: bool) -> Result<Value> {
+        self.drop_old_approvals();
         let mut ap = self.inner.approvals.lock().unwrap();
         let pos = ap.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("no pending approval {id}"))?;
         let op = ap[pos].op.clone();
@@ -1123,12 +1281,49 @@ impl Service {
     }
 
     async fn send(&self, line: &str) -> Result<crate::controller::Reply> {
-        self.inner.ctl.send_line(line, T30).await
+        self.send_for(line, T30).await
+    }
+
+    /// Sends one line of this work and waits up to `timeout` for its answer.
+    async fn send_for(&self, line: &str, timeout: Duration) -> Result<crate::controller::Reply> {
+        let r = self.inner.ctl.send_line_since(line, timeout, self.since).await;
+        if reached_board(&r) && is_command(line) {
+            self.inner.commands.fetch_add(1, Ordering::SeqCst);
+        }
+        r
+    }
+
+    /// Runs a person's code once, from where an earlier try ended. When the
+    /// machine or the code changed since then, nobody can know what is right:
+    /// says so once, and leaves the rest to the person.
+    async fn run_once(&self, run: &mut CodeRun, code: &str) -> Result<Vec<String>> {
+        if run.by_hand {
+            return Ok(vec![]);
+        }
+        let commands = || self.inner.commands.load(Ordering::SeqCst);
+        if run.sent == 0 {
+            run.code = code.into();
+            run.commands = commands();
+        } else if run.code != code || run.commands != commands() {
+            run.by_hand = true;
+            bail!("a hold cut your code short, and then a command or a change of the code came. The rest of the code will not run. Set the spindle and the position by hand, then go on with the job");
+        }
+        let mut sent = vec![];
+        for l in automation_lines(code).into_iter().skip(run.sent) {
+            let r = self.send(&l).await;
+            if reached_board(&r) {
+                run.sent += 1;
+                run.commands += u64::from(is_command(&l));
+            }
+            r?;
+            sent.push(l);
+        }
+        Ok(sent)
     }
 
     /// Waits until queued motion is done and the machine is idle.
     async fn sync(&self) -> Result<()> {
-        self.inner.ctl.send_line("G4 P0", Duration::from_secs(120)).await?;
+        self.send_for("G4 P0", Duration::from_secs(120)).await?;
         // The dwell is acknowledged once motion is done; wait for a status report
         // sent after that so position and state are current.
         let seq = self.inner.ctl.state().status.seq;
@@ -1138,6 +1333,11 @@ impl Service {
             bail!("machine went into alarm");
         }
         Ok(())
+    }
+
+    /// The program may change only while this is held.
+    fn change_program(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.inner.program.try_lock().map_err(|_| anyhow!("a job is starting, or the program is changing; try again"))
     }
 
     fn require_connected(&self) -> Result<MachineState> {
@@ -1187,6 +1387,7 @@ impl Service {
         if st.job_active() {
             bail!("cannot load a file while a job is running");
         }
+        let _program = self.change_program()?;
         let rapid = st.setting_f64(110).unwrap_or(3000.0).min(st.setting_f64(111).unwrap_or(3000.0));
         let an = xsender_gcode::analyze(text, &AnalyzeOptions { rapid_rate: rapid.max(100.0), keep_segments: true });
         let info = an.info.clone();
@@ -1238,15 +1439,11 @@ impl Service {
 
     /// Sends a person's automation code line by line; returns the lines sent.
     async fn send_automation(&self, code: &str) -> Result<Vec<String>> {
-        let mut sent = Vec::new();
-        for l in code.lines() {
-            let l = xsender_gcode::clean_line(l);
-            if !l.is_empty() {
-                self.send(&l).await?;
-                sent.push(l);
-            }
+        let lines = automation_lines(code);
+        for l in &lines {
+            self.send(l).await?;
         }
-        Ok(sent)
+        Ok(lines)
     }
 
     async fn dispatch(&self, name: &str, a: Value, origin: Origin) -> Result<Value> {
@@ -1305,7 +1502,7 @@ impl Service {
                     Some(ax) if !ax.is_empty() && ax != "XYZ" => {
                         let mut last = None;
                         for c in ax.chars().filter(|c| "XYZA".contains(*c)) {
-                            last = Some(ctl.send_line(format!("$H{c}"), Duration::from_secs(180)).await?);
+                            last = Some(self.send_for(&format!("$H{c}"), Duration::from_secs(180)).await?);
                         }
                         let _ = last;
                         String::new()
@@ -1313,30 +1510,21 @@ impl Service {
                     _ => "$H".into(),
                 };
                 if !cmd.is_empty() {
-                    ctl.send_line(cmd, Duration::from_secs(180)).await?;
+                    self.send_for(&cmd, Duration::from_secs(180)).await?;
                 }
-                let st = ctl.wait_for(T30, |s| s.status.state != "Home").await?;
+                // A report from after the homing: a board that is silent meanwhile
+                // still shows the alarm from before it.
+                let seq = ctl.state().status.seq;
+                let st = ctl.wait_for(T30, |s| s.status.seq > seq && s.status.state != "Home").await?;
                 if st.status.state == "Alarm" {
                     bail!("homing failed: {:?}", st.alarm);
                 }
                 self.inner.zeros.lock().unwrap().zeroed_since_home = [false; 3];
                 self.inner.zeros.lock().unwrap().connection_lost_during_job = false;
+                self.unlocked().await;
                 Ok(json!({ "homed": true, "mpos": st.status.mpos }))
             }
-            "unlock" => {
-                let st = self.require_connected()?;
-                // Hard limit, soft limit and homing-fail alarms want a reset first
-                // ("Reset to continue"); the controller ignores $X until then.
-                let mut reset = false;
-                if st.status.state == "Alarm" && st.alarm.as_ref().is_some_and(|a| matches!(a.code, 1 | 2 | 10)) {
-                    ctl.realtime(rt::RESET)?;
-                    let seq = ctl.state().status.seq;
-                    let _ = ctl.wait_for(Duration::from_secs(5), |s| s.status.seq > seq + 1).await;
-                    reset = true;
-                }
-                let r = self.send("$X").await?;
-                Ok(json!({ "reply": r.lines, "reset_first": reset }))
-            }
+            "unlock" => self.unlock().await,
             "soft_reset" => {
                 ctl.realtime(rt::RESET)?;
                 Ok(json!({ "sent": "soft reset" }))
@@ -1354,8 +1542,11 @@ impl Service {
                     bail!("{}", crate::controller::STOPPING);
                 }
                 match st.job.state {
-                    JobState::Paused => ctl.resume().await?,
-                    _ => ctl.realtime(rt::RESUME)?,
+                    // The same way as Resume, with the person's resume code.
+                    JobState::Paused => {
+                        self.job_resume().await?;
+                    }
+                    _ => ctl.release(self.since).await?,
                 }
                 Ok(json!({ "sent": "cycle start" }))
             }
@@ -1370,13 +1561,16 @@ impl Service {
                 let x: LineArgs = args(a)?;
                 self.require_connected()?;
                 let line = x.line.trim().to_string();
-                if line.len() == 1 && matches!(line.as_bytes()[0], b'!' | b'~' | b'?') {
-                    ctl.realtime(line.as_bytes()[0])?;
+                if matches!(line.as_str(), "!" | "~" | "?") {
+                    match line.as_str() {
+                        "~" => ctl.release(self.since).await?,
+                        other => ctl.realtime(other.as_bytes()[0])?,
+                    }
                     return Ok(json!({ "sent_realtime": line }));
                 }
                 if safety::classify_line(&line) == Risk::Motion {
                     let st = ctl.state();
-                    if line.to_uppercase().starts_with("$H") {
+                    if safety::board_text(&line).starts_with("$H") {
                         self.require_spindle_off(&st, "home")?;
                     }
                 }
@@ -1388,10 +1582,11 @@ impl Service {
                 } else {
                     line
                 };
-                let r = ctl.send_line(line.clone(), t).await?;
+                let r = self.send_for(&line, t).await?;
                 if line.to_uppercase().starts_with("G10") || line.to_uppercase().starts_with("G92") {
                     self.mark_zeroed(&line);
                 }
+                self.after_command(&line).await;
                 Ok(json!({ "reply": r.lines }))
             }
             "console_log" => {
@@ -1652,7 +1847,7 @@ impl Service {
                 Ok(json!({ "sent": line, "lines": sent }))
             }
             "spindles_list" => {
-                let r = ctl.send_line("$spindles", T30).await?;
+                let r = self.send("$spindles").await?;
                 // grblHAL: "0 - name" lines; the current one may carry a "*".
                 let list: Vec<Value> = r
                     .lines
@@ -1775,6 +1970,7 @@ impl Service {
                 Ok(json!({ "saved": path, "info": info }))
             }
             "file_unload" => {
+                let _program = self.change_program()?;
                 *self.inner.file.lock().unwrap() = None;
                 self.inner.file_rev.fetch_add(1, Ordering::Relaxed);
                 ctl.unload().await?;
@@ -1798,94 +1994,9 @@ impl Service {
                 }
                 Ok(out)
             }
-            "job_run" => {
-                let x: RunArgs = args(a)?;
-                if origin == Origin::Agent && x.force {
-                    bail!("agents cannot force a run past the pre-run check");
-                }
-                let st = self.require_connected()?;
-                let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
-                let p = self.preflight()?;
-                if !p.ok && !x.force {
-                    return Err(anyhow!("pre-run check blocked the run: {}", serde_json::to_string(&p.blocking)?));
-                }
-                let cfg = self.config();
-                let start = x.start_line.unwrap_or(1).max(1);
-                if start > f.lines.len() {
-                    bail!("start_line {start} is past the end ({} lines)", f.lines.len());
-                }
-                let mut preamble = vec![];
-                if start > 1 {
-                    let (m, pos) = xsender_gcode::state_before_line(&f.lines, start);
-                    preamble.extend(m.to_gcode());
-                    let top = f.info.bounds.map(|b| b.max[2]).unwrap_or(5.0).max(cfg.safe_height);
-                    preamble.push("G21".into());
-                    preamble.push(format!("G90 G0 Z{}", fmt_num(top)));
-                    preamble.push(format!("G0 X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1])));
-                    match m.spindle {
-                        xsender_gcode::SpindleDir::Cw => preamble.push(format!("M3 S{}", fmt_num(m.speed))),
-                        xsender_gcode::SpindleDir::Ccw => preamble.push(format!("M4 S{}", fmt_num(m.speed))),
-                        _ => {}
-                    }
-                    if m.flood { preamble.push("M8".into()); }
-                    if m.mist { preamble.push("M7".into()); }
-                    if m.spindle != xsender_gcode::SpindleDir::Off && cfg.spindle_delay_s > 0.0 {
-                        preamble.push(format!("G4 P{}", fmt_num(cfg.spindle_delay_s)));
-                    }
-                    let feed = if m.feed > 0.0 { m.feed } else { 200.0 };
-                    preamble.push(format!("G1 Z{} F{}", fmt_num(pos[2]), fmt_num(feed)));
-                    preamble.extend(m.to_gcode().into_iter().filter(|l| l.starts_with('G') && (l == "G20" || l == "G91" || l == "G90")));
-                    if m.units == xsender_gcode::Units::Inch { preamble.push("G20".into()); }
-                }
-                if st.status.state != "Idle" {
-                    bail!("machine must be Idle (now {})", st.status.state);
-                }
-                for l in cfg.automations.on_start.lines() {
-                    let l = xsender_gcode::clean_line(l);
-                    if !l.is_empty() {
-                        self.send(&l).await?;
-                    }
-                }
-                let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
-                let spindle_dwell = (cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0).then_some(cfg.spindle_delay_s);
-                ctl.run(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.toolchange.controller_mode(), spindle_dwell }).await?;
-                Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
-            }
-            "job_pause" => {
-                let code = self.config().automations.on_pause;
-                if code.trim().is_empty() || ctl.state().job.state != JobState::Running {
-                    ctl.pause().await?;
-                    return Ok(json!({ "paused": true, "automation": false }));
-                }
-                // Like gSender: stop feeding, let the buffered lines finish,
-                // then run the person's pause code (e.g. lift Z, spindle off).
-                ctl.pause_soft().await?;
-                // A stop brings the machine to rest too: the code must not move it then.
-                let st = ctl
-                    .wait_for(Duration::from_secs(120), |s| s.job.state != JobState::Paused || (s.is_idle() && s.job.acked >= s.job.sent))
-                    .await
-                    .context("waiting for the machine to stop before the pause code")?;
-                if st.job.state != JobState::Paused {
-                    bail!("the job is not paused any more; the pause code was not sent");
-                }
-                let sent = self.send_automation(&code).await?;
-                Ok(json!({ "paused": true, "automation": true, "sent": sent }))
-            }
-            "job_resume" => {
-                let code = self.config().automations.on_resume;
-                let st = ctl.state();
-                let mut sent = Vec::new();
-                if !code.trim().is_empty() && st.job.state == JobState::Paused && matches!(st.job.pause_reason, Some(crate::state::PauseReason::User)) {
-                    if !st.is_idle() {
-                        bail!("the resume code needs a stopped machine (now {}); wait for the pause to finish", st.status.state);
-                    }
-                    sent = self.send_automation(&code).await?;
-                    // G4 P0 is answered only when every move before it is done.
-                    ctl.send_line("G4 P0", Duration::from_secs(120)).await.context("waiting for the resume code to finish")?;
-                }
-                ctl.resume().await?;
-                Ok(json!({ "resumed": true, "automation": !sent.is_empty(), "sent": sent }))
-            }
+            "job_run" => self.job_run(a, origin).await,
+            "job_pause" => self.job_pause().await,
+            "job_resume" => self.job_resume().await,
             "file_reload" => {
                 let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
                 let path = f.path.clone().ok_or_else(|| anyhow!("this program was not loaded from a file"))?;
@@ -2103,6 +2214,7 @@ impl Service {
                         crate::macros::Step::Wait => self.sync().await?,
                         crate::macros::Step::Send(c) => {
                             self.send(&c).await?;
+                            self.after_command(&c).await;
                             sent.push(c);
                         }
                     }
@@ -2129,8 +2241,8 @@ impl Service {
             "settings_list" => {
                 let x: FilterArgs = args(a)?;
                 let st = self.require_connected()?;
-                // During a job the controller cannot answer `$$`; show the last values read.
-                if !st.job_active() {
+                // During a job or a hold the controller cannot answer `$$`; show the last values read.
+                if !st.job_active() && !st.on_hold() {
                     self.send("$$").await?;
                 }
                 self.ensure_fwinfo().await;
@@ -2590,6 +2702,160 @@ impl Service {
         }
     }
 
+    /// Resumes a paused job. The person's resume code goes first, when the
+    /// machine rests or the pause code ran. During a hold with neither there is
+    /// nothing to undo, and with code under way only the hold ends. Also behind
+    /// `cycle_start`, so it is not a nested `dispatch` (see [`Self::goto`]).
+    async fn job_resume(&self) -> Result<Value> {
+        let code = self.config().automations.on_resume;
+        let st = self.inner.ctl.state();
+        let Ok(mut pause_code) = self.inner.pause_code.try_lock() else {
+            if !st.on_hold() {
+                bail!("the pause code is not finished yet; wait, or stop the job");
+            }
+            return self.end_hold_only("The hold is over and the code at pause or resume goes on. Resume again when it is done.").await;
+        };
+        if st.on_hold() && matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
+            return self.end_hold_only(HOLD_ENDED_AT_TOOL_CHANGE).await;
+        }
+        let mut sent = Vec::new();
+        let user_pause = st.job.state == JobState::Paused && matches!(st.job.pause_reason, Some(crate::state::PauseReason::User));
+        let cut_short = pause_code.resume.sent > 0;
+        if user_pause && (cut_short || !code.trim().is_empty() && (pause_code.ran || !st.on_hold())) {
+            let st = if st.on_hold() {
+                self.inner.ctl.release(self.since).await?;
+                self.inner.ctl.wait_for(T30, |s| s.is_idle()).await.context("waiting for the hold to end")?
+            } else {
+                st
+            };
+            if !st.is_idle() {
+                bail!("the resume code needs a stopped machine (now {}); wait for the pause to finish", st.status.state);
+            }
+            sent = self.run_once(&mut pause_code.resume, &code).await?;
+            // G4 P0 is answered only when every move before it is done.
+            self.send_for("G4 P0", Duration::from_secs(120)).await?;
+        }
+        self.inner.ctl.resume_since(self.since).await?;
+        *pause_code = PauseCode::default();
+        Ok(json!({ "resumed": true, "automation": !sent.is_empty(), "sent": sent }))
+    }
+
+    /// The `job_run` operation. Out of `dispatch` to keep its stack frame small (H56).
+    async fn job_run(&self, a: Value, origin: Origin) -> Result<Value> {
+        let ctl = &self.inner.ctl;
+        let x: RunArgs = args(a)?;
+        if origin == Origin::Agent && x.force {
+            bail!("agents cannot force a run past the pre-run check");
+        }
+        let st = self.require_connected()?;
+        let _program = self.inner.program.lock().await;
+        if self.program != self.file_revision() {
+            bail!("the program changed after this run was asked for; check it and run again");
+        }
+        *self.inner.pause_code.lock().await = PauseCode::default();
+        let f = self.loaded_file().ok_or_else(|| anyhow!("no file loaded"))?;
+        let p = self.preflight()?;
+        if !p.ok && !x.force {
+            return Err(anyhow!("pre-run check blocked the run: {}", serde_json::to_string(&p.blocking)?));
+        }
+        let cfg = self.config();
+        let start = x.start_line.unwrap_or(1).max(1);
+        if start > f.lines.len() {
+            bail!("start_line {start} is past the end ({} lines)", f.lines.len());
+        }
+        let mut preamble = vec![];
+        if start > 1 {
+            let (m, pos) = xsender_gcode::state_before_line(&f.lines, start);
+            preamble.extend(m.to_gcode());
+            let top = f.info.bounds.map(|b| b.max[2]).unwrap_or(5.0).max(cfg.safe_height);
+            preamble.push("G21".into());
+            preamble.push(format!("G90 G0 Z{}", fmt_num(top)));
+            preamble.push(format!("G0 X{} Y{}", fmt_num(pos[0]), fmt_num(pos[1])));
+            match m.spindle {
+                xsender_gcode::SpindleDir::Cw => preamble.push(format!("M3 S{}", fmt_num(m.speed))),
+                xsender_gcode::SpindleDir::Ccw => preamble.push(format!("M4 S{}", fmt_num(m.speed))),
+                _ => {}
+            }
+            if m.flood { preamble.push("M8".into()); }
+            if m.mist { preamble.push("M7".into()); }
+            if m.spindle != xsender_gcode::SpindleDir::Off && cfg.spindle_delay_s > 0.0 {
+                preamble.push(format!("G4 P{}", fmt_num(cfg.spindle_delay_s)));
+            }
+            let feed = if m.feed > 0.0 { m.feed } else { 200.0 };
+            preamble.push(format!("G1 Z{} F{}", fmt_num(pos[2]), fmt_num(feed)));
+            preamble.extend(m.to_gcode().into_iter().filter(|l| l.starts_with('G') && (l == "G20" || l == "G91" || l == "G90")));
+            if m.units == xsender_gcode::Units::Inch { preamble.push("G20".into()); }
+        }
+        if st.status.state != "Idle" {
+            bail!("machine must be Idle (now {})", st.status.state);
+        }
+        for l in cfg.automations.on_start.lines() {
+            let l = xsender_gcode::clean_line(l);
+            if !l.is_empty() {
+                self.send(&l).await?;
+            }
+        }
+        let laser = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
+        let spindle_dwell = (cfg.spindle_dwell && !laser && cfg.spindle_delay_s > 0.0).then_some(cfg.spindle_delay_s);
+        ctl.run_since(RunOptions { start_line: start, preamble, check_mode: false, tool_change: cfg.toolchange.controller_mode(), spindle_dwell }, self.since).await?;
+        Ok(json!({ "running": true, "file": f.name, "start_line": start, "warnings": p.warnings }))
+    }
+
+    /// The `job_pause` operation. Out of `dispatch` for the same reason.
+    async fn job_pause(&self) -> Result<Value> {
+        let ctl = &self.inner.ctl;
+        let code = self.config().automations.on_pause;
+        if code.trim().is_empty() || ctl.state().job.state != JobState::Running {
+            ctl.pause().await?;
+            return Ok(json!({ "paused": true, "automation": false }));
+        }
+        // Like gSender: stop feeding, let the buffered lines finish,
+        // then run the person's pause code (e.g. lift Z, spindle off).
+        let mut pause_code = self.inner.pause_code.lock().await;
+        *pause_code = PauseCode::default();
+        ctl.pause_soft().await?;
+        // A stop brings the machine to rest too: the code must not move it then.
+        let st = ctl
+            .wait_for(Duration::from_secs(120), |s| s.job.state != JobState::Paused || s.on_hold() || (s.is_idle() && s.job.acked >= s.job.sent))
+            .await
+            .context("waiting for the machine to stop before the pause code")?;
+        if st.job.state != JobState::Paused {
+            bail!("the job is not paused any more; the pause code was not sent");
+        }
+        if st.on_hold() {
+            bail!("the machine is on hold, so the pause code was not sent; Resume ends the hold");
+        }
+        pause_code.ran = true;
+        let sent = self.send_automation(&code).await?;
+        Ok(json!({ "paused": true, "automation": true, "sent": sent }))
+    }
+
+    /// The `unlock` operation. Out of `dispatch` for the same reason.
+    async fn unlock(&self) -> Result<Value> {
+        let ctl = &self.inner.ctl;
+        let st = self.require_connected()?;
+        // Hard limit, soft limit and homing-fail alarms want a reset first
+        // ("Reset to continue"); the controller ignores $X until then.
+        let mut reset = false;
+        if st.status.state == "Alarm" && st.alarm.as_ref().is_some_and(|a| matches!(a.code, 1 | 2 | 10)) {
+            ctl.realtime(rt::RESET)?;
+            let seq = ctl.state().status.seq;
+            let _ = ctl.wait_for(Duration::from_secs(5), |s| s.status.seq > seq + 1).await;
+            reset = true;
+        }
+        // Its own reset ended all work so far; the unlock comes after it.
+        let r = self.work_after(&ctl.state()).send("$X").await?;
+        self.unlocked().await;
+        Ok(json!({ "reply": r.lines, "reset_first": reset }))
+    }
+
+    /// Ends a hold, resumes nothing, and tells the person why.
+    async fn end_hold_only(&self, why: &str) -> Result<Value> {
+        self.inner.ctl.release(self.since).await?;
+        self.inner.ctl.emit(Event::Message { text: why.into() });
+        Ok(json!({ "resumed": false, "hold_ended": true, "note": why }))
+    }
+
     /// The `goto` operation. Its own function, not a nested `dispatch` call:
     /// `goto_zero`, `goto_corner` and `park` call it directly. In debug builds
     /// one `dispatch` step takes about 600 KB of stack, so a nested one
@@ -2736,7 +3002,7 @@ impl Service {
                     }
                     ProbeStep::Sync => self.sync().await?,
                     ProbeStep::Touch { line, axis, slow } => {
-                        let r = self.inner.ctl.send_line(line.clone(), Duration::from_secs(120)).await?;
+                        let r = self.send_for(line, Duration::from_secs(120)).await?;
                         let prb = r
                             .lines
                             .iter()
@@ -2768,12 +3034,54 @@ impl Service {
             Ok(())
         }
         .await;
-        // Always return to absolute mode.
-        let _ = self.send("G90").await;
+        self.end_relative_mode().await;
         res?;
         self.sync().await?;
         let _ = self.send("$#").await;
         Ok(json!({ "probed": format!("{kind:?}").to_lowercase(), "wcs": format!("G{}", 53 + wcs), "axes": result, "wpos": self.inner.ctl.state().status.wpos }))
+    }
+
+    /// Puts the board back in absolute mode after relative moves. During a hold
+    /// it takes no line, so this is then done as soon as the hold is over. After
+    /// an alarm it is done at the unlock. A stop or a reset does it by itself.
+    async fn end_relative_mode(&self) {
+        if self.send("G90").await.is_ok() {
+            return;
+        }
+        self.inner.relative.store(true, Ordering::SeqCst);
+        let me = self.clone();
+        tokio::spawn(async move {
+            let over = |s: &MachineState| me.since.is_some_and(|m| m.interruptions != s.interruptions) || s.job.state == JobState::Running;
+            // A hold just sent is not in the reports yet: the first tries can meet it.
+            for _ in 0..20 {
+                let Ok(st) = me.inner.ctl.wait_for(HOLD_MAX, |s| over(s) || !s.on_hold()).await else { break };
+                if over(&st) {
+                    return;
+                }
+                if me.send("G90").await.is_ok() {
+                    me.inner.relative.store(false, Ordering::SeqCst);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if !over(&me.inner.ctl.state()) {
+                me.inner.ctl.emit(Event::Message { text: "The machine can still be in relative mode (G91). Send G90 before the next move.".into() });
+            }
+        });
+    }
+
+    /// A person's own line can unlock the board too.
+    async fn after_command(&self, line: &str) {
+        if matches!(safety::board_text(line).as_str(), "$X" | "$H") {
+            self.unlocked().await;
+        }
+    }
+
+    /// The board takes G-code again after an alarm, which keeps the modes.
+    async fn unlocked(&self) {
+        if self.inner.relative.swap(false, Ordering::SeqCst) {
+            self.work_after(&self.inner.ctl.state()).end_relative_mode().await;
+        }
     }
 
     /// Streams the loaded file through controller check mode ($C).
@@ -2784,16 +3092,17 @@ impl Service {
             bail!("machine must be Idle for a check-mode run");
         }
         let cfg = self.config();
-        ctl.run(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.toolchange.controller_mode(), spindle_dwell: None }).await?;
+        ctl.run_since(RunOptions { start_line: 1, preamble: vec![], check_mode: true, tool_change: cfg.toolchange.controller_mode(), spindle_dwell: None }, self.since).await?;
         let s = ctl
             .wait_for(Duration::from_secs(3600), |s| matches!(s.job.state, JobState::Completed | JobState::Failed | JobState::Stopped))
             .await?;
         // Leaving check mode soft-resets grbl; wait until it is back.
         let _ = ctl.wait_for(Duration::from_secs(10), |s| s.is_idle()).await;
         let errors = s.job.errors.clone();
+        let _program = self.inner.program.lock().await;
         let _ = ctl.load(JobSpec {
             name: s.job.name.clone().unwrap_or_default(),
-            lines: self.loaded_file().map(|f| f.lines).unwrap_or_default(),
+            lines: self.loaded_file().map(|f| self.stream_lines(&f.lines)).unwrap_or_default(),
             estimated_seconds: s.job.estimated_seconds,
         }).await;
         Ok(json!({ "state": s.job.state, "errors": errors, "message": s.job.message, "alarm": s.alarm, "lines_checked": s.job.acked }))

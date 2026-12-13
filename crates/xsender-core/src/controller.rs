@@ -15,6 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -81,15 +82,28 @@ pub struct Reply {
     pub lines: Vec<String>,
 }
 
+/// The moment when some work began, or when a person was asked to allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// [`MachineState::interruptions`]: once it is higher, the work is over.
+    pub interruptions: u64,
+    /// Feed holds and job pauses: once it is higher, the work may not resume.
+    pub holds: u64,
+}
+/// When the work of a request began. `None`: not part of any work.
+pub type Since = Option<Mark>;
+
 enum Cmd {
     Connect(Target, oneshot::Sender<Result<()>>),
     Disconnect(oneshot::Sender<()>),
-    Line(String, oneshot::Sender<Result<Reply>>),
+    Line(String, Since, oneshot::Sender<Result<Reply>>),
     Load(JobSpec, oneshot::Sender<()>),
     Unload,
-    Run(RunOptions, oneshot::Sender<Result<()>>),
+    Run(RunOptions, Since, oneshot::Sender<Result<()>>),
     Pause(oneshot::Sender<Result<()>>),
-    Resume(oneshot::Sender<Result<()>>),
+    Resume(Mark, oneshot::Sender<Result<()>>),
+    /// Ends a hold and changes nothing else.
+    Release(Mark, oneshot::Sender<Result<()>>),
     Stop(oneshot::Sender<Result<()>>),
     /// Firmware type to assume when the controller never said which it is.
     SetFirmware(Firmware, oneshot::Sender<()>),
@@ -108,6 +122,9 @@ pub struct Controller {
     rt: mpsc::UnboundedSender<u8>,
     state: watch::Receiver<MachineState>,
     events: broadcast::Sender<Event>,
+    /// How many feed holds and job pauses there were, so a resume asked for
+    /// before the last one can be told from one asked for after it.
+    holds: Arc<AtomicU64>,
 }
 
 impl Controller {
@@ -116,9 +133,10 @@ impl Controller {
         let (rt_tx, rt_rx) = mpsc::unbounded_channel();
         let (state_tx, state_rx) = watch::channel(MachineState::default());
         let (ev_tx, _) = broadcast::channel(4096);
-        let actor = Actor::new(state_tx, ev_tx.clone());
+        let holds = Arc::new(AtomicU64::new(0));
+        let actor = Actor::new(state_tx, ev_tx.clone(), holds.clone());
         tokio::spawn(actor.run(cmd_rx, rt_rx));
-        Controller { cmd: cmd_tx, rt: rt_tx, state: state_rx, events: ev_tx }
+        Controller { cmd: cmd_tx, rt: rt_tx, state: state_rx, events: ev_tx, holds }
     }
 
     pub fn state(&self) -> MachineState {
@@ -136,6 +154,9 @@ impl Controller {
 
     /// Sends a real-time byte. Never waits behind queued lines.
     pub fn realtime(&self, b: u8) -> Result<()> {
+        if b == rt::HOLD {
+            self.holds.fetch_add(1, Ordering::SeqCst);
+        }
         self.rt.send(b).map_err(|_| anyhow!("controller task stopped"))
     }
 
@@ -151,13 +172,23 @@ impl Controller {
     pub async fn disconnect(&self) -> Result<()> {
         self.ask(Cmd::Disconnect).await
     }
-    /// Sends one line and waits for `ok` (or `error:`).
+    /// Sends one line and waits for `ok` (or `error:`). It is part of no work:
+    /// neither an earlier stop nor a hold refuses it. Operations use
+    /// [`Self::send_line_since`].
     pub async fn send_line(&self, line: impl Into<String>, timeout: Duration) -> Result<Reply> {
+        self.send_line_since(line, timeout, None).await
+    }
+    /// [`Self::send_line`] for a line of some longer work: refused when a stop, a
+    /// reset, an alarm or a lost link came since that work began.
+    pub async fn send_line_since(&self, line: impl Into<String>, timeout: Duration, since: Since) -> Result<Reply> {
         let line = line.into();
-        let fut = self.ask(|tx| Cmd::Line(line.clone(), tx));
+        if let Some(bad) = crate::safety::hidden_command(&line) {
+            bail!("the line was not sent, because {bad} in it would act as a command of its own; remove it");
+        }
+        let fut = self.ask(|tx| Cmd::Line(line.clone(), since, tx));
         match tokio::time::timeout(timeout, fut).await {
             Ok(r) => r?,
-            Err(_) => bail!("timed out waiting for reply to `{line}`"),
+            Err(_) => Err(NoAnswer(line).into()),
         }
     }
     pub async fn load(&self, job: JobSpec) -> Result<()> {
@@ -167,7 +198,10 @@ impl Controller {
         self.cmd.send(Cmd::Unload).await.map_err(|_| anyhow!("controller task stopped"))
     }
     pub async fn run(&self, opts: RunOptions) -> Result<()> {
-        self.ask(|tx| Cmd::Run(opts, tx)).await?
+        self.run_since(opts, None).await
+    }
+    pub async fn run_since(&self, opts: RunOptions, since: Since) -> Result<()> {
+        self.ask(|tx| Cmd::Run(opts, since, tx)).await?
     }
     /// Feed hold. The hold byte goes out first, then the job state is updated.
     pub async fn pause(&self) -> Result<()> {
@@ -180,7 +214,20 @@ impl Controller {
         self.ask(Cmd::Pause).await?
     }
     pub async fn resume(&self) -> Result<()> {
-        self.ask(Cmd::Resume).await?
+        self.resume_since(None).await
+    }
+    pub async fn resume_since(&self, since: Since) -> Result<()> {
+        let mark = since.unwrap_or_else(|| self.mark());
+        self.ask(|tx| Cmd::Resume(mark, tx)).await?
+    }
+    /// Cycle start without a job: ends a hold, unless one came after `since`.
+    pub async fn release(&self, since: Since) -> Result<()> {
+        let mark = since.unwrap_or_else(|| self.mark());
+        self.ask(|tx| Cmd::Release(mark, tx)).await?
+    }
+    /// Now, as the beginning of some work.
+    pub fn mark(&self) -> Mark {
+        Mark { interruptions: self.state.borrow().interruptions, holds: self.holds.load(Ordering::SeqCst) }
     }
     /// Sets the firmware type if the controller did not identify itself.
     pub async fn set_firmware_if_unknown(&self, f: Firmware) -> Result<()> {
@@ -195,7 +242,9 @@ impl Controller {
     /// Stops the job, or any other move: feed hold, wait for the machine to come
     /// to rest, soft reset. Returns when the stop is on, not when it is done.
     pub async fn stop(&self) -> Result<()> {
-        self.realtime(rt::HOLD)?;
+        // Not counted as a hold: a resume asked for just before is accepted, and
+        // the stop holds again behind it.
+        self.rt.send(rt::HOLD).map_err(|_| anyhow!("controller task stopped"))?;
         self.ask(Cmd::Stop).await?
     }
 
@@ -231,6 +280,17 @@ impl std::fmt::Display for LineRefused {
 }
 
 impl std::error::Error for LineRefused {}
+
+/// A line went out and the board did not answer in time: it can still run it.
+#[derive(Debug)]
+pub struct NoAnswer(String);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "timed out waiting for reply to `{}`", self.0)
+    }
+}
+impl std::error::Error for NoAnswer {}
 
 #[derive(Debug)]
 enum SentKind {
@@ -291,6 +351,10 @@ struct Actor {
     /// A stop that waits for the machine to come to rest. Nothing new is sent
     /// until then: the reset would hit it in motion.
     stop: Option<PendingStop>,
+    holds: Arc<AtomicU64>,
+    /// When the last feed hold went out, and how many reports from before it can
+    /// still come. Until one from after it arrives, the state shown is too old.
+    hold_sent: Option<(Instant, u64)>,
     /// When the last soft reset went out, until the banner of the board. Lines
     /// wait until then: the board could drop them, or run them unanswered.
     restarting: Option<Instant>,
@@ -349,17 +413,25 @@ fn classic_grbl_info(c: &crate::state::Connection) -> bool {
     c.version.as_deref().is_some_and(|v| !v.is_empty()) && c.options.as_deref().is_some_and(|o| o.split(',').count() == 3)
 }
 
+/// Why a line of older work is refused.
+pub(crate) const STOPPED: &str = "this was stopped, because a stop, a reset, an alarm or a lost link came after it began";
+/// Why nothing is sent in a hold: the board would carry it out after Resume.
+pub(crate) const ON_HOLD: &str = "the machine is on hold and takes no commands; resume it, or stop it (a stop also turns the spindle off)";
+/// A board that answers no `?` for this long after a hold (homing) will not
+/// report it any more.
+const HOLD_REPORT_MAX: Duration = Duration::from_secs(3);
+
 /// Why nothing new starts while a stop waits for its reset.
 pub(crate) const STOPPING: &str = "the machine is stopping; wait until it has stopped";
 
 /// `$H` or a single-axis homing command (`$HX`, `$HY`, ...).
 fn is_homing_line(t: &str) -> bool {
-    let t = t.trim().to_ascii_uppercase();
+    let t = crate::safety::board_text(t);
     t == "$H" || (t.len() == 3 && t.starts_with("$H") && "XYZABC".contains(&t[2..]))
 }
 
 impl Actor {
-    fn new(state_tx: watch::Sender<MachineState>, ev: broadcast::Sender<Event>) -> Self {
+    fn new(state_tx: watch::Sender<MachineState>, ev: broadcast::Sender<Event>, holds: Arc<AtomicU64>) -> Self {
         let (rx_tx, rx_rx) = mpsc::unbounded_channel();
         Actor {
             state_tx,
@@ -379,6 +451,8 @@ impl Actor {
             last_status: Instant::now(),
             polls: StatusPolls::default(),
             stop: None,
+            holds,
+            hold_sent: None,
             restarting: None,
             wcs_before_reset: None,
             reset_sent: false,
@@ -511,6 +585,11 @@ impl Actor {
             rt::HOLD if self.restarting.is_some() => self.drop_pending("feed hold", |_| true),
             _ => {}
         }
+        match b {
+            rt::HOLD => self.hold_sent = Some((Instant::now(), self.polls.open())),
+            rt::RESUME | rt::RESET => self.hold_sent = None,
+            _ => {}
+        }
         self.write_raw(&[b]).await;
         if b == rt::RESET {
             let wcs = if self.st.job_active() { None } else { self.st.active_wcs() };
@@ -534,7 +613,35 @@ impl Actor {
         }
     }
 
+    /// Whatever pauses the job, an older resume must not end it.
+    fn pause_job(&mut self) {
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        self.st.job.state = JobState::Paused;
+    }
+
+    /// Ends the work in hand: later lines of it are refused.
+    fn interrupt(&mut self) {
+        self.st.interruptions += 1;
+        self.dirty = true;
+    }
+
+    /// Why work that began at `since` must not go on, if so.
+    fn over(&self, since: Since) -> Option<anyhow::Error> {
+        since.filter(|m| m.interruptions != self.st.interruptions).map(|_| anyhow!("{STOPPED}"))
+    }
+
+    /// Why a resume or a release asked for at `mark` must not go out, if so.
+    fn no_resume(&self, mark: Mark) -> Option<anyhow::Error> {
+        self.over(Some(mark)).or_else(|| (mark.holds != self.holds.load(Ordering::SeqCst)).then(|| anyhow!("not resumed, because a hold came after it")))
+    }
+
+    /// The board is on hold, or will be once it reads the hold already sent.
+    fn on_hold(&self) -> bool {
+        self.hold_sent.is_some_and(|(at, _)| at.elapsed() < HOLD_REPORT_MAX) || self.st.on_hold()
+    }
+
     fn after_reset(&mut self, why: &str) {
+        self.interrupt();
         // The controller drops its buffer on reset: fail everything in flight.
         self.homing_alarm = false;
         self.resumed_at = None;
@@ -558,6 +665,7 @@ impl Actor {
                 let stopped = self.st.job.state == JobState::Stopping;
                 self.st.job.state = if stopped { JobState::Stopped } else { JobState::Failed };
                 self.st.job.message = Some(format!("job ended by {why}"));
+                self.st.job.pause_reason = None;
                 j.paused_at.get_or_insert_with(Instant::now);
                 let st = self.st.job.state;
                 self.emit(Event::Job { state: st, message: self.st.job.message.clone() });
@@ -598,7 +706,7 @@ impl Actor {
                     let _ = reply.send(Err(anyhow!("already connected; disconnect first")));
                     return;
                 }
-                self.st = MachineState { job: std::mem::take(&mut self.st.job), ..Default::default() };
+                self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, ..Default::default() };
                 self.st.connection.state = ConnState::Connecting;
                 self.st.connection.target = Some(target.clone());
                 self.dirty = true;
@@ -684,7 +792,7 @@ impl Actor {
                 }
                 let _ = reply.send(());
             }
-            Cmd::Line(line, reply) => {
+            Cmd::Line(line, since, reply) => {
                 if self.writer.is_none() || self.st.connection.state != ConnState::Connected {
                     let _ = reply.send(Err(anyhow!("not connected")));
                     return;
@@ -698,6 +806,12 @@ impl Actor {
                     return;
                 }
                 let line = line.trim().to_string();
+                let old = self.over(since).filter(|_| !crate::safety::is_question_or_setting(&line));
+                let held = since.is_some() && self.on_hold();
+                if let Some(no) = old.or_else(|| held.then(|| anyhow!("{ON_HOLD}"))) {
+                    let _ = reply.send(Err(no));
+                    return;
+                }
                 if line.len() + 1 > self.rx_limit {
                     let _ = reply.send(Err(anyhow!("line longer than controller buffer")));
                     return;
@@ -737,12 +851,16 @@ impl Actor {
                     self.dirty = true;
                 }
             }
-            Cmd::Run(opts, reply) => {
-                let _ = reply.send(self.start_job(opts));
+            Cmd::Run(opts, since, reply) => {
+                let r = match self.over(since) {
+                    Some(no) => Err(no),
+                    None => self.start_job(opts),
+                };
+                let _ = reply.send(r);
             }
             Cmd::Pause(reply) => {
                 let r = if self.st.job.state == JobState::Running {
-                    self.st.job.state = JobState::Paused;
+                    self.pause_job();
                     self.st.job.pause_reason = Some(PauseReason::User);
                     if let Some(j) = &mut self.job {
                         j.paused_at = Some(Instant::now());
@@ -756,8 +874,22 @@ impl Actor {
                 };
                 let _ = reply.send(r);
             }
-            Cmd::Resume(reply) => {
-                let r = self.resume_job().await;
+            Cmd::Release(mark, reply) => {
+                let r = if self.stop.is_some() {
+                    Err(anyhow!("{STOPPING}"))
+                } else if let Some(no) = self.no_resume(mark) {
+                    Err(no)
+                } else {
+                    self.write_rt(rt::RESUME).await;
+                    Ok(())
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::Resume(mark, reply) => {
+                let r = match self.no_resume(mark) {
+                    Some(no) => Err(no),
+                    None => self.resume_job().await,
+                };
                 let _ = reply.send(r);
             }
             Cmd::Stop(reply) => {
@@ -785,6 +917,9 @@ impl Actor {
         if self.st.status.state != "Idle" {
             bail!("machine must be Idle to start a job (now {})", self.st.status.state);
         }
+        if self.on_hold() {
+            bail!("{ON_HOLD}");
+        }
         if !self.sent.is_empty() || !self.pending.is_empty() {
             bail!("commands still in progress; try again");
         }
@@ -802,6 +937,9 @@ impl Actor {
             let clean = xsender_gcode::clean_line(raw);
             if clean.is_empty() {
                 continue;
+            }
+            if let Some(bad) = crate::safety::hidden_command(&clean) {
+                bail!("the job did not start, because {bad} in line {line_no} would act as a command of its own; remove it");
             }
             let b = xsender_gcode::parse_line(&clean);
             if b.has_code('M', 6.0) {
@@ -828,6 +966,9 @@ impl Actor {
                         }
                         for l in gcode.lines() {
                             let c = xsender_gcode::clean_line(l);
+                            if let Some(bad) = crate::safety::hidden_command(&c) {
+                                bail!("the job did not start, because {bad} in the tool change code would act as a command of its own; remove it");
+                            }
                             if !c.is_empty() {
                                 queue.push((line_no, c));
                             }
@@ -891,6 +1032,7 @@ impl Actor {
         // First the state, then the bytes: a write that fails closes the link,
         // and that must end this stop too.
         self.stop = Some(PendingStop::new(self.polls.open(), job, &self.st.status.state));
+        self.interrupt();
         if job {
             self.st.job.state = JobState::Stopping;
         }
@@ -1120,6 +1262,7 @@ impl Actor {
             Incoming::Error(code) => self.on_ack(Some(code)),
             Incoming::Alarm(code) => {
                 let h = codes::alarm(code);
+                self.interrupt();
                 self.st.alarm = Some(AlarmInfo { code, title: h.title.into(), help: h.help.into() });
                 if matches!(code, 1 | 3 | 6 | 7 | 8 | 9 | 10) {
                     self.st.status.homed = false;
@@ -1128,9 +1271,10 @@ impl Actor {
                     self.homing_alarm = true;
                 }
                 self.emit(Event::Alarm { code, title: h.title.into(), help: h.help.into() });
-                if matches!(self.st.job.state, JobState::Running | JobState::Paused) {
+                if self.st.job_active() {
                     self.st.job.state = JobState::Failed;
                     self.st.job.message = Some(format!("ALARM:{code} {}", h.title));
+                    self.st.job.pause_reason = None;
                     self.emit(Event::Job { state: JobState::Failed, message: self.st.job.message.clone() });
                 }
                 self.dirty = true;
@@ -1142,6 +1286,9 @@ impl Actor {
                 // A banner means the controller (re)started and emptied its buffer.
                 if !self.sent.is_empty() {
                     self.after_reset("controller restart");
+                } else if self.restarting.is_none() {
+                    // Not the answer to a reset of ours: it restarted by itself.
+                    self.interrupt();
                 }
                 self.restarted();
                 self.dirty = true;
@@ -1286,7 +1433,7 @@ impl Actor {
                     if self.st.job.state == JobState::Running && !self.st.job.check_mode {
                         // Hold the machine and let the user decide.
                         let _ = self.ev.send(Event::Job { state: JobState::Paused, message: Some(format!("error on line {line_no}")) });
-                        self.st.job.state = JobState::Paused;
+                        self.pause_job();
                         self.st.job.pause_reason = Some(PauseReason::Error { code: c, line: line_no, text });
                         if let Some(j) = &mut self.job {
                             j.paused_at = Some(Instant::now());
@@ -1296,7 +1443,7 @@ impl Actor {
                 }
                 if let Some((tool, line)) = tc_pause {
                     if self.st.job.state == JobState::Running {
-                        self.st.job.state = JobState::Paused;
+                        self.pause_job();
                         self.st.job.pause_reason = Some(PauseReason::ToolChange { tool, line });
                         if let Some(j) = &mut self.job {
                             j.paused_at = Some(Instant::now());
@@ -1347,6 +1494,10 @@ impl Actor {
         if let Some(stop) = &mut self.stop {
             stop.on_report(&s.state, Instant::now());
         }
+        self.hold_sent = match self.hold_sent {
+            Some((at, older)) if older > 0 => Some((at, older - 1)),
+            _ => None,
+        };
         let st = &mut self.st.status;
         st.seq += 1;
         st.state = s.state.clone();
@@ -1401,6 +1552,7 @@ impl Actor {
             self.st.alarm = None;
         } else if self.st.alarm.is_none() {
             // Alarm state seen without an ALARM line (e.g. connected while locked).
+            self.interrupt();
             self.st.alarm = Some(AlarmInfo { code: 0, title: "Alarm lock".into(), help: "The machine is locked. Home it, or unlock with $X if you know the position is right.".into() });
         }
         // M0 / M1 inside a job: the controller holds by itself.
@@ -1415,7 +1567,7 @@ impl Actor {
                     line = *n;
                 }
             }
-            self.st.job.state = JobState::Paused;
+            self.pause_job();
             self.st.job.pause_reason = Some(PauseReason::ProgramPause { line });
             if let Some(j) = &mut self.job {
                 j.paused_at = Some(Instant::now());
@@ -1480,7 +1632,7 @@ mod tests {
     async fn a_stop_does_not_outlive_a_link_that_breaks_under_it() {
         let (state_tx, _state) = watch::channel(MachineState::default());
         let (ev, _events) = broadcast::channel(16);
-        let mut actor = Actor::new(state_tx, ev);
+        let mut actor = Actor::new(state_tx, ev, Default::default());
         let (near, far) = tokio::io::duplex(1);
         drop(far);
         actor.writer = Some(Box::pin(near));

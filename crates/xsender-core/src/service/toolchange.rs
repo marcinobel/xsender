@@ -109,8 +109,14 @@ impl Service {
     pub(super) async fn tc_begin(&self, tool: u32, line: usize) -> Result<()> {
         let c = self.tc_config();
         let ctl = &self.inner.ctl;
-        let _ = ctl.wait_for(Duration::from_secs(30), |s| s.is_idle()).await;
-        let st = ctl.state();
+        // A person can hold the machine here for a while.
+        let here = crate::state::PauseReason::ToolChange { tool, line };
+        let waits = |s: &crate::state::MachineState| s.job.state == JobState::Paused && s.job.pause_reason.as_ref() == Some(&here);
+        let st = ctl.wait_for(HOLD_MAX, |s| s.is_idle() || !waits(s)).await.context("waiting for the machine to rest at the tool change")?;
+        if !waits(&st) {
+            return Ok(()); // The job ended or went on: nothing to prepare.
+        }
+        *self.inner.tool_change_code.lock().await = Default::default();
         // Modes to restore when the job goes on.
         let modal = st.modal.clone().unwrap_or_default();
         let pick = |opts: &[&str]| modal.split_whitespace().find(|w| opts.contains(w)).map(|w| w.to_string());
@@ -163,7 +169,7 @@ impl Service {
     /// One G38.2 line; returns the machine position of the touch.
     pub(super) async fn tc_probe(&self, line: String) -> Result<[f64; 3]> {
         let ctl = &self.inner.ctl;
-        let r = ctl.send_line(line, Duration::from_secs(120)).await?;
+        let r = self.send_for(&line, Duration::from_secs(120)).await?;
         let prb = r.lines.iter().find_map(|l| l.strip_prefix("[PRB:").and_then(|v| protocol::parse_probe(v.trim_end_matches(']'))));
         let (p, ok) = match prb {
             Some(x) => x,
@@ -303,8 +309,7 @@ impl Service {
         }
         .await;
         if res.is_err() {
-            // Never leave the machine in relative mode.
-            let _ = self.send("G90").await;
+            self.end_relative_mode().await;
         }
         res
     }
@@ -315,8 +320,11 @@ impl Service {
         let c = self.tc_config();
         let t = self.inner.tc.lock().unwrap().clone();
         let st = self.inner.ctl.state();
-        if !matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
+        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
             bail!("no job is waiting at a tool change");
+        }
+        if st.on_hold() {
+            return self.end_hold_only(HOLD_ENDED_AT_TOOL_CHANGE).await;
         }
         let needs = match c.strategy {
             TcStrategy::Standard => Some("set_z"),
@@ -329,9 +337,12 @@ impl Service {
                 bail!("set Z for the new tool before going on (step `{n}`), or continue with force");
             }
         }
+        let Ok(mut run) = self.inner.tool_change_code.try_lock() else {
+            bail!("the job is already on its way on after the tool change; wait, or stop it");
+        };
         let mut sent = vec![];
         if c.strategy == TcStrategy::Code {
-            sent = self.send_automation(&c.post_code).await?;
+            sent = self.run_once(&mut run, &c.post_code).await?;
         }
         if matches!(c.strategy, TcStrategy::Standard | TcStrategy::Flexible | TcStrategy::FixedSensor) {
             let [x, y, z] = t.resume_wpos;
@@ -360,8 +371,11 @@ impl Service {
             }
         }
         self.sync().await?;
-        self.inner.ctl.resume().await?;
+        self.inner.ctl.resume_since(self.since).await?;
+        // Before the lock is free: the next tool change sets it again.
         self.inner.tc.lock().unwrap().active = false;
+        *run = Default::default();
+        drop(run);
         Ok(json!({ "resumed": true, "sent": sent }))
     }
 }

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod fake_grbl;
+pub mod fake_grbl11;
 pub mod fake_late_grbl;
 pub mod fake_ttc450;
 

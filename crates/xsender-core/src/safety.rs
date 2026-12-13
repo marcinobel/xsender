@@ -209,10 +209,47 @@ pub enum Risk {
     Settings,
 }
 
+/// The first character that must not go out in a line, in words. The board takes
+/// `!`, `~`, control characters and every byte above 0x7E out of any line and
+/// acts on them at once, and a line break starts a second line that nobody checked.
+pub fn hidden_command(line: &str) -> Option<String> {
+    let bad = line.trim().chars().find(|c| matches!(c, '!' | '~') || !(' '..='~').contains(c) && *c != '\t')?;
+    Some(if matches!(bad, '\n' | '\r') { "a line break".into() } else { format!("the character {bad:?}") })
+}
+
+/// The line as the board reads it: capital letters, no spaces, no `/`, no
+/// comments. A comment ends at the first `)`, whatever came before it.
+pub fn board_text(line: &str) -> String {
+    let mut out = String::new();
+    let mut comment = None;
+    for c in line.trim().chars() {
+        match comment {
+            Some('(') if c == ')' => comment = None,
+            Some(_) => {}
+            None if matches!(c, '(' | ';') => comment = Some(c),
+            None if c.is_whitespace() || c == '/' => {}
+            None => out.push(c.to_ascii_uppercase()),
+        }
+    }
+    out
+}
+
+/// Lines of older work that may still go out after a stop: questions and
+/// settings. Anything else could move, unlock or wake the machine.
+pub fn is_question_or_setting(line: &str) -> bool {
+    let l = board_text(line);
+    let Some(rest) = l.strip_prefix('$') else { return false };
+    matches!(rest, "" | "$" | "#" | "G" | "I" | "I+") || rest.starts_with(|c: char| c.is_ascii_digit() || c == 'E' || c == 'N') || rest.starts_with("RST=")
+}
+
 pub fn classify_line(line: &str) -> Risk {
-    let l = line.trim().to_ascii_uppercase();
+    let l = board_text(line);
+    if l == "~" {
+        return Risk::Motion;
+    }
     if l.starts_with('$') {
-        if l.starts_with("$H") || l.starts_with("$J=") {
+        // `$TPW` probes the tool, `$F=` runs a file from the card (grblHAL).
+        if (l.starts_with("$H") && !l.starts_with("$HELP")) || ["$J=", "$TP", "$F="].iter().any(|m| l.starts_with(m)) {
             return Risk::Motion;
         }
         if l.starts_with("$RST") || l.contains('=') && l[1..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
@@ -308,5 +345,37 @@ mod tests {
         assert_eq!(classify_line("$X"), Risk::Safe);
         assert_eq!(classify_line("G21"), Risk::Safe);
         assert_eq!(classify_line("M5"), Risk::Safe);
+    }
+
+    /// What the board makes of the line counts: it drops spaces and `/`, and ends
+    /// a comment at the first `)`.
+    #[test]
+    fn classify_reads_a_line_as_the_board_does() {
+        for (line, risk) in [
+            ("(a(b)G1X50F100(", Risk::Motion),
+            ("/$H", Risk::Motion),
+            ("(x)$H", Risk::Motion),
+            ("$ H", Risk::Motion),
+            ("$ J = G91 X1 F100", Risk::Motion),
+            ("/ G 0 X1", Risk::Motion),
+            ("$TPW", Risk::Motion),
+            ("$F=part.nc", Risk::Motion),
+            ("/$130=900", Risk::Settings),
+            ("(G0 X1)", Risk::Safe),
+            ("; G0 X1", Risk::Safe),
+            ("$ $", Risk::Safe),
+        ] {
+            assert_eq!(classify_line(line), risk, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_questions_and_settings_go_out_after_a_stop() {
+        for l in ["$$", "$#", "$G", "$I", "$110=500", "$RST=$", "$ES"] {
+            assert!(is_question_or_setting(l), "{l}");
+        }
+        for l in ["$H", "$ H", "$ J=G91X1F100", "$TPW", "$F=part.nc", "$X", "$C", "$SLP", "G0 X1", "M5"] {
+            assert!(!is_question_or_setting(l), "{l}");
+        }
     }
 }
