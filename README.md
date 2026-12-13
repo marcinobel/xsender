@@ -60,6 +60,10 @@ cargo test --workspace --no-fail-fast
   with a fake board that acts late:
   `crates/xsender-core/tests/common/fake_late_grbl.rs`, tests in
   `stop_late_reports.rs`.
+- Stops, holds and lost links are tested on a fake classic Grbl 1.1 board, built
+  from the rules in its source: `crates/xsender-core/tests/common/fake_grbl11.rs`,
+  tests in `stop_ends_work.rs`, `lost_link.rs`, `daemon_end.rs` and
+  `ui_daemon_link.rs`.
 - Tests in one test file share one temporary `XSENDER_HOME`, so they share the
   settings file. A test that depends on a setting must set it first (see
   `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
@@ -86,7 +90,9 @@ target/debug/xsender ops                              # list operations; `xsende
 target/debug/xsender-ui                               # desktop window
 ```
 
-- The CLI starts a daemon itself when none is running.
+- The CLI starts a daemon itself when none is running, but not for a stop
+  (`soft_reset`, `feed_hold`, `jog_stop`, `job_stop`, `job_pause`): a new daemon
+  has no link to the machine, so the stop is an error instead.
 - `xsender sim` has no 4-axis option. For the A axis, run
   `.refs/Simulator/build4/grblHAL_sim` directly.
 
