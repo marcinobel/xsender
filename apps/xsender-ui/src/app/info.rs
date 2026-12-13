@@ -31,7 +31,7 @@ pub fn modal_groups(modal: &str) -> Vec<(&'static str, String)> {
             "G17" => ("Plane", "G17 XY".into()),
             "G18" => ("Plane", "G18 XZ".into()),
             "G19" => ("Plane", "G19 YZ".into()),
-            "G20" => ("Units", "G20 inch".into()),
+            "G20" => ("Units", "G20 inch – not supported, send G21".into()),
             "G21" => ("Units", "G21 mm".into()),
             "G90" => ("Distance", "G90 absolute".into()),
             "G91" => ("Distance", "G91 relative".into()),

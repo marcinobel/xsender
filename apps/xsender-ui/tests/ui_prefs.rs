@@ -28,7 +28,6 @@ const MOVED: &[(&str, &str)] = &[
     ("Machine", "Safe height"),
     ("Machine", "Show the Rotary page in Tools"),
     ("Machine", "Keep motors powered when idle"),
-    ("General", "Units"),
     ("General", "Decimals"),
     ("General", "Look"),
     ("General", "Size"),
@@ -78,9 +77,7 @@ fn every_old_settings_label_is_on_its_new_page() {
 #[test]
 fn general_options_are_saved() {
     let mut h = page("General");
-    h.get_by_label("inch").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "config_set"), json!({ "patch": { "units": "inch" } }));
+    assert!(h.query_by_label("inch").is_none() && h.query_by_label("Units").is_none(), "mm only");
     for (label, key) in [("Reconnect to the last machine on start", "auto_reconnect"), ("Write controller traffic to a log file", "trace_log")] {
         h.get_by_label(label).click_accesskit();
         h.run_steps(2);

@@ -242,8 +242,6 @@ pub struct Config {
     /// Spindle speed as a slider instead of a number box.
     pub spindle_slider: bool,
     pub show_coolant: bool,
-    /// "mm" or "inch" for display.
-    pub units: String,
     pub dro_decimals: u8,
     /// "dark" or "light"
     pub theme: String,
@@ -319,7 +317,6 @@ impl Default for Config {
             show_spindle: true,
             spindle_slider: false,
             show_coolant: true,
-            units: "mm".into(),
             dro_decimals: 3,
             theme: "dark".into(),
             recent_files: vec![],

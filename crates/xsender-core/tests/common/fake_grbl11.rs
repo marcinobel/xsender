@@ -16,6 +16,8 @@ use tokio::net::TcpListener;
 
 const TOUCHED: &str = "[PRB:-10.000,-10.000,-25.000:1]\r\nok\r\n";
 
+type Change = Box<dyn FnOnce(&mut Inner) + Send>;
+
 #[derive(Default)]
 pub struct Inner {
     pub state: String,
@@ -53,6 +55,28 @@ pub struct Inner {
     pub refuses_settings_once: bool,
     /// `$G` gets the `ok` of an older line: no modes in it.
     pub hides_modes: bool,
+    /// mm/min. `$G` reports it in inch mode too ($13=0), as a whole number (report.c).
+    pub feed: f64,
+    pub relative: bool,
+    /// `G93` or `G95`; empty means G94.
+    pub feed_mode: String,
+    /// The speed in the reports when an override changes it; `$G` keeps the `S` word.
+    pub overridden_rpm: Option<u32>,
+    /// Machine X after somebody moved it; -10 without.
+    pub x: Option<f64>,
+    /// `$13=1`.
+    pub reports_inches: bool,
+    /// `$N0=G20`: the board starts in inch mode.
+    pub starts_in_inches: bool,
+    /// Only the first `$G` gets an answer without modes.
+    pub hides_modes_once: bool,
+    /// The answer to the next `$G` waits for `answer_now`, and no report comes until then.
+    pub late_modes: bool,
+    /// Changes the board when its next line of G-code comes, such as the first one of a job.
+    pub at_next_line: Option<Change>,
+    kept: Option<String>,
+    /// `G38.2` ends with a touch.
+    pub touches: bool,
     pub cut: bool,
     half: Vec<u8>,
     input: VecDeque<String>,
@@ -94,13 +118,24 @@ impl Inner {
             "$$" if moving || std::mem::take(&mut self.refuses_settings_once) => return "error:8\r\n".into(),
             "$$" => {
                 let h = self.homing_on as u8;
-                return format!("$20={h}\r\n$22={h}\r\n$32=1\r\n$100=250.000\r\n$110=3000.000\r\n$111=3000.000\r\n$112=1500.000\r\n$130=300.000\r\n$131=300.000\r\n$132=100.000\r\nok\r\n");
+                return format!("$13={}\r\n$20={h}\r\n$22={h}\r\n$32=1\r\n$100=250.000\r\n$110=3000.000\r\n$111=3000.000\r\n$112=1500.000\r\n$130=300.000\r\n$131=300.000\r\n$132=100.000\r\nok\r\n", self.reports_inches as u8);
             }
             "$I" if !moving => return "[VER:1.1h.20190825:]\r\n[OPT:V,15,128]\r\nok\r\n".into(),
             "$#" if !moving => return "[G54:0.000,0.000,0.000]\r\n[G92:0.000,0.000,0.000]\r\n[TLO:0.000]\r\n[PRB:0.000,0.000,0.000:0]\r\nok\r\n".into(),
             "$I" | "$#" => return "error:8\r\n".into(),
-            "$G" if self.hides_modes => return "ok\r\n".into(),
-            "$G" => return format!("[GC:G0 G54 G17 {} G90 G94 {} M9 T0 F0 S8000]\r\nok\r\n", if self.inch { "G20" } else { "G21" }, if self.spindle { "M3" } else { "M5" }),
+            "$G" if self.hides_modes || std::mem::take(&mut self.hides_modes_once) => return "ok\r\n".into(),
+            "$G" => {
+                let units = if self.inch { "G20" } else { "G21" };
+                let feed_mode = if self.feed_mode.is_empty() { "G94" } else { &self.feed_mode };
+                let spindle = if self.spindle { "M3" } else { "M5" };
+                let distance = if self.relative { "G91" } else { "G90" };
+                let a = format!("[GC:G0 G54 G17 {units} {distance} {feed_mode} {spindle} M9 T0 F{:.0} S8000]\r\nok\r\n", self.feed);
+                if std::mem::take(&mut self.late_modes) {
+                    self.kept = Some(a);
+                    return String::new();
+                }
+                return a;
+            }
             "$X" => {
                 if self.state == "Alarm" {
                     self.state = "Idle".into();
@@ -134,12 +169,18 @@ impl Inner {
             return "ok\r\n".into();
         }
         self.ran.push(l.clone());
+        if let Some(change) = self.at_next_line.take() {
+            change(self);
+        }
         if self.probe_misses && l.starts_with("G38.2") {
             self.state = "Alarm".into();
             return "ALARM:5\r\n[PRB:-10.000,-10.000,-50.000:0]\r\nok\r\n".into();
         }
         if self.late_touch && l.starts_with("G38.2") {
             return String::new();
+        }
+        if self.touches && l.starts_with("G38.2") {
+            return TOUCHED.into();
         }
         if self.hold_at_touch && l.starts_with("G38.2") {
             self.before_hold = self.state.clone();
@@ -149,8 +190,15 @@ impl Inner {
         let has = |w: &str| l.split_whitespace().any(|x| x == w);
         if has("M3") || has("M4") { self.spindle = true; }
         if has("M5") { self.spindle = false; }
+        if let Some(on) = l.strip_prefix("$13=") { self.reports_inches = on == "1"; }
         if has("G20") { self.inch = true; }
         if has("G21") { self.inch = false; }
+        if has("G90") { self.relative = false; }
+        if has("G91") { self.relative = true; }
+        for m in ["G93", "G94", "G95"] {
+            if has(m) { self.feed_mode = m.into(); }
+        }
+        if let Some(f) = word(&l, 'F') { self.feed = if self.inch { f * 25.4 } else { f }; }
         if has("G4") {
             let p = word(&l, 'P').unwrap_or(0.0);
             if p > 0.0 {
@@ -202,10 +250,10 @@ impl Inner {
             return String::new();
         }
         match b {
-            b'?' if self.state == "Home" => {}
+            b'?' if self.state == "Home" || self.kept.is_some() => {}
             b'?' => {
                 let s = if self.late_run && self.state == "Idle" { "Run" } else if self.state == "Hold" { "Hold:0" } else if self.state == "Door" { "Door:0" } else { &self.state };
-                return format!("<{s}|MPos:-10.000,-10.000,-20.000|FS:0,{}|WCO:0.000,0.000,0.000>\r\n", if self.spindle { 8000 } else { 0 });
+                return format!("<{s}|MPos:{:.3},-10.000,-20.000|FS:0,{}|WCO:0.000,0.000,0.000>\r\n", self.x.unwrap_or(-10.0), if self.spindle { self.overridden_rpm.unwrap_or(8000) } else { 0 });
             }
             b'!' => {
                 self.rx.push("!".into());
@@ -241,7 +289,7 @@ impl Inner {
                 self.state = if hot || self.state == "Alarm" { "Alarm" } else { "Idle" }.into();
                 self.late_run = false;
                 self.spindle = false;
-                self.inch = false;
+                self.inch = self.starts_in_inches;
                 self.input.clear();
                 self.half.clear();
                 self.busy = None;
@@ -340,6 +388,13 @@ impl Board {
         i.busy = None;
         i.say.push_str("\r\nGrbl 1.1h ['$' for help]\r\n");
     }
+    /// The answer that waited arrives. It left the board before anything that came since.
+    pub fn answer_now(&self) {
+        let mut i = self.i.lock().unwrap();
+        let a = i.kept.take().expect("an answer waits");
+        i.say.push_str(&a);
+    }
+    pub fn answer_waits(&self) -> bool { self.i.lock().unwrap().kept.is_some() }
     pub async fn until(&self, what: &str, f: impl Fn(&Inner) -> bool) {
         for _ in 0..1500 {
             if f(&self.i.lock().unwrap()) {

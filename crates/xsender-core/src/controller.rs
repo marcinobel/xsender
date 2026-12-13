@@ -906,6 +906,10 @@ impl Actor {
                     return;
                 }
                 let line = line.trim().to_string();
+                if crate::safety::asks_for_inches(&line) {
+                    let _ = reply.send(Err(anyhow!("xsender works in millimetres only, so `{line}` was not sent")));
+                    return;
+                }
                 let old = self.over(since).filter(|_| !crate::safety::is_question_or_setting(&line));
                 let held = since.is_some() && self.on_hold();
                 if let Some(no) = old.or_else(|| held.then(|| anyhow!("{ON_HOLD}"))) {
@@ -1026,6 +1030,7 @@ impl Actor {
         }
         let Some(job) = self.job.as_mut() else { bail!("no file loaded") };
         let start = opts.start_line.max(1);
+        crate::safety::check_program_text(&job.spec.lines, start)?;
         let mut queue: Vec<(usize, String)> = vec![];
         if opts.check_mode {
             queue.push((0, "$C".into()));
@@ -1038,9 +1043,6 @@ impl Actor {
             let clean = xsender_gcode::clean_line(raw);
             if clean.is_empty() {
                 continue;
-            }
-            if let Some(bad) = crate::safety::hidden_command(&clean) {
-                bail!("the job did not start, because {bad} in line {line_no} would act as a command of its own; remove it");
             }
             let b = xsender_gcode::parse_line(&clean);
             if b.has_code('M', 6.0) {

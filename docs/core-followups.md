@@ -10,13 +10,11 @@ The reviews of the UI redesign ([PR #1](https://github.com/marcinobel/xsender/pu
 
 | Item | Today | Recommended |
 |---|---|---|
-| Daemon guards for `zero`, `set_position`, `wcs_select`, `job_resume`, `file_unload`, `disconnect` | Guarded in the window only (`docs/ui-enhancement-plan.md` section 3, P4) | Add the guards in `service.rs` |
+| Daemon guards for `zero`, `set_position`, `wcs_select`, `job_resume`, `file_unload`, `disconnect` | Guarded in the window only (`docs/ui-enhancement-plan.md` section 3, P4). One part is done: at a tool change with Standard, Flexible or Fixed sensor, `job_resume` goes the way of `toolchange_continue` | Add the guards in `service.rs` |
 | Pause and Run code tool-change strategies | Continue resumes from where the tool is now, not from where the job stopped | Return to the stop position, as Standard does |
 | "Set Z before Continue" for Pause and Run code | Enforced in the window only ([`docs/hazards.md`](hazards.md) H39, H51); the daemon's `toolchange_continue` checks Z for the other strategies only | Check it in the daemon for Pause and Run code too |
 | "My after-change code sets Z" | No such setting | Add a setting for the Run code strategy |
-| G20 in `set_position` | The window converts inches itself; the daemon does not | Convert in the daemon |
 | A axis in `set_position` | No A field, so typing an A value fails | Add A |
-| Status reported in inches (`$13=1`) | Not handled | Handle it |
 | Fit check and Run | Run is allowed while the fit check is pending; the daemon re-checks | Make Run wait for the current file's check |
 | Pixel snapshot tests | Structural snapshots only | Enable the `egui_kittest` `snapshot` and `wgpu` features (new crates, needs approval) |
 
@@ -39,7 +37,6 @@ Older faults, found by reading the code. No test shows them yet.
 
 | Item | Today | Recommended |
 |---|---|---|
-| Start of a tool change | The task in `service.rs` that starts `tc_begin` reads the state right after the "paused" event, which goes out just before the new state. If it is too early, the spindle stop and the safe lift do not run (suspected, rare) | Wait for the paused state, as the end of a job does |
 | `settings_list` in a hold, grblHAL board | Before the board's texts were read once, it still asks for them (`ensure_fwinfo`); the board is silent in a hold, so this can take 40 s | Skip it in a hold |
 
 ## From the reviews of "lost link"
@@ -48,9 +45,10 @@ Older faults next to that change, found by reading the code. No test shows them 
 
 | Item | Today | Recommended |
 |---|---|---|
-| **Tool change in an inch program** (fixed sensor, or "go to the change position") | `tc_begin`, `tc_to_sensor`, `tc_lift` and the step `manual_location` in `service/toolchange.rs` send `G53 G0 Z...` in millimetres while the board can still be in G20, so a lift to -10 mm goes down towards -254 mm | Send `G21` before the first move; the modes of the job are put back at the end already |
 | Link to a board that still works through a full input buffer | Classic Grbl drops bytes that do not fit, so a question of xsender can get lost and later answers are matched to the wrong line: jogs "time out" and no job starts. Stop, reset and disconnect work and clear it | When the board rests and old questions stay unanswered for 2 s, forget them and ask again |
 | New daemon right after `kill` | The old daemon keeps its socket until the machine rests (up to about 20 s), so the new one ends with "already running" | Let the new daemon wait for it |
+| Feed per turn (G95) after a tool change | grblHAL names the feed as a whole number, so after a touch xsender does not know a feed such as 0.1 mm per turn. The job then pauses with "undefined feed rate" at the next move without its own F | Take the feed from the program text |
+| Board that never answers `$G` at a tool change | The spindle stops only after three tries, up to 90 s | Stop the spindle after the first try |
 
 ## Weak spots in tests and tooling
 

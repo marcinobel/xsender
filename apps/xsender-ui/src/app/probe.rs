@@ -125,7 +125,7 @@ impl App {
     /// Whether probing may start now: a free machine, or a tool-change
     /// pause with the controller idle and no helper step still being sent
     /// – there only the Z routine (only Z may change), and with Pause or
-    /// Run code only for a job in mm (see `toolchange::INCH_PROBE`).
+    /// Run code only for a job in G90 and G94 (see `toolchange::RELATIVE_PROBE`).
     pub(super) fn probe_gate(&self, m: &MachineState) -> gate::Gate {
         let g = gate::can_probe(m);
         if !g.allowed() || !gate::tool_change_pause(m) {
@@ -430,8 +430,7 @@ impl App {
             return;
         }
         let axes = probed_axes(&kind);
-        let unit = self.unit();
-        let text: Vec<String> = axes.iter().map(|i| format!("{} {:.3}", ["X", "Y", "Z"][*i], m.status.wpos[*i] / unit)).collect();
+        let text: Vec<String> = axes.iter().map(|i| format!("{} {:.3}", ["X", "Y", "Z"][*i], m.status.wpos[*i])).collect();
         let undo = self.probe_before.as_ref().and_then(|p| p.undo.clone());
         // Undo restores the offset from before the probe; it goes once the
         // machine moves or the offset changes, and waits while zero may not

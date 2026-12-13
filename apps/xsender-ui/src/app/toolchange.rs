@@ -105,19 +105,17 @@ fn step_op(step: &str) -> &str {
 }
 
 /// The re-zero strategies: on Continue the daemon lifts, goes back to
-/// where the job stopped, restarts the spindle and puts the units back.
+/// where the job stopped, restarts the spindle and puts the modes back.
 /// Pause and Run code go on from where the tool is, as the program left
-/// the spindle and the units.
+/// the spindle and the modes.
 pub(super) fn goes_back(strategy: &str) -> bool {
     matches!(strategy, "standard" | "flexible" | "fixed_sensor")
 }
 
-/// Why the plate cannot be used at this tool change: the job works in
-/// inches, probing switches the controller to mm, and with Pause or Run
-/// code nothing puts inches back before the job goes on.
-pub(super) const INCH_PROBE: &str = "Inch job – probing would leave it in mm. Zero Z by hand";
-/// The same for a job in relative mode (G91): probing ends in G90.
+/// Why the plate cannot be used at this tool change: probing ends in G90 and
+/// G94, and with Pause or Run code nothing puts the modes of the job back.
 pub(super) const RELATIVE_PROBE: &str = "Relative-mode job (G91) – probing would leave it in G90. Zero Z by hand";
+pub(super) const FEED_MODE_PROBE: &str = "Job with its own feed mode (G93 or G95) – probing would leave it in G94. Zero Z by hand";
 /// Why "I changed the tool" waits.
 pub(super) const SPINDLE_ON: &str = "Stop the spindle first";
 /// Why the probe, zero and step buttons wait: a helper step (or Continue)
@@ -340,8 +338,8 @@ impl App {
         self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string()
     }
 
-    /// Why the probe's own modes (it leaves G21 and G90 behind) would
-    /// change the job at its tool change: the program set G20 or G91 before
+    /// Why the probe's own modes (it leaves G90 and G94 behind) would
+    /// change the job at its tool change: the program set G91 or G93 before
     /// the M6 line, or (when it sets none) the controller's last parser
     /// state says so. `None` while the program is being read.
     fn tc_probe_changes_job(&self, m: &MachineState) -> Option<Option<&'static str>> {
@@ -350,10 +348,10 @@ impl App {
         let p = prog.as_ref()?;
         let (modal, _) = xsender_gcode::state_before_line(&p.lines, line + 1);
         let said = |word: &str| m.modal.as_deref().is_some_and(|g| g.split_whitespace().any(|w| w == word));
-        Some(if modal.units == xsender_gcode::Units::Inch || said("G20") {
-            Some(INCH_PROBE)
-        } else if !modal.absolute || said("G91") {
+        Some(if !modal.absolute || said("G91") {
             Some(RELATIVE_PROBE)
+        } else if modal.inverse_time || said("G93") || said("G95") {
+            Some(FEED_MODE_PROBE)
         } else {
             None
         })
@@ -361,7 +359,7 @@ impl App {
 
     /// Whether the touch plate may set Z at this tool change: always with
     /// a re-zero strategy (it puts the modes back), and with Pause or Run
-    /// code only for a job in mm and absolute mode (see `INCH_PROBE`).
+    /// code only for a job in G90 and G94 (see `RELATIVE_PROBE`).
     pub(super) fn tc_plate_gate(&self, m: &MachineState) -> Gate {
         let t = self.tc_status(m).unwrap_or(json!({}));
         if goes_back(&self.tc_strategy(&t)) {
@@ -896,19 +894,18 @@ impl App {
     /// Z+ and Z− by the current Z step, to clear the bit or reach the plate.
     fn tc_mini_jog(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let g = gate::can_jog(m);
-        let u = if self.inch() { "in" } else { "mm" };
-        let step = self.z_step / self.unit();
+        let step = self.z_step;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Jog").text_style(egui::TextStyle::Small).color(T.dim));
             for (text, name, dir) in [("Z+", "Raise Z", 1.0), ("Z−", "Lower Z", -1.0)] {
                 let r = ui_kit::motion_btn(ui, text, g.allowed());
-                let label = format!("{name} {step} {u}");
+                let label = format!("{name} {step} mm");
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, g.allowed(), &label));
                 if g.explain(r).clicked() {
                     self.jog_step([0.0, 0.0, dir, 0.0]);
                 }
             }
-            ui.label(RichText::new(format!("{step} {u} per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
+            ui.label(RichText::new(format!("{step} mm per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
         });
     }
 

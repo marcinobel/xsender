@@ -349,16 +349,15 @@ fn pause_and_code_say_what_continue_does_and_offer_set_z() {
 }
 
 #[test]
-fn an_inch_job_never_probes_at_a_pause_tool_change() {
-    // Probing switches the controller to mm (G21) and Pause does not put
-    // G20 back: the rest of the job would run 25.4 times too large.
-    let mut h = paused_with("pause", "G20 G90", json!(["change"]), false);
+fn a_job_in_other_modes_never_probes_at_a_pause_tool_change() {
+    // Probing ends in G90 and G94, and Pause does not put G91 or G93 back.
+    let mut h = paused_with("pause", "G21 G91", json!(["change"]), false);
     let plate = get_within(&h, "Tool change card", "Probe the work surface");
-    assert!(plate.accesskit_node().is_disabled(), "the plate is off for an inch job");
+    assert!(plate.accesskit_node().is_disabled(), "the plate is off for a relative job");
     plate.click();
     h.run_steps(2);
     assert!(calls(&h, "toolchange_step").is_empty());
-    h.get_by_label_contains("The plate is off: inch job – probing would leave it in mm");
+    h.get_by_label_contains("relative-mode job (G91)");
     // Zero by hand stays.
     get_within(&h, "Tool change card", "Zero Z here (paper method)").click();
     h.run_steps(2);
@@ -367,10 +366,10 @@ fn an_inch_job_never_probes_at_a_pause_tool_change() {
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
     h.run_steps(3);
     assert!(h.get_by_label("Probe…").accesskit_node().is_disabled());
-    // A job in relative mode too: probing ends in G90.
-    let h = paused_with("pause", "G21 G91", json!(["change"]), false);
+    // F2 in G93 ("half a minute") would become 2 mm/min.
+    let h = paused_with("pause", "G21 G90 G93", json!(["change"]), false);
     assert!(get_within(&h, "Tool change card", "Probe the work surface").accesskit_node().is_disabled());
-    h.get_by_label_contains("relative-mode job (G91)");
+    h.get_by_label_contains("job with its own feed mode (G93 or G95)");
 }
 
 #[test]

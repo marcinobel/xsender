@@ -571,7 +571,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("config_export", PathArgs, Safe, false, "Save xsender's own preferences to a file."),
         op!("config_import", PathArgs, Settings, false, "Load xsender's preferences from a file (machine safety rules are kept)."),
         op!("config_reset", NoArgs, Settings, false, "Reset xsender's preferences to defaults (machine safety rules are kept)."),
-        op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, units, shortcuts...)."),
+        op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, shortcuts...)."),
         op!("shortcuts_export", ExportArgs, Safe, true, "Save keyboard shortcuts to a file (json to re-import, html to print)."),
         op!("shortcuts_import", PathArgs, Safe, false, "Load keyboard shortcuts from a json file."),
         op!("config_set", PatchArgs, Safe, false, "Change xsender settings (JSON merge)."),
@@ -588,7 +588,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("stats", NoArgs, Safe, true, "Job totals: count, cutting time, average, longest, per machine."),
         op!("history", LimitArgs, Safe, true, "Job, alarm and error history."),
         op!("history_clear", KindArgs, Safe, false, "Clear history: all, only jobs (`kind: job`) or only alarms and errors (`kind: alarm`)."),
-        op!("machine_summary", NoArgs, Safe, true, "Plain summary of the machine setup: axes, travel, soft and hard limits, homing and home corner, report units."),
+        op!("machine_summary", NoArgs, Safe, true, "Plain summary of the machine setup: axes, travel, soft and hard limits, homing and home corner."),
         op!("maintenance_list", NoArgs, Safe, true, "Maintenance tasks and hours since last service."),
         op!("maintenance_set", MaintenanceArgs, Safe, true, "Replace the maintenance task list."),
         op!("maintenance_reset", NameArgs, Safe, true, "Mark a maintenance task done (reset its timer)."),
@@ -717,6 +717,18 @@ fn automation_lines(code: &str) -> Vec<String> {
     code.lines().map(xsender_gcode::clean_line).filter(|l| !l.is_empty()).collect()
 }
 
+/// The board does not work in mm, or did not say so; the line was not sent.
+#[derive(Debug)]
+struct NotMetric(&'static str);
+
+impl std::fmt::Display for NotMetric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for NotMetric {}
+
 #[derive(Clone)]
 pub struct Service {
     inner: Arc<Inner>,
@@ -734,19 +746,8 @@ pub fn active_wcs(st: &MachineState) -> Option<String> {
     st.active_wcs()
 }
 
-/// Whether the board reads lengths in inches, from the last `$G`.
-fn in_inches(st: &MachineState) -> bool {
-    st.modal.as_deref().is_some_and(|m| has_word(m, "G20"))
-}
-
 fn has_word(modes: &str, word: &str) -> bool {
     modes.split_whitespace().any(|w| w == word)
-}
-
-/// A length or a feed in mm as the number to send to a board in this mode.
-fn length_word(mm: f64, inch: bool) -> String {
-    const MM_PER_INCH: f64 = 25.4;
-    fmt_num(if inch { mm / MM_PER_INCH } else { mm })
 }
 
 /// The link broke in a job: nobody knows where the machine stands. A disconnect
@@ -888,7 +889,9 @@ impl Service {
                     }
                     Event::Job { state, .. } => match state {
                         JobState::Paused => {
-                            let st = me.inner.ctl.state();
+                            // The event comes just before the state that goes with it.
+                            let paused = me.inner.ctl.wait_for(Duration::from_secs(2), |s| s.job.state == *state).await;
+                            let st = paused.unwrap_or_else(|_| me.inner.ctl.state());
                             if let Some(crate::state::PauseReason::ToolChange { tool, line }) = st.job.pause_reason {
                                 let m2 = me.work_after(&st);
                                 tokio::spawn(async move {
@@ -899,7 +902,12 @@ impl Service {
                             }
                         }
                         JobState::Running if job_started.is_none() => {
-                            me.inner.tc.lock().unwrap().count = 0;
+                            {
+                                // The change of an earlier job is over.
+                                let mut t = me.inner.tc.lock().unwrap();
+                                t.count = 0;
+                                t.active = false;
+                            }
                             start_wcs = active_wcs(&me.inner.ctl.state());
                             let name = me.inner.ctl.state().job.name.unwrap_or_default();
                             job_started = Some((Instant::now(), name));
@@ -962,6 +970,9 @@ impl Service {
                                         // still goes out. After a Stop or a reset no
                                         // later line may move the machine again.
                                         match m2.send_automation(l).await {
+                                            Err(e) if e.is::<NotMetric>() => {
+                                                m2.inner.ctl.emit(Event::Message { text: format!("`{l}` at job end or stop was left out: {e:#}") });
+                                            }
                                             Err(e) if !e.is::<crate::controller::LineRefused>() => {
                                                 m2.inner.ctl.emit(Event::Message { text: format!("The code at job end or stop did not finish: {e:#}") });
                                                 return;
@@ -1075,9 +1086,14 @@ impl Service {
             bail!("`{name}` is reserved for a person (UI or CLI); agents cannot call it");
         }
         let mut a = if a.is_null() { json!({}) } else { a };
+        let risk = self.risk_of(&spec, &a);
+        // Its positions and speeds would be read 25.4 times too small.
+        let reads_positions = risk == Risk::Motion || matches!(name, "set_position" | "park_set" | "laser_mode");
+        if reads_positions && self.inner.ctl.state().setting_f64(safety::REPORT_INCHES).is_some_and(|v| v != 0.0) {
+            bail!("the machine reports in inches, and xsender works in millimetres only, so nothing was sent; set $13=0 first");
+        }
         let approval_id = a.as_object_mut().and_then(|o| o.remove("approval_id")).and_then(|v| v.as_u64());
         if origin == Origin::Agent {
-            let risk = self.risk_of(&spec, &a);
             let policy = self.policy();
             let needs = match risk {
                 Risk::Safe => false,
@@ -1401,8 +1417,31 @@ impl Service {
         Some(l.max[2] - self.config().safe_height)
     }
 
+    /// The mode words of the board, asked now, such as `G54 G21 G90 M3 S8000`: a
+    /// program changes them, and the state keeps only the last answer. An error
+    /// when the board does not say that it works in mm.
+    async fn metric_modes(&self) -> Result<String> {
+        let reply = self.send("$G").await?;
+        let words = reply.lines.join(" ").replace([':', ']'], " ");
+        match (has_word(&words, "G20"), has_word(&words, "G21")) {
+            (false, true) => Ok(words),
+            (true, false) => bail!(NotMetric("the machine is in inch mode, and xsender works in millimetres only, so nothing was sent; send G21 first")),
+            _ => bail!(NotMetric("the machine did not say whether it works in mm or inches, so nothing was sent; try again when it rests")),
+        }
+    }
+
+    /// Asks once for the modes, before the first line of some code that needs them
+    /// (see [`Self::metric_modes`]). G20 is never sent, so later lines are in mm too.
+    async fn metric_before(&self, line: &str, metric: &mut bool) -> Result<()> {
+        if !*metric && safety::needs_units(line) {
+            self.metric_modes().await?;
+            *metric = true;
+        }
+        Ok(())
+    }
+
     /// Lifts Z before a sideways move, or refuses when no safe height is known.
-    async fn lift_to_safe(&self, inch: bool) -> Result<()> {
+    async fn lift_to_safe(&self) -> Result<()> {
         let st = self.inner.ctl.state();
         let (z, now, line) = if let Some(z) = self.safe_machine_z(&st) {
             (z, st.status.mpos[2], "G53 G0 Z")
@@ -1414,7 +1453,7 @@ impl Service {
             bail!("the machine is not homed, or its travel is unknown, so xsender cannot lift the bit to a safe height before it moves sideways; home it first, or move it with the jog buttons");
         };
         if now < z {
-            self.send(&format!("{line}{}", length_word(z, inch))).await?;
+            self.send(&format!("{line}{}", fmt_num(z))).await?;
         }
         Ok(())
     }
@@ -1427,6 +1466,9 @@ impl Service {
         let _program = self.change_program()?;
         let rapid = st.setting_f64(110).unwrap_or(3000.0).min(st.setting_f64(111).unwrap_or(3000.0));
         let an = xsender_gcode::analyze(text, &AnalyzeOptions { rapid_rate: rapid.max(100.0), keep_segments: true });
+        if let Some(line) = an.info.inches_at {
+            bail!("`{name}` is in inches (G20 in line {line}), and xsender works in millimetres only, so it was not loaded; export it in mm");
+        }
         let info = an.info.clone();
         let lines = Arc::new(an.lines);
         let lf = LoadedFile { name: name.clone(), path: path.clone(), lines: lines.clone(), info: info.clone(), segments: Arc::new(an.segments) };
@@ -1477,7 +1519,9 @@ impl Service {
     /// Sends a person's automation code line by line; returns the lines sent.
     async fn send_automation(&self, code: &str) -> Result<Vec<String>> {
         let lines = automation_lines(code);
+        let mut metric = false;
         for l in &lines {
+            self.metric_before(l, &mut metric).await?;
             self.send(l).await?;
         }
         Ok(lines)
@@ -1618,11 +1662,11 @@ impl Service {
                 let t = Duration::from_secs_f64(x.timeout_s.unwrap_or(30.0).clamp(0.1, 3600.0));
                 // Rotary on the Y port: A moves go to the Y motor.
                 let line = if self.rotary_y_active() {
-                    let inch = in_inches(&ctl.state());
-                    rotary::a_to_y(&line, inch)
+                    rotary::a_to_y(&line)
                 } else {
                     line
                 };
+                self.metric_before(&line, &mut false).await?;
                 let r = self.send_for(&line, t).await?;
                 if line.to_uppercase().starts_with("G10") || line.to_uppercase().starts_with("G92") {
                     self.mark_zeroed(&line);
@@ -1802,6 +1846,7 @@ impl Service {
                 if line.len() == 10 {
                     bail!("give at least one of x, y, z");
                 }
+                self.metric_modes().await?;
                 self.send(&line).await?;
                 self.mark_zeroed(&line);
                 let _ = self.send("$#").await;
@@ -1938,6 +1983,7 @@ impl Service {
             "laser_mode" => {
                 let x: EnabledArgs = args(a)?;
                 self.require_connected()?;
+                self.metric_modes().await?; // The laser offset below is in mm.
                 let was = ctl.state().setting_f64(32).unwrap_or(0.0) == 1.0;
                 let line = format!("$32={}", if x.enabled { 1 } else { 0 });
                 self.send(&line).await?;
@@ -2250,10 +2296,12 @@ impl Service {
                     crate::macros::expand(&m.gcode, &vars, &mut g)?
                 };
                 let mut sent = vec![];
+                let mut metric = false;
                 for s in steps {
                     match s {
                         crate::macros::Step::Wait => self.sync().await?,
                         crate::macros::Step::Send(c) => {
+                            self.metric_before(&c, &mut metric).await?;
                             self.send(&c).await?;
                             self.after_command(&c).await;
                             sent.push(c);
@@ -2677,7 +2725,6 @@ impl Service {
                     "hard_limits": on(21),
                     "homing": on(22),
                     "home_corner": corner,
-                    "report_inches": on(13),
                     "max_rate_mm_min": [f(110), f(111), f(112)],
                     "steps_per_mm": [f(100), f(101), f(102)],
                 }))
@@ -2756,8 +2803,15 @@ impl Service {
             }
             return self.end_hold_only("The hold is over and the code at pause or resume goes on. Resume again when it is done.").await;
         };
-        if st.on_hold() && matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
-            return self.end_hold_only(HOLD_ENDED_AT_TOOL_CHANGE).await;
+        if matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
+            if st.on_hold() {
+                return self.end_hold_only(HOLD_ENDED_AT_TOOL_CHANGE).await;
+            }
+            // The spindle is off and the tool is away: only the helper goes back.
+            if toolchange::puts_modes_back(self.tc_config().strategy) {
+                drop(pause_code);
+                return self.tc_continue(false).await;
+            }
         }
         let mut sent = Vec::new();
         let user_pause = st.job.state == JobState::Paused && matches!(st.job.pause_reason, Some(crate::state::PauseReason::User));
@@ -2824,12 +2878,14 @@ impl Service {
             }
             let feed = if m.feed > 0.0 { m.feed } else { 200.0 };
             preamble.push(format!("G1 Z{} F{}", fmt_num(pos[2]), fmt_num(feed)));
-            preamble.extend(m.to_gcode().into_iter().filter(|l| l.starts_with('G') && (l == "G20" || l == "G91" || l == "G90")));
-            if m.units == xsender_gcode::Units::Inch { preamble.push("G20".into()); }
+            preamble.extend(m.to_gcode().into_iter().filter(|l| l.starts_with('G') && (l == "G91" || l == "G90")));
         }
         if st.status.state != "Idle" {
             bail!("machine must be Idle (now {})", st.status.state);
         }
+        // Before anything goes out.
+        safety::check_program_text(&f.lines, start)?;
+        self.metric_modes().await?;
         for l in cfg.automations.on_start.lines() {
             let l = xsender_gcode::clean_line(l);
             if !l.is_empty() {
@@ -2930,25 +2986,18 @@ impl Service {
                 }
             }
         }
-        // A program in inches leaves the board in G20, so ask it now.
-        let reply = self.send("$G").await?;
-        let modes = reply.lines.join(" ").replace([':', ']'], " ");
-        let inch = match (has_word(&modes, "G20"), has_word(&modes, "G21")) {
-            (true, false) => true,
-            (false, true) => false,
-            _ => bail!("the machine did not say whether it works in mm or inches, so nothing was sent; try again when it rests"),
-        };
+        self.metric_modes().await?;
         let pre = if x.machine { "G53 " } else { "G90 " };
-        let mv = match x.feed { Some(f) => format!("G1 F{}", length_word(self.cap_feed(&st, f, [x.x.is_some(), x.y.is_some(), x.z.is_some(), false]), inch)), None => "G0".into() };
+        let mv = match x.feed { Some(f) => format!("G1 F{}", fmt_num(self.cap_feed(&st, f, [x.x.is_some(), x.y.is_some(), x.z.is_some(), false]))), None => "G0".into() };
         if x.x.is_some() || x.y.is_some() {
-            self.lift_to_safe(inch).await?;
+            self.lift_to_safe().await?;
             let mut l = format!("{pre}{mv}");
-            if let Some(v) = x.x { l.push_str(&format!(" X{}", length_word(v, inch))); }
-            if let Some(v) = x.y { l.push_str(&format!(" Y{}", length_word(v, inch))); }
+            if let Some(v) = x.x { l.push_str(&format!(" X{}", fmt_num(v))); }
+            if let Some(v) = x.y { l.push_str(&format!(" Y{}", fmt_num(v))); }
             self.send(&l).await?;
         }
         if let Some(z) = x.z {
-            self.send(&format!("{pre}{mv} Z{}", length_word(z, inch))).await?;
+            self.send(&format!("{pre}{mv} Z{}", fmt_num(z))).await?;
         }
         self.sync().await?;
         let st = self.inner.ctl.state();
@@ -3119,7 +3168,7 @@ impl Service {
         });
     }
 
-    /// A person's own line can unlock the board too.
+    /// A person's own line can unlock the board or change its settings too.
     async fn after_command(&self, line: &str) {
         let line = safety::board_text(line);
         // Classic Grbl says `ok` after a failed homing too. A state with a newer
@@ -3130,6 +3179,11 @@ impl Service {
         }
         if matches!(line.as_str(), "$X" | "$H") {
             self.unlocked().await;
+        }
+        if safety::changes_reports(&line)
+            && let Err(e) = self.send("$$").await
+        {
+            self.inner.ctl.emit(Event::Message { text: format!("The settings were not read again after `{line}`: {e:#}") });
         }
     }
 

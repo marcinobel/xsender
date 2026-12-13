@@ -65,18 +65,10 @@ fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str
 }
 
 impl App {
-    /// Settings › General: units, display, connection, backups.
+    /// Settings › General: display, connection, backups.
     pub(super) fn settings_general(&mut self, ui: &mut egui::Ui) {
         let c = self.cfg();
-        self.settings_group(ui, "Units", |me, ui| {
-            if me.row_shown(ui, "Units") {
-                field(ui, "Units", |ui| {
-                    let mut u = c["units"].as_str().unwrap_or("mm").to_string();
-                    if ui_kit::segmented(ui, &mut u, &[("mm".to_string(), "mm"), ("inch".to_string(), "inch")]) {
-                        me.cfg_set(json!({ "units": u }));
-                    }
-                });
-            }
+        self.settings_group(ui, "Position", |me, ui| {
             if me.row_shown(ui, "Decimals") {
                 field_id(ui, "Decimals", |ui, l| {
                     let mut d = c["dro_decimals"].as_u64().unwrap_or(3);

@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::config::{FirstTool, TcStrategy, ToolChangeConfig};
+use crate::state::PauseReason;
 
 /// State of the current (or last) tool change.
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
@@ -34,6 +35,36 @@ pub struct TcState {
     pub done: Vec<String>,
     /// First-tool choice when the setting is "prompt": "full" or "probe_only".
     pub first_choice: Option<String>,
+}
+
+const CHANGE_NOT_READY: &str = "the tool change is not ready, so xsender does not know how the job must go on; wait a moment and try again, or stop the job";
+
+/// Continue puts the modes of the job back with these strategies.
+pub(super) fn puts_modes_back(strategy: TcStrategy) -> bool {
+    match strategy {
+        TcStrategy::Standard | TcStrategy::Flexible | TcStrategy::FixedSensor => true,
+        TcStrategy::Ignore | TcStrategy::Pause | TcStrategy::Code => false,
+    }
+}
+
+/// The lines that put the modes of a `$G` answer back.
+fn modes_to_restore(modes: &str, reported_rpm: f64) -> Vec<String> {
+    let pick = |opts: &[&str]| modes.split_whitespace().find(|w| opts.contains(w));
+    let number = |letter: char| modes.split_whitespace().find_map(|w| w.strip_prefix(letter).and_then(|v| v.parse::<f64>().ok()));
+    let mut lines = vec![];
+    if let Some(mode) = pick(&["G93", "G94", "G95"]) {
+        // `$G` names whole numbers, so a small feed per turn reads 0: F0 would
+        // drop the feed the board still has.
+        let feed = number('F').filter(|f| *f > 0.0).map(|f| format!(" F{f}")).unwrap_or_default();
+        lines.push(format!("{mode}{feed}"));
+    }
+    lines.extend([pick(&["G21"]), pick(&["G90", "G91"])].into_iter().flatten().map(String::from));
+    if let Some(spindle) = pick(&["M3", "M4"]) {
+        // Reports name the speed after the override, which would count twice.
+        let rpm = number('S').filter(|s| *s > 0.0).unwrap_or(reported_rpm);
+        lines.push(format!("{spindle} S{}", fmt_num(rpm)));
+    }
+    lines
 }
 
 impl Service {
@@ -105,58 +136,98 @@ impl Service {
         })
     }
 
+    /// Waits until the machine rests. `None`: the job no longer waits at `here`.
+    async fn tc_rest(&self, here: &PauseReason) -> Result<Option<MachineState>> {
+        let waits = |s: &MachineState| s.job.state == JobState::Paused && s.job.pause_reason.as_ref() == Some(here);
+        // A person can hold the machine here for a while.
+        let st = self.inner.ctl.wait_for(HOLD_MAX, |s| s.is_idle() || !waits(s)).await.context("waiting for the machine to rest at the tool change")?;
+        Ok(waits(&st).then_some(st))
+    }
+
+    /// Does one part of the start of a tool change when the machine rests, and
+    /// again after a hold that came first or an answer that got lost. `None`:
+    /// the job no longer waits at `here`.
+    async fn tc_when_at_rest<T, F: Future<Output = Result<T>>>(&self, here: &PauseReason, part: impl Fn() -> F) -> Result<Option<T>> {
+        const TRIES: usize = 3;
+        let mut failed = 0;
+        while self.tc_rest(here).await?.is_some() {
+            match part().await {
+                Ok(v) => return Ok(Some(v)),
+                // No report shows the hold yet; the next rest comes after it.
+                Err(e) if e.to_string() == crate::controller::ON_HOLD => {}
+                Err(e) => {
+                    failed += 1;
+                    if failed == TRIES {
+                        return Err(e);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Ok(None)
+    }
+
     /// Called when a job pauses at an M6.
     pub(super) async fn tc_begin(&self, tool: u32, line: usize) -> Result<()> {
         let c = self.tc_config();
-        let ctl = &self.inner.ctl;
-        // A person can hold the machine here for a while.
-        let here = crate::state::PauseReason::ToolChange { tool, line };
-        let waits = |s: &crate::state::MachineState| s.job.state == JobState::Paused && s.job.pause_reason.as_ref() == Some(&here);
-        let st = ctl.wait_for(HOLD_MAX, |s| s.is_idle() || !waits(s)).await.context("waiting for the machine to rest at the tool change")?;
-        if !waits(&st) {
+        let here = PauseReason::ToolChange { tool, line };
+        // An older change that a stop ended can still look active.
+        self.inner.tc.lock().unwrap().active = false;
+        let Some(stopped) = self.tc_rest(&here).await? else {
             return Ok(()); // The job ended or went on: nothing to prepare.
-        }
+        };
         *self.inner.tool_change_code.lock().await = Default::default();
-        // Modes to restore when the job goes on.
-        let modal = st.modal.clone().unwrap_or_default();
-        let pick = |opts: &[&str]| modal.split_whitespace().find(|w| opts.contains(w)).map(|w| w.to_string());
-        let mut restore: Vec<String> = [pick(&["G20", "G21"]), pick(&["G90", "G91"]), pick(&["G93", "G94"])].into_iter().flatten().collect();
-        if let Some(sp) = pick(&["M3", "M4"]) {
-            let s = if st.status.spindle_rpm > 0.0 { st.status.spindle_rpm } else { modal.split_whitespace().find_map(|w| w.strip_prefix('S').and_then(|v| v.parse::<f64>().ok())).unwrap_or(0.0) };
-            restore.push(format!("{sp} S{}", fmt_num(s)));
-        }
-        if let Some(f) = modal.split_whitespace().find_map(|w| w.strip_prefix('F')) {
-            restore.push(format!("F{f}"));
-        }
+        let restore = match self.tc_when_at_rest(&here, || self.metric_modes()).await {
+            Ok(Some(modes)) => modes_to_restore(&modes, self.inner.ctl.state().status.spindle_rpm),
+            Ok(None) => return Ok(()),
+            // Continue puts the modes back, so without them it must refuse: it
+            // sees that this change is not active.
+            Err(e) if puts_modes_back(c.strategy) => {
+                self.tc_when_at_rest(&here, || self.send("M5")).await?;
+                return Err(e);
+            }
+            // Nothing is put back, and the plate is refused without the modes.
+            Err(_) => vec![],
+        };
         {
             let mut t = self.inner.tc.lock().unwrap();
-            t.active = true;
             t.tool = tool;
             t.line = line;
             t.count += 1;
-            t.resume_wpos = st.status.wpos;
+            t.resume_wpos = stopped.status.wpos;
             t.restore = restore;
             t.done.clear();
             t.first_choice = None;
         }
-        match c.strategy {
-            TcStrategy::Ignore | TcStrategy::Pause => {}
-            TcStrategy::Code => {
-                self.send_automation(&c.pre_code).await?;
-                if c.skip_dialog {
-                    self.send("G4 P1").await?;
-                    return self.tc_continue(false).await.map(|_| ());
-                }
-            }
-            TcStrategy::Standard | TcStrategy::Flexible => {
-                self.send("M5").await?;
-            }
-            TcStrategy::FixedSensor => {
-                self.send("M5").await?;
-                self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await?;
+        // No step and no Continue before the spindle stands and the tool is up.
+        if puts_modes_back(c.strategy) && self.tc_when_at_rest(&here, || self.send("M5")).await?.is_none() {
+            return Ok(());
+        }
+        if c.strategy == TcStrategy::FixedSensor && self.tc_when_at_rest(&here, || self.tc_safe_z(&c)).await?.is_none() {
+            return Ok(());
+        }
+        self.inner.tc.lock().unwrap().active = true;
+        if c.strategy == TcStrategy::Code {
+            self.send_automation(&c.pre_code).await?;
+            if c.skip_dialog {
+                self.send("G4 P1").await?;
+                return self.tc_continue(false).await.map(|_| ());
             }
         }
         Ok(())
+    }
+
+    async fn tc_safe_z(&self, c: &ToolChangeConfig) -> Result<()> {
+        self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await.map(drop)
+    }
+
+    /// Over the top: lift to the safe height, go sideways, then down.
+    async fn tc_travel(&self, c: &ToolChangeConfig, [x, y, z]: [f64; 3]) -> Result<()> {
+        self.send("G21 G90").await?;
+        self.tc_safe_z(c).await?;
+        self.send(&format!("G53 G0 X{} Y{}", fmt_num(x), fmt_num(y))).await?;
+        self.send(&format!("G53 G0 Z{}", fmt_num(z))).await?;
+        self.sync().await
     }
 
     fn tc_mark(&self, step: &str) {
@@ -190,7 +261,8 @@ impl Service {
     /// measured from the reported touch point, not from where the tool is.
     async fn tc_touch(&self, distance: f64) -> Result<(f64, f64)> {
         let pc = self.config().probe;
-        self.send("G91 G21").await?;
+        // G94: with G93 the feed would be a time, and the touch far too fast.
+        self.send("G91 G21 G94").await?;
         let m1 = self.tc_probe(format!("G38.2 Z-{} F{}", fmt_num(distance), fmt_num(pc.fast_feed))).await?;
         self.send("G90").await?;
         self.send(&format!("G53 G0 Z{}", fmt_num(m1[2] + pc.retract.max(1.0)))).await?;
@@ -227,25 +299,43 @@ impl Service {
     }
 
     async fn tc_to_sensor(&self, c: &ToolChangeConfig) -> Result<()> {
-        let [x, y, z] = c.sensor_position;
-        self.send("G90").await?;
-        self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await?;
-        self.send(&format!("G53 G0 X{} Y{}", fmt_num(x), fmt_num(y))).await?;
-        self.send(&format!("G53 G0 Z{}", fmt_num(z))).await?;
-        self.sync().await
+        self.tc_travel(c, c.sensor_position).await
     }
 
     async fn tc_lift(&self, c: &ToolChangeConfig, fixed: bool) -> Result<()> {
         self.send("G90").await?;
         if fixed {
-            self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await?;
+            self.tc_safe_z(c).await?;
         }
         self.sync().await
+    }
+
+    /// Why a step must not run at the tool change the job waits at, if any.
+    fn tc_step_allowed(&self, step: &str, strategy: TcStrategy) -> Result<()> {
+        let st = self.inner.ctl.state();
+        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(PauseReason::ToolChange { .. })) {
+            return Ok(());
+        }
+        let t = self.inner.tc.lock().unwrap();
+        if !t.active {
+            bail!(CHANGE_NOT_READY);
+        }
+        let changes: &[&str] = match step {
+            "manual_location" => &["G21", "G90"],
+            "probe_initial" | "probe_length" | "probe_new" | "probe_plate" => &["G21", "G90", "G94"],
+            _ => &[],
+        };
+        let has = |mode: &str| t.restore.iter().any(|l| l.split_whitespace().next() == Some(mode));
+        if !puts_modes_back(strategy) && !changes.iter().all(|mode| has(mode)) {
+            bail!("this step changes the modes of this job (G21, G90 or G94), and this tool change strategy does not put them back; set Z by hand instead (step `zero_here`)");
+        }
+        Ok(())
     }
 
     /// One step of the helper.
     pub(super) async fn tc_step(&self, step: &str) -> Result<Value> {
         let c = self.tc_config();
+        self.tc_step_allowed(step, c.strategy)?;
         let fixed = c.strategy == TcStrategy::FixedSensor;
         let pc = self.config().probe;
         let res: Result<Value> = async {
@@ -259,12 +349,7 @@ impl Service {
                     Ok(json!({ "changed": true }))
                 }
                 "manual_location" => {
-                    let [x, y, z] = c.manual_position;
-                    self.send("G90").await?;
-                    self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await?;
-                    self.send(&format!("G53 G0 X{} Y{}", fmt_num(x), fmt_num(y))).await?;
-                    self.send(&format!("G53 G0 Z{}", fmt_num(z))).await?;
-                    self.sync().await?;
+                    self.tc_travel(&c, c.manual_position).await?;
                     self.tc_mark(step);
                     Ok(json!({ "at": c.manual_position }))
                 }
@@ -320,11 +405,14 @@ impl Service {
         let c = self.tc_config();
         let t = self.inner.tc.lock().unwrap().clone();
         let st = self.inner.ctl.state();
-        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(crate::state::PauseReason::ToolChange { .. })) {
+        if st.job.state != JobState::Paused || !matches!(st.job.pause_reason, Some(PauseReason::ToolChange { .. })) {
             bail!("no job is waiting at a tool change");
         }
         if st.on_hold() {
             return self.end_hold_only(HOLD_ENDED_AT_TOOL_CHANGE).await;
+        }
+        if !t.active {
+            bail!(CHANGE_NOT_READY);
         }
         let needs = match c.strategy {
             TcStrategy::Standard => Some("set_z"),
@@ -344,11 +432,11 @@ impl Service {
         if c.strategy == TcStrategy::Code {
             sent = self.run_once(&mut run, &c.post_code).await?;
         }
-        if matches!(c.strategy, TcStrategy::Standard | TcStrategy::Flexible | TcStrategy::FixedSensor) {
+        if puts_modes_back(c.strategy) {
             let [x, y, z] = t.resume_wpos;
             self.send("G21 G90").await?;
             if c.strategy == TcStrategy::FixedSensor {
-                self.send(&format!("G53 G0 Z{}", fmt_num(c.safe_z))).await?;
+                self.tc_safe_z(&c).await?;
             } else {
                 // Lift to the higher of the resume height and 10 mm above here.
                 let here = self.inner.ctl.state().status.wpos[2];

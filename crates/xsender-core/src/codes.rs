@@ -102,7 +102,7 @@ const SETTINGS: &[(u32, &str, &str, &str)] = &[
     (10, "Status report options", "mask", "What the status report includes."),
     (11, "Junction deviation", "mm", "Cornering speed tuning."),
     (12, "Arc tolerance", "mm", "How finely arcs are split."),
-    (13, "Report in inches", "bool", "Report positions in inches."),
+    (13, "Report in inches", "bool", "Report positions in inches. xsender works in mm only: keep it 0."),
     (20, "Soft limits enable", "bool", "Reject moves outside machine travel. Needs homing."),
     (21, "Hard limits enable", "bool", "Stop immediately when a limit switch triggers."),
     (22, "Homing cycle enable", "bool/mask", "Enables the homing cycle."),

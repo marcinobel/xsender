@@ -64,13 +64,11 @@ fn surfacing_field_errors_block_make_and_warnings_do_not() {
 }
 
 #[test]
-fn surfacing_shows_inches_and_stepover_in_percent() {
+fn surfacing_shows_mm_and_stepover_in_percent() {
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
-    patch_config(&mut h, json!({ "units": "inch" }));
     let w = h.get_by_role_and_label(Role::SpinButton, "Width (X)");
-    assert!(w.value().unwrap_or_default().ends_with(" in"), "{:?}", w.value());
-    // 1 inch is stored as 25.4 mm.
-    w.set_value_accesskit(1.0);
+    assert!(w.value().unwrap_or_default().ends_with(" mm"), "{:?}", w.value());
+    w.set_value_accesskit(25.0);
     h.run_steps(2);
     // Stepover 0.4 of the bit reads 40 %, and 50 % is stored as 0.5.
     assert!(h.get_by_role_and_label(Role::SpinButton, "Step over").value().unwrap_or_default().starts_with("40"));
@@ -79,7 +77,7 @@ fn surfacing_shows_inches_and_stepover_in_percent() {
     h.get_by_label("Preview").click();
     h.run_steps(2);
     let a = last(&h, "surfacing_generate");
-    assert!((a["width"].as_f64().unwrap() - 25.4).abs() < 1e-9, "{a}");
+    assert!((a["width"].as_f64().unwrap() - 25.0).abs() < 1e-9, "{a}");
     assert!((a["stepover"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{a}");
 }
 

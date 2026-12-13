@@ -411,19 +411,6 @@ async fn goto_lifts_first_on_a_machine_without_homing() {
     assert_eq!(b.ran()[..2], ["G90 G0 Z10".to_string(), "G90 G0 X-50 Y-50".to_string()]);
 }
 
-/// A program in inches leaves the board in G20.
-#[tokio::test]
-async fn goto_speaks_inches_to_a_board_in_inch_mode() {
-    let _turn = TURN.lock().await;
-    let (b, svc) = connected().await;
-    op(&svc, "home", json!({})).await.unwrap();
-    op(&svc, "console_send", json!({ "line": "G20" })).await.unwrap();
-    b.clear();
-    op(&svc, "goto", json!({ "x": -50.8, "z": -25.4 })).await.unwrap();
-    assert_eq!(b.ran()[..3], ["G53 G0 Z-0.3937".to_string(), "G90 G0 X-2".into(), "G90 G0 Z-1".into()]);
-    assert!(b.i.lock().unwrap().inch, "the mode of the board stays");
-}
-
 #[tokio::test]
 async fn goto_refuses_when_the_board_does_not_tell_its_units() {
     let _turn = TURN.lock().await;
@@ -434,18 +421,6 @@ async fn goto_refuses_when_the_board_does_not_tell_its_units() {
     let r = op(&svc, "goto", json!({ "z": -1 })).await;
     assert!(r.as_ref().is_err_and(|e| e.contains("mm or inches")), "{r:?}; ran {:?}", b.ran());
     assert!(b.ran().is_empty(), "{:?}", b.ran());
-}
-
-#[tokio::test]
-async fn the_lift_without_homing_speaks_inches_too() {
-    let _turn = TURN.lock().await;
-    let (b, svc) = (Board::start().await, service().await);
-    b.i.lock().unwrap().homing_on = false;
-    call(&svc, "connect", json!({ "tcp": b.address })).await;
-    op(&svc, "console_send", json!({ "line": "G20" })).await.unwrap();
-    b.clear();
-    op(&svc, "goto", json!({ "x": -50.8 })).await.unwrap();
-    assert_eq!(b.ran()[..2], ["G90 G0 Z0.3937".to_string(), "G90 G0 X-2".into()]);
 }
 
 // ---- A new link to a machine that does not rest (danger 22, and 8)

@@ -42,7 +42,8 @@ its own slow call still runs.
 Harm 1–4 (4 = serious injury or fire), chance 1–4, notice 1–3 (3 = no warning).
 "Fixed" means: guarded by tests in `stop_ends_work.rs` (branch
 `feature/no-motion-after-stop`), or in `lost_link.rs`, `daemon_end.rs` and
-`ui_daemon_link.rs` (branch `feature/lost-link`). The map above shows the state
+`ui_daemon_link.rs` (branch `feature/lost-link`), or in `tool_change_modes.rs`
+(branch `feature/inch-tool-change`). The map above shows the state
 before that.
 
 The order is their product, then harm. "Yours" = the owner's normal set-up.
@@ -59,7 +60,7 @@ The order is their product, then harm. "Yours" = the owner's normal set-up.
 | 9 | **Fixed.** After a lost link the "home again" warning is gone, and Go to moves sideways without a lift when not homed | 3 | 3 | 2 | yes | 2 tests | Keep the warning until homing; refuse or warn |
 | 14 | Stop jog in a job deletes program lines | 3 | 2 | 3 | no (H) | simulator | Do not send it in a job |
 | 19 | A cancelled agent call or Ctrl+C does not stop a macro | 3 | 3 | 2 | yes | partly | End the sequence when the caller is gone |
-| 23 | Continue after a tool change uses old settings: wrong unit, spindle off | 3 | 3 | 2 | no | test | Ask the board for its modes at the tool change |
+| 23 | **Fixed.** Continue after a tool change uses old settings: wrong unit, spindle off | 3 | 3 | 2 | no | test | `hazards.md` H65: it asks the board for its modes at the tool change |
 | 26 | **Fixed.** A move sent in Hold is reported as failed, and runs after Resume | 3 | 2 | 3 | yes | test | Refuse it in Hold |
 | 29 | A hand move with the laser on leaves the beam on | 4 | 2 | 2 | with laser | partly | Refuse it, or send M5 first |
 | 34 | A stop runs the board's start-up lines (`$N0`, `$N1`), which can start the spindle | 4 | 1 | 3 | only if set | simulator | Read and warn |

@@ -344,8 +344,6 @@ pub struct App {
     /// When the probe preview started its loop (window time), or `None` when
     /// it rests on the numbered steps.
     probe_play_from: Option<f64>,
-    /// A `set_position` waiting for the controller's units.
-    set_pos_pending: Option<control::PendingSetPos>,
     /// This frame's xsender settings (see `cfg`).
     frame_cfg: Arc<Value>,
     /// Until when a text box counts as just used: plain and Shift letter
@@ -549,7 +547,6 @@ impl App {
             frame_machine: None,
             probe_corner_synced: false,
             probe_play_from: Some(0.0),
-            set_pos_pending: None,
             frame_cfg: Arc::new(Value::Null),
             typed_until: None,
             typed_told: None,
@@ -704,7 +701,6 @@ impl eframe::App for App {
         self.track_accessories(&machine);
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
-        self.track_set_position(&ctx, &machine);
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);

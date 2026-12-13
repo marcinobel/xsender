@@ -27,6 +27,7 @@ fn line_counts_and_bounds_match_gsender() {
     assert!(oracle.len() >= 80, "oracle covers {} files", oracle.len());
 
     let mut bad = Vec::new();
+    let mut inch_files = 0;
     for (name, g) in &oracle {
         let bytes = std::fs::read(examples.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let text = String::from_utf8_lossy(&bytes);
@@ -37,6 +38,10 @@ fn line_counts_and_bounds_match_gsender() {
             bad.push(format!("{name}: lines xsender {} gSender {total}", i.total_lines));
         }
         let b = &i.gsender_bbox;
+        // xsender refuses a program in inches and reads its numbers as they are;
+        // gSender turns them into mm. The shape must still be the same.
+        let scale = if i.inches_at.is_some() { 25.4 } else { 1.0 };
+        inch_files += usize::from(i.inches_at.is_some());
         if GSENDER_MISREADS_SPACED_WORDS.contains(&name.as_str()) {
             assert_eq!(g["bbox"]["max"]["x"].as_f64(), Some(0.0), "{name}: gSender now reads it; remove the exception");
             assert!(text.contains("G00 Z 5.0000"), "{name}: spaced words expected");
@@ -46,11 +51,12 @@ fn line_counts_and_bounds_match_gsender() {
         for (k, ax) in ["x", "y", "z"].iter().enumerate() {
             let gmin = g["bbox"]["min"][ax].as_f64().unwrap();
             let gmax = g["bbox"]["max"][ax].as_f64().unwrap();
-            if (b.min[k] - gmin).abs() > TOL || (b.max[k] - gmax).abs() > TOL {
+            if (b.min[k] * scale - gmin).abs() > TOL || (b.max[k] * scale - gmax).abs() > TOL {
                 bad.push(format!("{name}: {ax} xsender [{:.4}, {:.4}] gSender [{gmin:.4}, {gmax:.4}]", b.min[k], b.max[k]));
             }
         }
     }
     eprintln!("compared {} files with gSender", oracle.len());
+    assert_eq!(inch_files, 11, "programs in inches among the examples");
     assert!(bad.is_empty(), "{} differences:\n{}", bad.len(), bad.join("\n"));
 }

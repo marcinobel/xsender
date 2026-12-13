@@ -231,6 +231,16 @@ pub fn hidden_command(line: &str) -> Option<String> {
     Some(if matches!(bad, '\n' | '\r') { "a line break".into() } else { format!("the character {bad:?}") })
 }
 
+/// Refuses a program with a [`hidden_command`] in a line from `start` (1-based) on.
+pub fn check_program_text(lines: &[String], start: usize) -> anyhow::Result<()> {
+    for (i, raw) in lines.iter().enumerate().skip(start - 1) {
+        if let Some(bad) = hidden_command(&xsender_gcode::clean_line(raw)) {
+            anyhow::bail!("the job did not start, because {bad} in line {} would act as a command of its own; remove it", i + 1);
+        }
+    }
+    Ok(())
+}
+
 /// The line as the board reads it: capital letters, no spaces, no `/`, no
 /// comments. A comment ends at the first `)`, whatever came before it.
 pub fn board_text(line: &str) -> String {
@@ -246,6 +256,41 @@ pub fn board_text(line: &str) -> String {
         }
     }
     out
+}
+
+/// `$13`: the board reports in inches.
+pub const REPORT_INCHES: u32 = 13;
+
+/// Number and value of a setting line such as `$13=0`. Boards read the number
+/// as a decimal, so `$013=0` is the same setting.
+fn setting_written(text: &str) -> Option<(u32, &str)> {
+    let (number, value) = text.strip_prefix('$')?.split_once('=')?;
+    number.parse::<f64>().ok().map(|n| (n as u32, value))
+}
+
+/// The line can change how the board reports: `$13=` or `$RST=`.
+pub fn changes_reports(line: &str) -> bool {
+    let text = board_text(line);
+    text.starts_with("$RST=") || setting_written(&text).is_some_and(|(number, _)| number == REPORT_INCHES)
+}
+
+/// The line has a length or a feed and leaves their units to the mode of the board.
+pub fn needs_units(line: &str) -> bool {
+    let text = board_text(line);
+    let code = if text.starts_with('$') { text.strip_prefix("$J=").unwrap_or("") } else { &text };
+    // Only the letter counts: grblHAL also takes a parameter as the value (`X#5221`).
+    code.contains(['X', 'Y', 'Z', 'I', 'J', 'K', 'R', 'F']) && !xsender_gcode::parse_line(code).has_code('G', 21.0)
+}
+
+/// The line would switch the board to inches: G20, also in a jog or a start
+/// line (`$N0=`), or reports in inches (`$13`).
+pub fn asks_for_inches(line: &str) -> bool {
+    let text = board_text(line);
+    if let Some((REPORT_INCHES, value)) = setting_written(&text) {
+        return value.parse::<f64>() != Ok(0.0);
+    }
+    let code = if text.starts_with('$') { text.split_once('=').map_or("", |(_, code)| code) } else { &text };
+    xsender_gcode::parse_line(code).has_code('G', 20.0)
 }
 
 /// Lines of older work that may still go out after a stop: questions and

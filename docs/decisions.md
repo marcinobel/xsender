@@ -5,6 +5,7 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-13 | Metric only: inch support is removed and will not come back. xsender shows and sends millimetres only. It refuses programs and commands in inches (G20) and does not move a machine that reports in inches (`$13=1`). If xsender ever shows a temperature, it is in Celsius only. |
 | 2026-12-13 | Go-to refuses to move sideways when the machine is not homed (it does not only warn). A board can forget its homing when the travel settings change, so home again after that. A machine without homing (`$22=0`) lifts to the safe height first instead (`docs/hazards.md` H4). |
 | 2026-12-12 | After a review the reviewer checks the fixes, and checks again until no serious finding is left (`SDLC.md`, Reviews). |
 | 2026-12-12 | Reviews are part of every change, and their types depend on what the change touches (`SDLC.md`, Reviews). In this project that goes ahead of any general rule that says to review only when asked. |
