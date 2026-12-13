@@ -70,8 +70,8 @@ tests in `parity_ttc450.rs`):
 - `[OPT:VMPH,63,511]`: three fields, as classic Grbl.
 
 Not yet checked on the real machine: rotary mode, a full 360° turn, probing,
-running a job, and Stop job (at rest, while cutting and while homing; hazard
-H25).
+running a job, and Stop, with and without a job (at rest, in a hand move, while
+cutting and while homing; hazard H25).
 
 ## Real-machine sessions
 

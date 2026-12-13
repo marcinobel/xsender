@@ -155,6 +155,14 @@ pub struct MachineState {
     /// Firmware `$n=value` settings.
     pub settings: BTreeMap<u32, String>,
     pub job: JobStatus,
+    /// A stop waits for the machine to come to rest; nothing new starts.
+    #[serde(default)]
+    pub stopping: bool,
+}
+
+/// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
+pub fn is_wcs(w: &str) -> bool {
+    matches!(w, "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3")
 }
 
 impl MachineState {
@@ -167,6 +175,10 @@ impl MachineState {
             None if self.status.a.is_some() => "XYZA".into(),
             None => "XYZ".into(),
         }
+    }
+    /// Active work offset (G54..G59.3) from the last `$G`.
+    pub fn active_wcs(&self) -> Option<String> {
+        self.modal.as_deref()?.split_whitespace().find(|w| is_wcs(w)).map(String::from)
     }
     pub fn setting_f64(&self, n: u32) -> Option<f64> {
         self.settings.get(&n).and_then(|v| v.trim().parse().ok())

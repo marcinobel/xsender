@@ -19,6 +19,7 @@ pub mod protocol;
 pub mod rpc;
 pub mod state;
 mod status_polls;
+mod stop;
 pub mod transport;
 
 pub mod sim;

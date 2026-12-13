@@ -495,6 +495,7 @@ impl App {
         };
         match m.job.state {
             JobState::Stopping => self.refuse("The job is stopping"),
+            _ if m.stopping => self.refuse("The machine is stopping"),
             JobState::Paused if gate::moving(m) => self.refuse(WAIT_FOR_STOP),
             JobState::Paused => self.resume_key(m),
             _ if self.toggle_resumes(m) => self.resume_key(m),
