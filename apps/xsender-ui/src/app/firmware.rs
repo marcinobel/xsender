@@ -13,7 +13,10 @@ use crate::theme::{section, space, Tone, T};
 use egui::{vec2, Align, Layout, RichText};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use xsender_core::state::{ConnState, MachineState};
+use xsender_core::Target;
 
 /// Firmware settings grid: the `$key` column and the value column (a field
 /// with the unit inside it); the name takes the width between them.
@@ -22,19 +25,87 @@ const SETTING_VALUE_W: f32 = 120.0;
 /// Narrowest number part of a value field.
 const SETTING_NUMBER_MIN_W: f32 = 36.0;
 
-/// Shared slot set when the snapshot a [`GuardedWrite`] waits for is saved.
-const SNAPSHOT_SAVED: &str = "fw_guard_snapshot_saved";
+/// How long a guarded write waits for its snapshot. Reading every setting
+/// takes a second or two; much longer means the answer is lost.
+const GUARD_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// The settings page a guarded write belongs to.
+const FIRMWARE_PAGE: &str = "Firmware";
 
 /// A firmware write that changes many settings at once (restore defaults,
 /// import). It is sent only after a new settings snapshot is saved, so each
 /// setting it changes shows "changed" with a Reset back to the old value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct GuardedWrite {
     pub op: &'static str,
     pub args: Value,
     /// Said, with the reason, when it is not sent ("Firmware defaults not
     /// restored").
     pub not_done: &'static str,
+    /// When the person asked for it.
+    started: Instant,
+    /// The machine link it was asked for.
+    target: Option<Target>,
+    /// The answer to this write's own snapshot call.
+    answer: Arc<Mutex<SnapshotAnswer>>,
+}
+
+/// Where the snapshot a [`GuardedWrite`] waits for is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SnapshotAnswer {
+    Waiting,
+    Saved,
+    Failed,
+}
+
+impl GuardedWrite {
+    pub(super) fn new(op: &'static str, args: Value, not_done: &'static str, target: Option<Target>) -> GuardedWrite {
+        GuardedWrite { op, args, not_done, started: Instant::now(), target, answer: Arc::new(Mutex::new(SnapshotAnswer::Waiting)) }
+    }
+
+    /// What to do now. `page_open`: the Firmware page is still the one
+    /// shown; `target`: the link now; `write`: may the firmware be written.
+    fn step(&self, page_open: bool, target: Option<&Target>, now: Instant, write: &gate::Gate) -> GuardStep {
+        if let Some(why) = self.abandoned(page_open, target, now) {
+            return GuardStep::Drop(format!("{}: {why}", self.not_done));
+        }
+        let answer = *self.answer.lock().unwrap();
+        guard_step(self.not_done, answer == SnapshotAnswer::Saved, answer == SnapshotAnswer::Waiting, write)
+    }
+
+    /// Why the write no longer belongs to what the person sees: it was asked
+    /// for on the Firmware page, for this link, a moment ago.
+    fn abandoned(&self, page_open: bool, target: Option<&Target>, now: Instant) -> Option<&'static str> {
+        if !page_open {
+            Some("the Firmware page was closed before it was sent.")
+        } else if target != self.target.as_ref() {
+            Some("the machine link changed.")
+        } else if now.saturating_duration_since(self.started) > GUARD_TIME_LIMIT {
+            Some("the snapshot of the settings took too long.")
+        } else {
+            None
+        }
+    }
+}
+
+/// Hands the snapshot's answer to its [`GuardedWrite`]. The backend runs the
+/// answer closure only on success and drops it, unrun, when the call fails;
+/// so a drop while still waiting means the snapshot failed.
+struct AnswerOnDrop(Arc<Mutex<SnapshotAnswer>>);
+
+impl AnswerOnDrop {
+    fn saved(self) {
+        *self.0.lock().unwrap() = SnapshotAnswer::Saved;
+    }
+}
+
+impl Drop for AnswerOnDrop {
+    fn drop(&mut self) {
+        let mut a = self.0.lock().unwrap();
+        if *a == SnapshotAnswer::Waiting {
+            *a = SnapshotAnswer::Failed;
+        }
+    }
 }
 
 /// What to do with a [`GuardedWrite`] this frame.
@@ -90,30 +161,28 @@ pub fn set_bit(value: u64, bit: usize, on: bool) -> u64 {
 }
 
 impl App {
-    /// Starts `w`: asks for a snapshot first; [`Self::guarded_write_tick`]
-    /// sends `w` once it is saved.
-    pub(super) fn start_guarded_write(&mut self, w: GuardedWrite) {
-        self.be.shared.lock().unwrap().slots.remove(SNAPSHOT_SAVED);
+    /// Starts a guarded write of `op`: asks for a snapshot first;
+    /// [`Self::guarded_write_tick`] sends it once that is saved.
+    pub(super) fn start_guarded_write(&mut self, op: &'static str, args: Value, not_done: &'static str) {
+        let target = self.frame_machine.as_ref().and_then(|m| m.connection.target.clone());
+        let w = GuardedWrite::new(op, args, not_done, target);
+        let answer = AnswerOnDrop(w.answer.clone());
         self.fw_guarded = Some(w);
-        self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
-            s.slots.insert(SNAPSHOT_SAVED.into(), json!(true));
-        }));
+        self.be.call_then("settings_snapshot", json!({}), None, Some(move |_: &mut Shared, _: &Value| answer.saved()));
     }
 
     /// Sends, keeps or drops the guarded write that waits for its snapshot.
-    pub(super) fn guarded_write_tick(&mut self, m: &MachineState) {
-        let Some(w) = self.fw_guarded.clone() else { return };
-        // Both read under one lock: the answer sets one and clears the other.
-        let (saved, waiting) = {
-            let s = self.be.shared.lock().unwrap();
-            (s.slots.contains_key(SNAPSHOT_SAVED), s.busy.contains_key("settings_snapshot"))
-        };
-        let step = guard_step(w.not_done, saved, waiting, &gate::machine_quiet(m));
+    /// Runs every frame, whatever page is shown, so a write is never sent
+    /// long after the person asked for it.
+    pub(super) fn guarded_write_tick(&mut self, m: Option<&MachineState>) {
+        let Some(w) = &self.fw_guarded else { return };
+        let page_open = self.tab == Tab::Settings && self.settings_page == FIRMWARE_PAGE;
+        let write = m.map(gate::machine_quiet).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+        let step = w.step(page_open, m.and_then(|m| m.connection.target.as_ref()), Instant::now(), &write);
         if step == GuardStep::Wait {
             return;
         }
-        self.fw_guarded = None;
-        self.be.shared.lock().unwrap().slots.remove(SNAPSHOT_SAVED);
+        let Some(w) = self.fw_guarded.take() else { return };
         match step {
             GuardStep::Send => self.be.call_then(w.op, w.args, None, Some(|s: &mut Shared, _: &Value| {
                 s.slots.remove("settings");
@@ -139,7 +208,6 @@ impl App {
     }
 
     pub(super) fn settings_firmware(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        self.guarded_write_tick(m);
         self.backup_schedule(ui);
         let connected = m.connection.state == ConnState::Connected;
         if !connected {
@@ -171,7 +239,7 @@ impl App {
             if gated_btn(ui, "Import…", &write).clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file()
             {
-                self.start_guarded_write(GuardedWrite { op: "settings_import", args: json!({ "path": p.to_string_lossy() }), not_done: "Firmware settings not imported" });
+                self.start_guarded_write("settings_import", json!({ "path": p.to_string_lossy() }), "Firmware settings not imported");
             }
             if btn(ui, "New snapshot", true) {
                 self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
@@ -270,7 +338,7 @@ impl App {
             ui.add_space(space::S);
             if write.explain(ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, write.allowed())).clicked() {
                 self.confirm_fw_reset = false;
-                self.start_guarded_write(GuardedWrite { op: "settings_restore_defaults", args: json!({}), not_done: "Firmware defaults not restored" });
+                self.start_guarded_write("settings_restore_defaults", json!({}), "Firmware defaults not restored");
             }
         });
     }
@@ -583,8 +651,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{guard_step, GuardStep};
+    use super::{guard_step, GuardStep, GuardedWrite, SnapshotAnswer};
     use crate::app::gate::Gate;
+    use crate::app::{App, Tab};
+    use crate::backend::Backend;
+    use egui_kittest::Harness;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    use xsender_core::state::{ConnState, MachineState};
+    use xsender_core::Target;
 
     const NOT_DONE: &str = "Firmware defaults not restored";
 
@@ -605,5 +680,141 @@ mod tests {
     fn guarded_write_dropped_when_the_machine_is_no_longer_quiet() {
         let busy = Gate::closed("A job is running");
         assert_eq!(guard_step(NOT_DONE, true, false, &busy), GuardStep::Drop("Firmware defaults not restored: A job is running".into()));
+    }
+
+    // ------------------------------------------------------------------
+    // Review R1-S2 / R4-m4 (plan F3, X4): a restore or import that waits
+    // for its snapshot is decided every frame, wherever the window is, and
+    // it never waits for long or for another machine.
+
+    const LINK: &str = "127.0.0.1:23";
+
+    fn machine_on(address: &str) -> MachineState {
+        let mut m = MachineState::default();
+        m.connection.state = ConnState::Connected;
+        m.connection.target = Some(Target::Tcp { address: address.into() });
+        m.status.state = "Idle".into();
+        m
+    }
+
+    fn status_of(m: &MachineState) -> serde_json::Value {
+        json!({ "machine": m, "file": null, "zeroed_since_home": [false, false, false], "approvals": [], "policy": {} })
+    }
+
+    /// The window on Settings › Firmware, linked to `LINK`.
+    fn firmware_page() -> Harness<'static, App> {
+        let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_eframe(|cc| {
+            let be = Backend::offline(cc.egui_ctx.clone());
+            {
+                let mut s = be.shared.lock().unwrap();
+                s.status = Some(status_of(&machine_on(LINK)));
+                let cfg = serde_json::to_value(xsender_core::config::Config::default()).unwrap();
+                s.slots.insert("config".into(), cfg.clone());
+                s.slots.insert("canned:config_get".into(), cfg);
+                s.slots.insert("settings".into(), json!([]));
+            }
+            let mut app = App::with_backend(&cc.egui_ctx, be, Tab::Settings, None);
+            app.settings_page = "Firmware";
+            app
+        });
+        h.run_steps(3);
+        h
+    }
+
+    /// A restore defaults that waits for its snapshot, as after the click.
+    fn waiting_restore(h: &mut Harness<'static, App>) -> std::sync::Arc<std::sync::Mutex<SnapshotAnswer>> {
+        let w = GuardedWrite::new("settings_restore_defaults", json!({}), NOT_DONE, Some(Target::Tcp { address: LINK.into() }));
+        let answer = w.answer.clone();
+        h.state_mut().fw_guarded = Some(w);
+        answer
+    }
+
+    fn sent(h: &Harness<'static, App>) -> usize {
+        h.state().be.shared.lock().unwrap().recorded.iter().filter(|(o, _)| o == "settings_restore_defaults").count()
+    }
+
+    fn toasts(h: &Harness<'static, App>) -> Vec<String> {
+        h.state().be.shared.lock().unwrap().toasts.iter().map(|t| t.text.clone()).collect()
+    }
+
+    #[test]
+    fn guarded_write_waits_while_its_snapshot_is_on_its_way() {
+        let mut h = firmware_page();
+        waiting_restore(&mut h);
+        h.run_steps(4);
+        assert!(h.state().fw_guarded.is_some(), "still waiting; toasts: {:?}", toasts(&h));
+        assert_eq!(sent(&h), 0);
+        assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
+    }
+
+    #[test]
+    fn guarded_write_sent_once_when_its_snapshot_is_saved() {
+        let mut h = firmware_page();
+        let answer = waiting_restore(&mut h);
+        h.run_steps(2);
+        *answer.lock().unwrap() = SnapshotAnswer::Saved;
+        h.run_steps(4);
+        assert_eq!(sent(&h), 1, "toasts: {:?}", toasts(&h));
+        assert!(h.state().fw_guarded.is_none());
+    }
+
+    /// The person left the Firmware page while the snapshot was taken: the
+    /// write is dropped at once, with a message, and a late answer sends
+    /// nothing – not hours later on the next visit (R1-S2).
+    #[test]
+    fn guarded_write_dropped_when_the_firmware_page_is_left() {
+        let mut h = firmware_page();
+        let answer = waiting_restore(&mut h);
+        h.state_mut().tab = Tab::Control;
+        h.run_steps(2);
+        assert!(toasts(&h).contains(&format!("{NOT_DONE}: the Firmware page was closed before it was sent.")), "{:?}", toasts(&h));
+        assert!(h.state().fw_guarded.is_none(), "dropped");
+        *answer.lock().unwrap() = SnapshotAnswer::Saved;
+        h.state_mut().tab = Tab::Settings;
+        h.run_steps(4);
+        assert_eq!(sent(&h), 0, "a late answer sends nothing");
+    }
+
+    #[test]
+    fn guarded_write_dropped_when_the_snapshot_takes_too_long() {
+        let mut h = firmware_page();
+        waiting_restore(&mut h);
+        let long_ago = Instant::now().checked_sub(super::GUARD_TIME_LIMIT + Duration::from_secs(1)).expect("the clock runs longer than the limit");
+        h.state_mut().fw_guarded.as_mut().unwrap().started = long_ago;
+        h.run_steps(2);
+        assert!(toasts(&h).contains(&format!("{NOT_DONE}: the snapshot of the settings took too long.")), "{:?}", toasts(&h));
+        assert!(h.state().fw_guarded.is_none());
+        assert_eq!(sent(&h), 0);
+    }
+
+    /// The window was linked to another machine meanwhile: its settings
+    /// were never snapshotted, so nothing is written to it.
+    #[test]
+    fn guarded_write_dropped_when_the_link_target_changes() {
+        let mut h = firmware_page();
+        let answer = waiting_restore(&mut h);
+        h.run_steps(2);
+        h.state().be.shared.lock().unwrap().status = Some(status_of(&machine_on("10.0.0.9:23")));
+        *answer.lock().unwrap() = SnapshotAnswer::Saved;
+        h.run_steps(3);
+        assert!(toasts(&h).contains(&format!("{NOT_DONE}: the machine link changed.")), "{:?}", toasts(&h));
+        assert_eq!(sent(&h), 0);
+    }
+
+    /// Each write waits for its own snapshot: the late answer of an earlier,
+    /// dropped one does not send the next (R1-S2: own slot).
+    #[test]
+    fn answer_of_an_earlier_write_does_not_send_the_next() {
+        let mut h = firmware_page();
+        let first = waiting_restore(&mut h);
+        h.state_mut().tab = Tab::Control;
+        h.run_steps(2);
+        h.state_mut().tab = Tab::Settings;
+        h.run_steps(2);
+        waiting_restore(&mut h);
+        *first.lock().unwrap() = SnapshotAnswer::Saved;
+        h.run_steps(4);
+        assert_eq!(sent(&h), 0, "toasts: {:?}", toasts(&h));
+        assert!(h.state().fw_guarded.is_some(), "the second still waits for its own snapshot");
     }
 }
