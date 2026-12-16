@@ -463,6 +463,8 @@ fn calibrate_in(helper: &str, size: (f32, f32), cfg: Value) -> H {
     let mut m = placed("Idle");
     m.settings.insert(100, "800".into());
     let mut h = win(Tab::Tools, with_star(&m), size, cfg);
+    // A helper move counts only when its jog answers (F2).
+    slot(&h, "canned:jog", json!({ "moved": true, "clamped_to_limits": false }));
     h.state_mut().open_page("Calibrate");
     h.run_steps(3);
     click(&mut h, helper);

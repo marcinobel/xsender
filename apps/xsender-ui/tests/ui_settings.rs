@@ -232,6 +232,12 @@ fn movement_tuning_helper() {
     h.get_by_label("Helper jog X+").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 1.0 }));
+    // A helper move counts once its jog answered, and waits for a status
+    // report newer than the last jog's answer (fix card F2).
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
+    let mut later = mid_travel();
+    later.status.seq = 1;
+    set_status(&mut h, status(&later));
     h.get_by_label("Move X+ 100 mm").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 100.0 }));
@@ -258,9 +264,15 @@ fn xy_squaring_helper() {
     h.get_by_label("XY squaring…").click();
     h.run_steps(2);
     h.get_by_label("Mark point 1 now.");
+    // A corner counts once its jog answered; the next waits for a newer
+    // status report (fix card F2).
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
     h.get_by_label("Move to point 2").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 }));
+    let mut later = mid_travel();
+    later.status.seq = 1;
+    set_status(&mut h, status(&later));
     h.get_by_label("Move to point 3").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "x": 0.0, "y": 100.0, "feed": 1500.0 }));
