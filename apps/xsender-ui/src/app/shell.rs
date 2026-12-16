@@ -297,7 +297,7 @@ impl App {
             0.0
         };
         let badge = connected.filter(|m| m.status.accessories.spindle_cw || m.status.accessories.spindle_ccw).map_or(0.0, |m| {
-            text_w(ui, RichText::new(spindle_badge_text(m)).small().strong(), egui::TextStyle::Small) + 2.0 * space::S + gap
+            ui_kit::badge_width(ui, &spindle_badge_text(m)) + gap
         });
         let full: f32 = chips.iter().map(|c| chip_w(ui, &c.text) + gap).sum();
         let folded = if chips.len() > 1 { chip_w(ui, &fold_text(chips.len())) + gap } else { full };
