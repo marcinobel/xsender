@@ -142,7 +142,7 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/ui-audit-2026-12-16.md`](docs/ui-audit-2026-12-16.md) | Full UI audit from the `scripts/ui-tour.sh` shots, compared with other senders: ranked changes, information hierarchy, open owner decisions |
 | [`docs/ui-plan-2026-12-16.md`](docs/ui-plan-2026-12-16.md) | Plan to fix every audit finding with parallel worker agents (file-exclusive streams), then a fresh review swarm |
-| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` on the simulator. For every tab and page, and the dialogs, menus and machine states listed in `apps/xsender-ui/tests/ui_tour.rs` (about 150 shots, made-up data, no simulator, about 40 s), run `scripts/ui-tour.sh` (writes `target/ui-tour/`) |
+| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` on the simulator. For every tab and page, and the dialogs, menus and machine states listed in `apps/xsender-ui/tests/ui_tour.rs` (about 170 shots, made-up data, no simulator, about 40 s), run `scripts/ui-tour.sh` (writes `target/ui-tour/`) |
 
 ## License
 
