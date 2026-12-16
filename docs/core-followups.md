@@ -142,6 +142,14 @@ Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
 
 ## Weak spots in tests and tooling
 
+- **`sim_controller` under a full run (2026-12-16, UI plan wave 5).** Two
+  full runs at b57e48f each failed in this file only, with different tests:
+  `probe_reports_touch` and `tool_change_pauses_then_resumes` ("machine must
+  be Idle to start a job (now Home)") in the first, the known
+  `connect_reads_firmware_and_settings` in the second. The file passed 3 of
+  3 runs alone. Not proven to be load only; count failures over many runs
+  before and after the next change to `controller.rs`.
+
 - **A copied tree that shares the target folder.** Checking a test against
   an older commit in a copy (`git archive`, README) with the same
   `CARGO_TARGET_DIR` makes cargo trust stale builds in both. Give the copy
