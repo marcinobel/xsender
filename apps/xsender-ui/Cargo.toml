@@ -25,4 +25,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
 
 [dev-dependencies]
-egui_kittest = { version = "=0.37.0", features = ["eframe"] }
+egui_kittest = { version = "=0.37.0", features = ["eframe", "wgpu"] }
+
+# A tool, not a check: draws the window to PNG files. Run scripts/ui-tour.sh.
+# The normal test run and clippy --all-targets skip it; build it with
+# `cargo test -p xsender-ui --test ui_tour --no-run` after window changes.
+[[test]]
+name = "ui_tour"
+test = false
