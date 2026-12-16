@@ -707,6 +707,11 @@ impl App {
 const TC_STRATEGIES: [(&str, &str); 6] =
     [("ignore", "Ignore"), ("pause", "Pause"), ("standard", "Standard re-zero"), ("flexible", "Flexible re-zero"), ("fixed_sensor", "Fixed tool sensor"), ("code", "Run code")];
 
+/// The display name of a tool-change strategy (`TC_STRATEGIES`); an unknown one reads as the default, Pause.
+fn toolchange_name(strategy: &str) -> &'static str {
+    TC_STRATEGIES.iter().find(|(v, _)| *v == strategy).map(|(_, n)| *n).unwrap_or("Pause")
+}
+
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)

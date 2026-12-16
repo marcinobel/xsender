@@ -5,6 +5,10 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | The fit-check block's "Go to start" uses the existing Go to XY0 (lift to safe height, then work X0 Y0, same gate); "Move work zero" only scrolls to Set 0. No new kind of motion (`docs/ui-plan-2026-12-16.md` C3). |
+| 2026-12-16 | A fixed tool-length sensor takes the same "Before probing" circuit-test step as a touch plate, worded "press the sensor by hand"; "Measure tool length now" in Settings › Tool change gets the step too (plan A1). |
+| 2026-12-16 | When the room for a calibration move cannot be checked (not homed – the TTC450 never reports homed – or travel unknown), the move runs and the page says the room was not checked (plan D2). |
+| 2026-12-16 | IBM Plex Mono SemiBold (OFL 1.1, same family as the bundled fonts) is added for the position digits (plan E1). |
 | 2026-12-16 | After an alarm that may lose position (1, 2, 3, 6–11), the window marks the position as not trusted until a homing: Run is off with "Home first", and the banner offers "Home now" and "I checked – run anyway". Window only; the daemon does not change (`docs/ui-plan-2026-12-16.md` A6). |
 | 2026-12-16 | "Reset preferences" (`config_reset`, also in the CLI and MCP) keeps machine setup – probe plate, tool change, rotary, machine profile, park, safe height, spindle and laser ranges, saved commands – and resets only look, notifications and keyboard. It saves an export first (plan A3). |
 | 2026-12-16 | Idle is shown neutral (grey pill and rail). Green stays for Run and "Job finished" (plan E9; ISA-101: colour only where it means something). |
