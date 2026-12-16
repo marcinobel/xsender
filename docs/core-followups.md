@@ -116,6 +116,18 @@ Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
   agents; and the window's own tool-change helper steps and
   `toolchange_continue` (reachable with the mark on only when the job was
   started outside the window). Owner call: hold them too, or keep the list.
+- **The position mark is worked out from count rises between drawn
+  frames** (review of fix round 2). Missed when the window does not watch:
+  an alarm the board unlocks by itself (TTC450 alarm 8) before the window's
+  first frame on a link, or an alarm and a homing both while the window is
+  minimised (mark stays on: safe side). Fix: the core keeps the order
+  (`PositionAlarms.homings_at`) and the window decides from the state, not
+  the rises.
+- **The agent `toolchange_step` gate reads the window's copy of the
+  settings**, fetched once. A strategy changed outside the window (CLI
+  `config_set`) is not seen until the window starts again. Fix: treat the
+  three measuring steps as machine positions whatever the strategy, or fetch
+  the settings when such an approval appears.
 - **Two alarm lists in the core:** `controller.rs` clears `homed` after
   alarms 1, 3, 6–10; `codes::loses_position` (the window's mark) uses 1, 2,
   3, 6–11. Kept apart on purpose for now (the homed flag means "homing was

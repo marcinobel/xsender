@@ -47,10 +47,17 @@ impl PositionTrust {
     /// Follows one frame's machine state. A homing is looked at first, so
     /// the alarm it ends cannot set the mark again in the same frame.
     pub(super) fn track(&mut self, m: Option<&MachineState>) {
-        let Some(m) = m else { return };
+        let Some(m) = m else {
+            // No daemon: the next one counts interruptions afresh.
+            self.homed_in_alarm = None;
+            return;
+        };
         if m.connection.state != ConnState::Connected {
             self.homings_seen = None;
             self.alarms_seen = None;
+            // A new link (or daemon) counts interruptions afresh: an old
+            // number must not hide its alarms.
+            self.homed_in_alarm = None;
             return;
         }
         let in_alarm = m.status.state == "Alarm";
@@ -243,6 +250,34 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A frame of a connected machine in `state`, with the given alarm,
+    /// count of interruptions and count of full homings.
+    fn frame(state: &str, alarm: Option<u32>, interruptions: u64, homings: u64) -> MachineState {
+        let mut m = MachineState::default();
+        m.connection.state = ConnState::Connected;
+        m.status.state = state.into();
+        m.alarm = alarm.map(|code| xsender_core::state::AlarmInfo { code, title: String::new(), help: String::new() });
+        m.interruptions = interruptions;
+        m.full_homings = homings;
+        m
+    }
+
+    /// Review of fix round 2: a homing from Alarm on one link must not hide
+    /// an alarm on the next link (a new daemon counts interruptions afresh,
+    /// so the same number can come back).
+    #[test]
+    fn a_homing_from_alarm_does_not_hide_an_alarm_on_the_next_link() {
+        let mut t = PositionTrust::default();
+        t.track(Some(&frame("Alarm", Some(2), 4, 4)));
+        t.track(Some(&frame("Alarm", Some(2), 4, 5)));
+        assert_eq!(t.alarm(), None, "the homing cleared the mark");
+        let mut lost = frame("Alarm", Some(2), 4, 5);
+        lost.connection.state = ConnState::Disconnected;
+        t.track(Some(&lost));
+        t.track(Some(&frame("Alarm", Some(11), 4, 0)));
+        assert_eq!(t.alarm(), Some(11), "alarm 11 on the new link sets the mark");
+    }
 
     #[test]
     fn agent_ops_map_to_their_moves() {
