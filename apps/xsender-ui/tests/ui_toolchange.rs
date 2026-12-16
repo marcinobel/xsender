@@ -146,8 +146,8 @@ fn skipping_needs_a_second_click_and_steps_can_hide() {
     h.run_steps(2);
     assert!(h.query_by_label("Probe the work surface").is_none());
     assert!(h.query_by_label("Tool change card").is_none(), "the card folds away");
-    // The run row's Stop job (the top bar has one too).
-    get_within(&h, "Program panel", "Stop job").click();
+    // UI plan B3b: "Hold and Stop job only in the safety cluster".
+    get_within(&h, "Top bar", "Stop job").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "job_stop").len(), 1);
     h.get_by_label("Show steps").click();

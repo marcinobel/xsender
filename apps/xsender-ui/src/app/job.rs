@@ -178,7 +178,7 @@ impl App {
                 }
                 self.job_status(ui, m);
             }
-            self.job_summary_inset(ui);
+            self.job_summary_inset(ui, m.as_ref());
             if self.narrow {
                 ui.separator();
                 super::layout::card_body(ui, "program_scroll", |ui| {
@@ -333,9 +333,9 @@ impl App {
             let t = ui.label(RichText::new("PROGRAM").text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6));
             ui_kit::a11y::heading_named(&t, 2, "Program");
             right_aligned(ui, "program_header", |ui| {
-                // The main action only while nothing is loaded; then Run is.
-            let tone = if file.is_null() { Tone::Primary } else { Tone::Neutral };
-            let r = ui_kit::tone_btn_styled(ui, "Open…", tone, load.allowed(), vec2(0.0, metrics::current().control_h), egui::TextStyle::Button);
+                // Neutral: the card's main button is Run, or "Open G-code
+                // file…" on the empty card (UI plan E6a).
+                let r = ui_kit::tone_btn_styled(ui, "Open…", Tone::Neutral, load.allowed(), vec2(0.0, metrics::current().control_h), egui::TextStyle::Button);
                 if load.explain(r).clicked() {
                     self.open_file_dialog();
                 }
@@ -494,6 +494,7 @@ impl App {
                 kv(ui, "Spindle", format!("{:.0}–{:.0} rpm", sr[0].as_f64().unwrap_or(0.0), sr[1].as_f64().unwrap_or(0.0)));
             }
         });
+        self.tool_change_line(ui, info);
         let warn_n = info["invalid_lines"].as_array().map(|a| a.len()).unwrap_or(0) + info["unsupported"].as_array().map(|a| a.len()).unwrap_or(0);
         if warn_n > 0 {
             ui.label(RichText::new(format!("{warn_n} lines need a look (see Info)")).text_style(egui::TextStyle::Small).color(T.warn));
@@ -512,6 +513,30 @@ impl App {
             };
             ui.label(RichText::new(text).text_style(egui::TextStyle::Small).color(if ok { T.ok } else { T.err }));
         }
+    }
+
+    /// "Tool changes: Pause · change…" for a program with M6: what xsender
+    /// does at each change, and a link to Settings › Tool change (UI plan
+    /// D1a).
+    fn tool_change_line(&mut self, ui: &mut egui::Ui, info: &Value) {
+        if info["tool_changes"].as_array().is_none_or(|a| a.is_empty()) {
+            return;
+        }
+        let strategy = self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            ui.label(RichText::new(format!("Tool changes: {}", super::toolchange_name(&strategy))).small());
+            ui.label(RichText::new("·").small().color(T.dim));
+            let r = ui.link(RichText::new("change…").small());
+            if ui_kit::tip(r, "Open Settings › Tool change").clicked() {
+                self.panel_hidden = false;
+                self.switch_tab(Tab::Settings);
+                if self.tab == Tab::Settings {
+                    self.settings_search.clear();
+                    self.go_settings_page("Tool change");
+                }
+            }
+        });
     }
 
     /// The fit check's summary line and every blocking problem (each with
@@ -600,7 +625,14 @@ impl App {
                 self.be.call("home", json!({}));
             }
         } else if id.starts_with("out_of_bounds") {
-            if ui_kit::btn_sm(ui, "Open Safety settings", true).clicked() {
+            // Quiet: the setting turns the travel check off for every job
+            // (UI plan C3). On one line: wrapped after the message, its
+            // click box would span two lines and miss the click.
+            let link = ui.scope(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.link(RichText::new("Open Safety settings").small())
+            });
+            if link.inner.clicked() {
                 self.panel_hidden = false;
                 self.switch_tab(Tab::Settings);
                 if self.tab == Tab::Settings {
@@ -616,9 +648,10 @@ impl App {
         }
     }
 
-    /// One set of actions per state: Run; Hold and Stop job; Resume (or
-    /// Continue job at a tool change) and Stop job; for a rejected line, Stop
-    /// job and a two-step "Skip this line and continue".
+    /// The go-on action of each state: Run; Resume (or Continue job at a
+    /// tool change); for a rejected line a two-step "Skip this line and
+    /// continue". Hold and Stop job live only in the safety cluster, which
+    /// keeps them in every state and layout (UI plan B3b).
     fn run_row(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let js = m.job.state;
         let rejected = match (&js, &m.job.pause_reason) {
@@ -631,30 +664,23 @@ impl App {
             self.skip_ask = None;
         }
         ui.horizontal_wrapped(|ui| {
-            let gap = space::M - ui.spacing().item_spacing.x;
             match (js, rejected) {
                 (JobState::Paused, Some(line)) => {
-                    // The go-on action in the first slot, where Resume and
-                    // Hold sit in every other state; Stop job second, as
-                    // everywhere (UX N-L2).
+                    // The go-on action, where Resume sits in the other
+                    // pauses (UX N-L2).
                     let g = gate::can_resume(m);
                     let r = ui_kit::motion_btn(ui, "Skip this line and continue…", g.allowed());
                     let r = if g.allowed() { ui_kit::tip(r, format!("Leave line {line} out and go on")) } else { g.explain(r) };
                     if self.skip_ask.is_none() && r.clicked() {
                         self.skip_ask = Some(line);
                     }
-                    ui.add_space(gap);
-                    self.stop_job_btn(ui);
                 }
                 (JobState::Paused, None) => {
-                    // While something moves (a jog at a tool change or an
-                    // M0 pause) the slot is Hold, as in the top bar (UX N-L1).
                     match self.go_on_shown(m) {
-                        GoOn::Nothing => {
-                            if tone_btn_lg(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: stop the move").clicked() {
-                                self.hold();
-                            }
-                        }
+                        // Something moves (a jog at a tool change or an M0
+                        // pause): nothing goes on yet, and the safety
+                        // cluster's Hold stops it (UX N-L1).
+                        GoOn::Nothing => {}
                         GoOn::ToolChange(g) => {
                             if g.explain(tone_btn_lg(ui, "Continue job", Tone::Ok, g.allowed())).on_hover_text("Leave the tool change and go on with the job").clicked() {
                                 self.resume(m);
@@ -667,19 +693,14 @@ impl App {
                             }
                         }
                     }
-                    ui.add_space(gap);
-                    self.stop_job_btn(ui);
                 }
                 (JobState::Running, _) => {
                     // After a feed hold the job still runs: Resume (cycle
                     // start), the same as the top bar.
-                    if let GoOn::Cycle(g) = self.go_on(m) {
-                        if g.explain(tone_btn_lg(ui, "Resume", Tone::Ok, g.allowed())).on_hover_text("Resume from the hold (cycle start)").clicked() {
-                            self.resume(m);
-                        }
-                    } else if tone_btn_lg(ui, "Hold", Tone::Warn, true).on_hover_text("Feed hold: slow down and pause").clicked() {
-                        // The same Hold as the top bar.
-                        self.hold();
+                    if let GoOn::Cycle(g) = self.go_on(m)
+                        && g.explain(tone_btn_lg(ui, "Resume", Tone::Ok, g.allowed())).on_hover_text("Resume from the hold (cycle start)").clicked()
+                    {
+                        self.resume(m);
                     }
                     // With a pause routine set, the soft pause has its own
                     // name: it lets the sent lines finish first.
@@ -687,8 +708,6 @@ impl App {
                     if pause_code && ui_kit::btn_sm(ui, "Pause after this move", true).on_hover_text("Stop sending, let the sent lines finish, then run the pause routine").clicked() {
                         self.be.call("job_pause", json!({}));
                     }
-                    ui.add_space(gap);
-                    self.stop_job_btn(ui);
                 }
                 (JobState::Stopping, _) => {
                     ui.spinner();
@@ -703,8 +722,9 @@ impl App {
                 }
             }
         });
-        // Why Run is off, readable without hover (touch, gloves).
-        if !gate::job_active(m) {
+        // Why Run is off, readable without hover (touch, gloves) – unless
+        // the fit check's list just below says it (UI plan C3: once).
+        if !gate::job_active(m) && !self.fit_says_why(m) {
             let g = self.run_gate(m);
             if !g.allowed() {
                 // One line when Outline is off for the same reason (UX-L7).
@@ -722,12 +742,6 @@ impl App {
                     self.skip_ask = None;
                 }
             });
-        }
-    }
-
-    fn stop_job_btn(&mut self, ui: &mut egui::Ui) {
-        if tone_btn_lg(ui, "Stop job", Tone::Danger, true).on_hover_text("Stop sending the program; the machine stops at a safe point").clicked() {
-            self.be.call("job_stop", json!({}));
         }
     }
 
@@ -836,6 +850,12 @@ impl App {
         });
     }
 
+    /// Whether the fit check is what keeps Run off: its list in this card
+    /// says why, so the Run line does not repeat it.
+    fn fit_says_why(&self, m: &MachineState) -> bool {
+        gate::machine_free(m).allowed() && self.fit_slot().is_some_and(|d| d["ok"].as_bool() == Some(false))
+    }
+
     /// Run and Outline are both off for one reason (an alarm, no
     /// connection): the Run line names both, and Outline has no line of its
     /// own.
@@ -844,45 +864,38 @@ impl App {
         !gate::job_active(m) && !run.allowed() && !outline.allowed() && run.reason() == outline.reason()
     }
 
-    /// Start line, Check, Test run and Outline.
+    /// Outline, then the "Run options" fold: start line, outline shape and
+    /// speed, Check and Test run – set-up, not the moment's action (UI plan
+    /// B5). The run button names a start line chosen in the fold.
     fn run_details(&mut self, ui: &mut egui::Ui, m: &MachineState, file: &Value) {
+        let active = gate::job_active(m);
+        // The outline moves the machine: the same rule as Tools › Outline.
+        let outline_gate = gate::machine_free(m);
+        if !outline_gate.allowed() && !active && !self.outline_shares_run_reason(m) {
+            ui_kit::off_line(ui, "Outline is off", outline_gate.reason());
+        }
+        let r = outline_gate.explain(ui_kit::motion_btn(ui, "Outline", outline_gate.allowed()));
+        if r.on_hover_text("Trace the program's outline at safe height").clicked() {
+            let feed = self.outline_feed;
+            self.be.call("job_outline", json!({ "style": self.outline_style, "feed": feed }));
+        }
+        egui::CollapsingHeader::new("Run options").id_salt("run_options").default_open(false).show(ui, |ui| {
+            self.run_options(ui, m, file);
+        });
+    }
+
+    /// The inside of the "Run options" fold.
+    fn run_options(&mut self, ui: &mut egui::Ui, m: &MachineState, file: &Value) {
         let connected = m.connection.state == ConnState::Connected;
         let active = gate::job_active(m);
         let total = file["info"]["total_lines"].as_u64().unwrap_or(1) as usize;
         let idle_gate = if !connected { Gate::closed("Connect a machine first") } else if active { Gate::closed("Wait until the job ends") } else { Gate::open() };
-        // The outline moves the machine: the same rule as Tools › Outline.
-        let outline_gate = gate::machine_free(m);
         ui.horizontal_wrapped(|ui| {
             let l = ui.label(RichText::new("Start at line").text_style(egui::TextStyle::Small).color(T.dim));
             // Typed, not dragged: a drag would change the start by accident.
             ui.add(egui::DragValue::new(&mut self.start_line).range(1..=total.max(1)).speed(0.0)).labelled_by(l.id);
         });
-        // After a stop, suggest a restart a little before the stop line.
-        if let Some(stop) = self.last_stop_line.filter(|_| !active) {
-            let s = stop.saturating_sub(RESTART_BACK).max(1);
-            // Near the top there are not ten lines to go back (UX-L8).
-            let text = if stop > RESTART_BACK { format!("Start {RESTART_BACK} lines before the stop (line {s})") } else { format!("Restart near the stop (line {s})") };
-            if ui_kit::btn_sm(ui, text, true).on_hover_text(format!("The last job stopped at line {stop}")).clicked() {
-                self.start_line = s;
-            }
-        }
         ui.horizontal_wrapped(|ui| {
-            if idle_gate.explain(ui_kit::btn_sm(ui, "Check", idle_gate.allowed())).on_hover_text("Check the program fits the machine").clicked() {
-                self.be.fetch("dry_run", "job_dry_run", json!({}));
-            }
-            if idle_gate.explain(ui_kit::btn_sm(ui, "Test run", idle_gate.allowed())).on_hover_text("Send the program in check mode: nothing moves").clicked() {
-                self.be.fetch("check_run", "job_dry_run", json!({ "check": true }));
-            }
-        });
-        if !outline_gate.allowed() && !active && !self.outline_shares_run_reason(m) {
-            ui_kit::off_line(ui, "Outline is off", outline_gate.reason());
-        }
-        ui.horizontal_wrapped(|ui| {
-            let r = outline_gate.explain(ui_kit::motion_btn(ui, "Outline", outline_gate.allowed()));
-            if r.on_hover_text("Trace the program's outline at safe height").clicked() {
-                let feed = self.outline_feed;
-                self.be.call("job_outline", json!({ "style": self.outline_style, "feed": feed }));
-            }
             let shown = if self.outline_style == "detailed" { "Detailed" } else { "Square" };
             let r = egui::ComboBox::from_id_salt("outline_style").width(OUTLINE_STYLE_W).selected_text(shown).show_ui(ui, |ui| {
                 for (v, t) in [("square", "Square"), ("detailed", "Detailed")] {
@@ -907,27 +920,54 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::slider(true, feed, "Outline speed"));
             let _ = ui_kit::tip(r, "Outline speed; Rapid moves at the machine's rapid rate");
         });
-
+        ui.horizontal_wrapped(|ui| {
+            if idle_gate.explain(ui_kit::btn_sm(ui, "Check", idle_gate.allowed())).on_hover_text("Check the program fits the machine").clicked() {
+                self.be.fetch("dry_run", "job_dry_run", json!({}));
+            }
+            if idle_gate.explain(ui_kit::btn_sm(ui, "Test run", idle_gate.allowed())).on_hover_text("Send the program in check mode: nothing moves").clicked() {
+                self.be.fetch("check_run", "job_dry_run", json!({ "check": true }));
+            }
+        });
     }
 
     /// The summary of the last job, under the run row so it is seen
-    /// without scrolling.
-    fn job_summary_inset(&mut self, ui: &mut egui::Ui) {
-        if let Some(s) = self.job_summary.clone() {
-            // Stopped is a plain end (dim), not a warning like a pause.
-            let (title, tone) = match s.0 {
-                JobState::Completed => ("Job finished", Tone::Ok),
-                JobState::Stopped => ("Job stopped", Tone::Neutral),
-                _ => ("Job failed", Tone::Danger),
-            };
-            ui_kit::inset(ui, tone, |ui| {
-                ui.label(RichText::new(title).strong().color(ui_kit::tone_color(tone)));
-                ui.label(RichText::new(format!("{} · run time {} · {} lines", s.1, fmt_time(s.2), s.3)).text_style(egui::TextStyle::Small));
+    /// without scrolling. After a stop or a failure it offers the restart a
+    /// little before the stop line, through the "Run from line N?" confirm
+    /// (UI plan C2).
+    fn job_summary_inset(&mut self, ui: &mut egui::Ui, m: Option<&MachineState>) {
+        let Some((js, name, secs, lines)) = self.job_summary.clone() else { return };
+        // Stopped is a plain end (dim), not a warning like a pause.
+        let (title, detail, tone) = match js {
+            JobState::Completed => (format!("Job finished · {}", fmt_time(secs)), format!("{name} · {lines} lines"), Tone::Ok),
+            JobState::Stopped => ("Job stopped".to_string(), format!("{name} · run time {} · {lines} lines", fmt_time(secs)), Tone::Neutral),
+            _ => ("Job failed".to_string(), format!("{name} · run time {} · {lines} lines", fmt_time(secs)), Tone::Danger),
+        };
+        let restart = m.filter(|m| !gate::job_active(m)).zip(self.restart_line());
+        ui_kit::inset(ui, tone, |ui| {
+            ui.label(RichText::new(title).strong().color(ui_kit::tone_color(tone)));
+            ui.label(RichText::new(detail).text_style(egui::TextStyle::Small));
+            ui.horizontal_wrapped(|ui| {
+                if let Some((m, n)) = restart {
+                    // Run with a start line: the same gate as Run.
+                    let g = self.run_gate(m);
+                    let r = ui_kit::btn_sm(ui, format!("Run from line {n}…"), g.allowed());
+                    let r = if g.allowed() { ui_kit::tip(r, format!("Start {RESTART_BACK} lines before the stop; asks first")) } else { g.explain(r) };
+                    if r.clicked() {
+                        self.start_line = n;
+                        self.run_from_confirm = true;
+                    }
+                }
                 if btn(ui, "Dismiss", true) {
                     self.job_summary = None;
                 }
             });
-        }
+        });
+    }
+
+    /// Where a restart after a stop begins: `RESTART_BACK` lines before the
+    /// stop line, or `None` when that is the first line (Run does that).
+    fn restart_line(&self) -> Option<usize> {
+        self.last_stop_line.map(|stop| stop.saturating_sub(RESTART_BACK)).filter(|n| *n > 1)
     }
 
     /// The program, one row per line: a gutter sized to the line numbers and
