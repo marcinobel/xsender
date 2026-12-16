@@ -455,9 +455,14 @@ fn ended(js: JobState, line: usize) -> H {
 /// Tools › Calibrate with one helper open, on an idle machine with
 /// $100 = 800 steps per mm.
 fn calibrate(helper: &str) -> H {
+    calibrate_in(helper, WIDE, dark())
+}
+
+/// `calibrate` in a window of `size` with these xsender settings.
+fn calibrate_in(helper: &str, size: (f32, f32), cfg: Value) -> H {
     let mut m = placed("Idle");
     m.settings.insert(100, "800".into());
-    let mut h = win(Tab::Tools, with_star(&m), WIDE, dark());
+    let mut h = win(Tab::Tools, with_star(&m), size, cfg);
     h.state_mut().open_page("Calibrate");
     h.run_steps(3);
     click(&mut h, helper);
@@ -1304,6 +1309,26 @@ fn tour() {
             s.take(&mut h, "");
         });
     }
+    t.scene("k-narrow-status-bar-rules-off", |s| {
+        // The narrowest window with a rule off and agents free: the "Off: …"
+        // warning and the agents mode keep their room; MPos gives way first.
+        let rules_off = |m: &MachineState| {
+            let mut st = if m.connection.state == ConnState::Connected { with_star(m) } else { status(m) };
+            st["policy"]["block_out_of_bounds"] = json!(false);
+            st["policy"]["agent_confirm_motion"] = json!(false);
+            st
+        };
+        let cfg = json!({ "jog": { "clamp_to_limits": false } });
+        let mut h = win(Tab::Control, rules_off(&placed("Idle")), NARROW, cfg.clone());
+        see(&h, "Safety rules off: travel check, jog limits. Open Safety settings");
+        see(&h, "Agents move without asking");
+        s.take(&mut h, "");
+        let mut h = win(Tab::Control, rules_off(&disconnected()), NARROW, cfg);
+        pill(&h, "Disconnected");
+        see(&h, "Safety rules off: jog limits. Open Safety settings");
+        see(&h, "WPos (last known)");
+        s.take(&mut h, "disconnected");
+    });
     t.scene("k-narrow-approval", |s| {
         let mut st = with_star(&placed("Idle"));
         approvals(&mut st, &["goto"]);
@@ -1356,6 +1381,43 @@ fn tour() {
         let mut h = win(Tab::Control, with_star(&running()), NARROW, look(false, true));
         pill(&h, "Running");
         s.take(&mut h, "narrow");
+    });
+    t.scene("l-shop-floor-alarm-banner", |s| {
+        for (size, suffix) in [(WIDE, "wide"), (NARROW, "narrow")] {
+            let mut h = win(Tab::Control, with_star(&alarm(2, "Soft limit")), size, look(false, true));
+            pill(&h, "Alarm 2 · Soft limit");
+            see(&h, "Alarm 2 – Soft limit");
+            s.take(&mut h, suffix);
+        }
+    });
+    t.scene("l-shop-floor-lost-link-banner", |s| {
+        // The link drops mid-job, then comes back: the warning stays until
+        // "I understand".
+        for (size, suffix) in [(WIDE, "wide"), (NARROW, "narrow")] {
+            let mut h = win(Tab::Control, with_star(&running()), size, look(false, true));
+            let mut m = running();
+            m.connection.state = ConnState::Disconnected;
+            set_status(&mut h, with_star(&m));
+            see(&h, "Connection lost during a job");
+            s.take(&mut h, &format!("{suffix}-lost"));
+            set_status(&mut h, with_star(&job("Idle", JobState::Stopped, 64)));
+            banner(&h, "Connection lost during a job");
+            see(&h, "I understand");
+            s.take(&mut h, &format!("{suffix}-reconnected"));
+        }
+    });
+    t.scene("l-shop-floor-calibrate-steps", |s| {
+        // The calibration helpers' jog keys and moves at gloved-hand sizes.
+        for (size, suffix) in [(WIDE, "wide"), (NARROW, "narrow")] {
+            let mut h = calibrate_in("Movement tuning…", size, look(false, true));
+            reveal(&mut h, "Move X+ 100 mm");
+            see(&h, "Move X+ 100 mm");
+            s.take(&mut h, &format!("{suffix}-movement-tuning"));
+            let mut h = calibrate_in("XY squaring…", size, look(false, true));
+            reveal(&mut h, "Move to point 2");
+            see(&h, "Move to point 2");
+            s.take(&mut h, &format!("{suffix}-xy-squaring"));
+        }
     });
     t.scene("l-shop-floor-idle", |s| {
         let mut h = win(Tab::Control, with_star(&placed("Idle")), WIDE, look(false, true));
