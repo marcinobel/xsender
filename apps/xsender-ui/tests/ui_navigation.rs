@@ -80,8 +80,13 @@ fn subnav_faults(h: &H, list: &str, pages: &[&str], current: &str) -> Vec<String
     if !rects.windows(2).all(|p| (p[0].center().y - p[1].center().y).abs() < 0.5) {
         bad.push(format!("{list}: segments not on one row: {rects:?}"));
     }
-    if !rects.windows(2).all(|p| (p[0].width() - p[1].width()).abs() < 1.0) {
-        bad.push(format!("{list}: segments of unequal width: {rects:?}"));
+    // Equal widths while every label fits; a longer label widens its
+    // segment rather than being cut (`subnav_labels_are_never_cut_when_the_
+    // row_has_room`, lead's change after S9's report). The segments still
+    // sit one gap apart, as one component.
+    let gaps: Vec<f32> = rects.windows(2).map(|p| p[1].min.x - p[0].max.x).collect();
+    if !gaps.windows(2).all(|g| (g[0] - g[1]).abs() < 1.0) {
+        bad.push(format!("{list}: segments not evenly spaced: {rects:?}"));
     }
     if let Some((_, r, _)) = rows.iter().find(|(l, _, _)| l == current)
         && !fills_at(&h.output().shapes, *r).contains(&theme::T.accent_soft)
@@ -332,4 +337,22 @@ fn popped_console_shows_saved_commands_and_the_toast() {
     h.run_steps(3);
     assert!(h.query_by_label("Saved command forgotten: Modes").is_some(), "the toast shows");
     assert!(h.query_by_label("Send saved Report").is_some(), "the saved row stays in the pop-out");
+}
+
+#[test]
+fn subnav_labels_are_never_cut_when_the_row_has_room() {
+    // S9 found "Maintenance" cut to "Maintenan…" on the wide layout: equal
+    // segments were narrower than its text, though the row as a whole had
+    // room. Each page, selected (semibold, with its check mark), must get a
+    // segment as wide as its text, check and padding.
+    let mut h = harness(Tab::Info, status(&machine("Idle")));
+    h.run_steps(2);
+    let small = h.ctx.global_style().text_styles[&egui::TextStyle::Small].size;
+    for page in ["Machine", "Jobs", "Maintenance", "About"] {
+        open_subpage(&mut h, "Info pages", page);
+        let tab = h.get_by_role_and_label(Role::TabList, "Info pages").get_by_role_and_label(Role::Tab, page).rect();
+        let text = h.ctx.fonts_mut(|f| f.layout_no_wrap(page.to_string(), egui::FontId::new(small, theme::ty::semibold()), Color32::WHITE).size().x);
+        let need = text + 12.0 + 4.0 + 2.0 * theme::space::XS;
+        assert!(tab.width() >= need, "`{page}` selected: segment {:.1} wide, its text, check and padding need {need:.1}", tab.width());
+    }
 }

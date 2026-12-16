@@ -473,7 +473,18 @@ fn fill_row<V: PartialEq>(ui: &mut Ui, current: &V, options: &[(V, &str)]) -> Ve
     track()
         .show(ui, |ui| {
             let n = options.len().max(1) as f32;
-            let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor().max(24.0);
+            let room = ui.available_width() - gap * (n - 1.0);
+            let small = egui::TextStyle::Small.resolve(ui.style()).size;
+            // What a segment needs when selected: semibold text, the check
+            // mark and the side padding.
+            let needs: Vec<f32> = options
+                .iter()
+                .map(|(_, label)| {
+                    let text = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::new(small, ty::semibold()), T.text).size().x);
+                    text + CHECK_SIZE + CHECK_GAP + 2.0 * space::XS
+                })
+                .collect();
+            let widths = segment_widths(room, &needs);
             let h = layout::current().small_h;
             // Top-aligned: a segment can be taller than `h` (its padding),
             // and a centred row would shift each one as the row grows.
@@ -483,7 +494,8 @@ fn fill_row<V: PartialEq>(ui: &mut Ui, current: &V, options: &[(V, &str)]) -> Ve
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 options
                     .iter()
-                    .map(|(v, label)| {
+                    .zip(widths)
+                    .map(|((v, label), w)| {
                         let text = RichText::new(*label).text_style(egui::TextStyle::Small);
                         // Every segment the same box, selected or not, so the
                         // labels share one baseline (VD-06).
@@ -498,6 +510,21 @@ fn fill_row<V: PartialEq>(ui: &mut Ui, current: &V, options: &[(V, &str)]) -> Ve
             .inner
         })
         .inner
+}
+
+/// Widths of a row of segments sharing `room`: equal when every segment's
+/// need fits an equal share; else each gets its need plus an equal part of
+/// what is left, so no label is cut while the row has room. When even the
+/// needs do not fit, equal shares again (labels truncate). Never under 24.
+fn segment_widths(room: f32, needs: &[f32]) -> Vec<f32> {
+    let n = needs.len().max(1) as f32;
+    let equal = (room / n).floor().max(24.0);
+    let total: f32 = needs.iter().sum();
+    if needs.iter().all(|&w| w <= equal) || total > room {
+        return vec![equal; needs.len()];
+    }
+    let extra = (room - total) / n;
+    needs.iter().map(|&w| (w + extra).floor().max(24.0)).collect()
 }
 
 /// The one sub-navigation: the pages inside a tab (Tools, Info, Settings)
