@@ -9,8 +9,17 @@ use egui::{RichText, Ui};
 use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
 
-/// Pages of the Settings tab, in picker order.
-pub const SETTINGS_PAGES: [&str; 10] = ["Safety", "Machine", "General", "Jogging", "Spindle and coolant", "Tool change", "Jobs and files", "Notifications", "Keyboard", "Firmware"];
+/// Pages of the Settings tab under their headings, in picker order:
+/// machine setup first, then how work is done, then the window itself.
+pub const SETTINGS_GROUPS: [(&str, &[&str]); 3] = [
+    ("Machine", &["Safety", "Machine", "Tool change", "Spindle and coolant", "Firmware"]),
+    ("Work", &["Jogging", "Jobs and files", "Keyboard"]),
+    ("App", &["General", "Notifications"]),
+];
+
+/// Pages of the Settings tab, in picker order (`SETTINGS_GROUPS` without
+/// the headings).
+pub const SETTINGS_PAGES: [&str; 10] = ["Safety", "Machine", "Tool change", "Spindle and coolant", "Firmware", "Jogging", "Jobs and files", "Keyboard", "General", "Notifications"];
 
 /// Pages a search walks through. Keyboard and Firmware have their own
 /// finders; the search links to them instead.
@@ -205,9 +214,12 @@ impl App {
     fn settings_combo(&mut self, ui: &mut Ui) {
         let mut pick = None;
         let r = egui::ComboBox::from_id_salt("settings_page").width(PICKER_W).height(PICKER_H).selected_text(self.settings_page).show_ui(ui, |ui| {
-            for p in SETTINGS_PAGES {
-                if ui_kit::menu_option(ui, self.settings_page == p, p).clicked() {
-                    pick = Some(p);
+            for (heading, pages) in SETTINGS_GROUPS {
+                section(ui, heading);
+                for p in pages {
+                    if ui_kit::menu_option(ui, self.settings_page == *p, *p).clicked() {
+                        pick = Some(*p);
+                    }
                 }
             }
         });
@@ -221,11 +233,13 @@ impl App {
     /// The page picker as a vertical list (wide cards).
     fn settings_side_list(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = space::XXS;
-        for p in SETTINGS_PAGES {
-            let r = ui_kit::choice(ui, self.settings_page == p, p);
-            if r.clicked() {
-                self.settings_search.clear();
-                self.go_settings_page(p);
+        for (heading, pages) in SETTINGS_GROUPS {
+            section(ui, heading);
+            for p in pages {
+                if ui_kit::choice(ui, self.settings_page == *p, p).clicked() {
+                    self.settings_search.clear();
+                    self.go_settings_page(p);
+                }
             }
         }
     }
@@ -406,6 +420,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_pages_are_the_grouped_pages_in_order() {
+        let grouped: Vec<&str> = SETTINGS_GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
+        assert_eq!(grouped, SETTINGS_PAGES);
+    }
 
     #[test]
     fn rules_off_lists_only_protective_rules() {

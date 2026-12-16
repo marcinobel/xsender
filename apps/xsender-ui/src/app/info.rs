@@ -125,6 +125,7 @@ impl App {
                 kv(ui, k, format!("{:.3} {:.3} {:.3}", v[0], v[1], v[2]));
             }
         });
+        self.machine_setup(ui);
         ui.horizontal_wrapped(|ui| {
             if btn(ui, "Full report", connected) {
                 self.be.fetch("status_full", "status_full", json!({}));
@@ -187,12 +188,12 @@ impl App {
             self.confirm_power = None;
             return;
         };
-        let (title, body, risky, op, done) = if what == "reboot" {
-            ("Restart the controller?", "The controller restarts ($REBOOT). The machine position is lost: home again before the next job.", "Yes, restart", "reboot", "Reboot sent")
+        let (title, body, safe, risky, op, done) = if what == "reboot" {
+            ("Restart the controller?", "The controller restarts ($REBOOT). The machine position is lost: home again before the next job.", "Don't restart", "Yes, restart", "reboot", "Reboot sent")
         } else {
-            ("Put the controller to sleep?", "The motors and the spindle switch off ($SLP). The machine position is lost: reset and home before the next job.", "Yes, sleep", "sleep", "Sleep sent")
+            ("Put the controller to sleep?", "The motors and the spindle switch off ($SLP). The machine position is lost: reset and home before the next job.", "Stay awake", "Yes, sleep", "sleep", "Sleep sent")
         };
-        let c = Confirm { id: "power", title, body, safe: "Keep running", risky, risky_tone: Tone::Danger };
+        let c = Confirm { id: "power", title, body, safe, risky, risky_tone: Tone::Danger };
         match ui_kit::confirm_modal(ctx, &c) {
             Choice::Open => {}
             Choice::Safe => self.confirm_power = None,

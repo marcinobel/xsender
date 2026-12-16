@@ -454,7 +454,75 @@ impl Config {
             .cloned()
             .unwrap_or_default()
     }
+
+    /// These settings after "Reset preferences" (`config_reset`): the
+    /// window's look, notifications and keyboard go back to their defaults,
+    /// everything else stays (owner decision 2026-12-16). Listing what resets,
+    /// not what stays, means a setting added later is kept until it is named
+    /// here, so a reset never quietly changes how the machine is set up.
+    pub fn with_preferences_reset(&self) -> Config {
+        let d = Config::default();
+        Config {
+            // Look and window.
+            ui_light: d.ui_light,
+            ui_scale: d.ui_scale,
+            ui_layout: d.ui_layout,
+            ui_density: d.ui_density,
+            reduce_motion: d.reduce_motion,
+            announce_step: d.announce_step,
+            ask_on_exit: d.ask_on_exit,
+            keep_awake: d.keep_awake,
+            big_progress: d.big_progress,
+            theme: d.theme,
+            dro_decimals: d.dro_decimals,
+            show_spindle: d.show_spindle,
+            show_coolant: d.show_coolant,
+            spindle_slider: d.spindle_slider,
+            macro_bar: d.macro_bar,
+            vis_light_theme: d.vis_light_theme,
+            vis_background: d.vis_background,
+            vis_hide_done: d.vis_hide_done,
+            vis_tool_colours: d.vis_tool_colours,
+            vis_light_level: d.vis_light_level,
+            // Notifications.
+            toast_mode: d.toast_mode,
+            toast_seconds: d.toast_seconds,
+            sounds_on: d.sounds_on,
+            sounds_off: d.sounds_off,
+            // Keyboard.
+            shortcuts: d.shortcuts,
+            shortcuts_enabled: d.shortcuts_enabled,
+            shortcuts_disabled: d.shortcuts_disabled,
+            ..self.clone()
+        }
+    }
+
+    /// Where `config_reset` saves the preferences it is about to reset: next
+    /// to the settings file, one file per reset (`at` in Unix seconds).
+    pub fn reset_export_path(at: u64) -> PathBuf {
+        let stamp = utc_stamp(at).replace(' ', "_").replace(':', "-");
+        home_dir().join(format!("{RESET_EXPORT_PREFIX}{stamp}.toml"))
+    }
 }
+
+/// Start of the file name `config_reset` saves the old preferences under.
+pub const RESET_EXPORT_PREFIX: &str = "config-before-reset-";
+
+/// What "Reset preferences" sets back to defaults, in the window's words
+/// (see [`Config::with_preferences_reset`]).
+pub const PREFERENCES_RESET: [&str; 3] = ["Look, size, layout and 3D view", "Notifications and sounds", "Keyboard shortcuts"];
+
+/// What "Reset preferences" keeps, in the window's words.
+pub const PREFERENCES_KEPT: [&str; 8] = [
+    "Machine safety rules",
+    "Probe plate and probing",
+    "Tool change and rotary",
+    "Machine profile, park position and safe height",
+    "Spindle and laser ranges",
+    "Saved commands",
+    "Jogging, jobs and connection",
+    "Firmware backups",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Macro {

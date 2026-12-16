@@ -156,8 +156,11 @@ fn snapshot_reset_one_and_firmware_reset() {
     assert!(calls(&h, "settings_restore_defaults").is_empty());
     h.get_by_label("Restore firmware defaults…").click();
     h.run_steps(2);
+    // Plan D4: "automatic snapshot before restore or import".
+    h.state().be.shared.lock().unwrap().slots.insert("canned:settings_snapshot".into(), json!({ "saved": 12 }));
     h.get_by_label("Restore defaults").click();
-    h.run_steps(2);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "settings_snapshot").len(), 2);
     assert_eq!(calls(&h, "settings_restore_defaults").len(), 1);
 }
 
@@ -273,12 +276,14 @@ fn xy_squaring_helper() {
 #[test]
 fn backup_schedule_and_preference_reset() {
     let mut h = harness(Tab::Settings, status(&machine("Idle")));
-    settings_page(&mut h, "General");
+    // Plan D4: "\"Back up firmware settings\" moved here from General".
+    settings_page(&mut h, "Firmware");
     h.get_by_label("Weekly").scroll_to_me();
     h.run_steps(3);
     h.get_by_label("Weekly").click();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "settings_backup": "weekly" } }));
+    settings_page(&mut h, "General");
     h.get_by_label("Export preferences…");
     h.get_by_label("Import preferences…");
     h.get_by_label("Reset preferences…").click_accesskit();
