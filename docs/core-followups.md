@@ -111,6 +111,15 @@ Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
   card's progress row at the card edge; in shop floor at 800×1000 with a
   banner the tool-change card can have no room (checked: no panic, but the
   card's buttons are not proven reachable).
+- **Sideways moves the position mark does not hold** (H70, H81): console
+  lines, macros, XY probing and rotary find-center, for the window and for
+  agents; and the window's own tool-change helper steps and
+  `toolchange_continue` (reachable with the mark on only when the job was
+  started outside the window). Owner call: hold them too, or keep the list.
+- **Two alarm lists in the core:** `controller.rs` clears `homed` after
+  alarms 1, 3, 6–10; `codes::loses_position` (the window's mark) uses 1, 2,
+  3, 6–11. Kept apart on purpose for now (the homed flag means "homing was
+  lost"); one list would refuse Park and the corners after alarm 2 or 11.
 - **Audit items no plan card took up:** mode chips to the right of the state
   pill; overrides folded to one line at 100 %; the work offset (G54) always
   visible; the status bar's "Controller Idle" next to a more precise pill;
@@ -120,6 +129,11 @@ Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
   probe failure banner with a generic next step.
 
 ## Weak spots in tests and tooling
+
+- **A copied tree that shares the target folder.** Checking a test against
+  an older commit in a copy (`git archive`, README) with the same
+  `CARGO_TARGET_DIR` makes cargo trust stale builds in both. Give the copy
+  its own `CARGO_TARGET_DIR`.
 
 Known, not planned yet. Ask the owner before you change the time limit of a test.
 
