@@ -149,6 +149,19 @@ impl Move {
         })
     }
 
+    /// The move a tool-change helper step asks of the daemon
+    /// (`Service::tc_step`): `manual_location` goes to the change position,
+    /// and on the fixed sensor (`on_sensor`) each measuring step first goes
+    /// to the sensor – both machine X/Y positions. On a plate the measuring
+    /// steps move only Z, and the other steps move nothing: `None`.
+    fn from_tc_step(step: &str, on_sensor: bool) -> Option<Move> {
+        match step {
+            "manual_location" => Some(Move::MachinePosition),
+            "probe_initial" | "probe_length" | "probe_new" if on_sensor => Some(Move::MachinePosition),
+            _ => None,
+        }
+    }
+
     /// Moves X or Y: waits while the position is not trusted.
     fn sideways(self) -> bool {
         match self {
@@ -175,6 +188,20 @@ fn lift_known(m: &MachineState) -> bool {
 }
 
 impl App {
+    /// The move an agent's `op` with `args` asks for (`Move::from_op`;
+    /// `Move::from_tc_step` for `toolchange_step`, which the daemon runs
+    /// with the tool-change strategy in its settings).
+    pub(super) fn agent_move(&self, op: &str, args: &Value) -> Option<Move> {
+        if op != "toolchange_step" {
+            return Move::from_op(op, args);
+        }
+        let cfg = self.cfg();
+        // Settings not read yet: the step may go to the sensor.
+        let on_sensor = cfg["toolchange"]["strategy"].as_str().is_none_or(|s| s == "fixed_sensor");
+        // A request without a step moves nothing: the daemon refuses it.
+        Move::from_tc_step(args["step"].as_str().unwrap_or(""), on_sensor)
+    }
+
     /// Follows the mark for this frame (see `PositionTrust`).
     pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
         self.trust.track(m.as_ref());

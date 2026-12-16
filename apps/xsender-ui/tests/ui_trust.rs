@@ -13,6 +13,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use serde_json::{json, Value};
 use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason, PositionAlarms};
+use xsender_core::config::{Config, TcStrategy, ToolChangeConfig};
 use xsender_ui::app::{App, Tab, APPROVAL_ARM};
 use xsender_ui::theme::{layout as metrics, ty};
 
@@ -608,4 +609,43 @@ fn a_new_alarm_after_a_homing_from_alarm_marks_again() {
     set_status(&mut h, status(&again));
     set_status(&mut h, status(&idle(true, 5)));
     assert_eq!(pill(&h), "Idle · not homed", "a new alarm before any Idle frame");
+}
+
+// ---- Agent tool-change steps that move to a machine X/Y ----------------------
+
+/// Whether Allow is on for the agent's `toolchange_step` `step` on a homed,
+/// idle machine with tool-change strategy `strategy`, the mark on when
+/// `distrusted`.
+fn allow_tc_step(strategy: TcStrategy, step: &str, distrusted: bool) -> bool {
+    let m = idle(true, 0);
+    let cfg = Config { toolchange: ToolChangeConfig { strategy, ..Default::default() }, ..test_config() };
+    let mut h = harness_with_config(Tab::Control, status(&m), 1600.0, 1000.0, cfg);
+    if distrusted {
+        distrust(&mut h, status(&m));
+    }
+    let mut st = status(&m);
+    st["approvals"] = json!([request(4, "toolchange_step", json!({ "step": step }))]);
+    set_status(&mut h, st);
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    !disabled(&h, "Allow")
+}
+
+/// The daemon's `manual_location` goes to the change position (G53 X Y),
+/// and with the fixed sensor every measuring step first goes to the sensor
+/// (G53 X Y): each is a machine position and waits for the mark. On a
+/// plate (Flexible) the measuring steps move only Z, and the plate and
+/// zero steps move nothing sideways: they stay open.
+#[test]
+fn allow_off_for_tool_change_steps_that_go_sideways_while_not_trusted() {
+    use TcStrategy::{FixedSensor, Flexible};
+    let sideways = [(FixedSensor, "manual_location"), (Flexible, "manual_location"), (FixedSensor, "probe_initial"), (FixedSensor, "probe_length"), (FixedSensor, "probe_new")];
+    for (strategy, step) in sideways {
+        assert!(!allow_tc_step(strategy, step, true), "{strategy:?} {step}: Allow off while not trusted");
+        assert!(allow_tc_step(strategy, step, false), "{strategy:?} {step}: Allow on when trusted");
+    }
+    let z_only = [(Flexible, "probe_initial"), (Flexible, "probe_new"), (FixedSensor, "probe_plate"), (FixedSensor, "zero_here"), (FixedSensor, "change")];
+    for (strategy, step) in z_only {
+        assert!(allow_tc_step(strategy, step, true), "{strategy:?} {step}: no sideways move, Allow stays on");
+    }
 }

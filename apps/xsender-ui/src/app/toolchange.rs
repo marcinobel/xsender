@@ -434,8 +434,9 @@ impl App {
     /// same gate as the window's own button for it (`resume`). Going on
     /// from a pause uses `go_on`, so a tool change goes on only through the
     /// helper, once its steps are done, and a rejected line still takes the
-    /// two-step skip question. A run or a move to a place (`Move::from_op`)
-    /// takes the window's one move gate, so it also waits while the window
+    /// two-step skip question. A run or a move to a place (`agent_move`,
+    /// also the helper steps that go to a machine X/Y) takes the window's
+    /// one move gate, so it also waits while the window
     /// does not trust the position (owner decision 2026-12-16, window only:
     /// the daemon does not change). A setting moves nothing, so a board in
     /// inches does not shut it (`$13=0` is the way out); anything else
@@ -443,7 +444,7 @@ impl App {
     pub(super) fn approval_gate(&self, op: &str, args: &Value, m: &MachineState) -> Gate {
         let goes_on = matches!(op, "job_resume" | "cycle_start" | "toolchange_continue");
         if !goes_on {
-            return match Move::from_op(op, args) {
+            return match self.agent_move(op, args) {
                 Some(mv) => self.move_gate(m, mv),
                 None if op == "settings_set" => gate::machine_free_any_units(m),
                 None => gate::machine_free(m),
