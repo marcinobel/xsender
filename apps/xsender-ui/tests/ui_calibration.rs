@@ -30,11 +30,24 @@ fn click(h: &mut H, label: &str) {
     h.run_steps(2);
 }
 
-/// Tools › Calibrate, opened through the page switch.
+/// Tools › Calibrate, opened through the page switch. Each helper jog
+/// answers that it moved: a move counts once the daemon says so (fix card
+/// F2, "`moved` / `moves_done` set on the jog's success").
 fn calibrate_page(m: &MachineState) -> H {
     let mut h = harness(Tab::Tools, status(m));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
     click(&mut h, "Calibrate");
     h
+}
+
+/// The next status report: the same machine, one report later. The next
+/// helper move waits for one after a move (fix card F2, "the move gate
+/// stays closed … until a newer status report").
+fn new_report(h: &mut H) {
+    let mut st = h.state().be.shared.lock().unwrap().status.clone().expect("a status");
+    let seq = st["machine"]["status"]["seq"].as_u64().unwrap_or(0);
+    st["machine"]["status"]["seq"] = json!(seq + 1);
+    set_status(h, st);
 }
 
 /// Tools › Calibrate with the movement tuning steps open.
@@ -90,10 +103,8 @@ fn outline_still_in_program_card() {
     let mut st = status(&machine("Idle"));
     st["file"] = json!({ "name": "part.nc", "path": "/tmp/part.nc", "revision": 7, "info": { "total_lines": 6 } });
     let mut h = harness(Tab::Tools, st);
-    // The program card may fold its run options (plan item B5).
-    if h.query_by_label("Run options").is_some() {
-        click(&mut h, "Run options");
-    }
+    // The program card folds its run options (plan item B5).
+    click(&mut h, "Run options");
     get_within(&h, "Program panel", "Outline").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_outline")["style"], json!("square"));
@@ -138,6 +149,7 @@ fn calibration_has_no_floating_window() {
 fn firmware_tuning_opens_calibrate_with_its_axis() {
     let mut h = harness(Tab::Settings, status(&mid()));
     h.state().be.shared.lock().unwrap().slots.insert("settings".into(), json!([{ "key": 101, "value": "800", "name": "Y steps/mm", "kind": "float", "group": "Y-axis", "changed": false }]));
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
     settings_page(&mut h, "Firmware");
     h.get_by_label("Y-axis").click();
     h.run_steps(2);
@@ -159,6 +171,7 @@ fn helper_move_runs_once_then_redo() {
     assert_eq!(calls(&h, "jog").len(), 1, "a second click sends nothing");
     click(&mut h, "Redo the move");
     assert_eq!(calls(&h, "jog").len(), 1, "Redo does not move by itself");
+    new_report(&mut h);
     assert!(!disabled(&h, "Move X+ 100 mm"), "Redo arms the move again");
     click(&mut h, "Move X+ 100 mm");
     assert_eq!(calls(&h, "jog"), vec![json!({ "feed": 1000.0, "x": 100.0 }), json!({ "feed": 1000.0, "x": 100.0 })]);
@@ -198,6 +211,7 @@ fn squaring_move_refused_without_room() {
     // Point 1 → 2 goes along X: room.
     click(&mut h, "Move to point 2");
     assert_eq!(last(&h, "jog"), json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 }));
+    new_report(&mut h);
     // Point 2 → 3 goes 100 mm toward Y+, but only 19.5 mm are left.
     assert!(disabled(&h, "Move to point 3"), "no room toward Y+");
     assert!(h.query_by_label_contains("not enough room: Y+ 100 mm would pass the travel limit (19.5 mm left)").is_some());
@@ -232,6 +246,7 @@ fn direction_choice_used_in_move() {
     click(&mut h, "X−");
     click(&mut h, "Y−");
     for (p, want) in [(2, json!({ "x": -100.0, "y": 0.0, "feed": 1500.0 })), (3, json!({ "x": 0.0, "y": -100.0, "feed": 1500.0 })), (4, json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 })), (1, json!({ "x": 0.0, "y": 100.0, "feed": 1500.0 }))] {
+        new_report(&mut h);
         click(&mut h, &format!("Move to point {p}"));
         assert_eq!(last(&h, "jog"), want, "to point {p}");
     }
@@ -241,6 +256,7 @@ fn direction_choice_used_in_move() {
 fn squaring_round_runs_once_then_redo() {
     let mut h = squaring(&mid());
     for p in [2, 3, 4, 1] {
+        new_report(&mut h);
         click(&mut h, &format!("Move to point {p}"));
     }
     assert_eq!(calls(&h, "jog").len(), 4);
@@ -251,6 +267,7 @@ fn squaring_round_runs_once_then_redo() {
     assert_eq!(calls(&h, "jog").len(), 4, "a second round needs Redo");
     click(&mut h, "Redo the round");
     assert_eq!(calls(&h, "jog").len(), 4, "Redo does not move by itself");
+    new_report(&mut h);
     click(&mut h, "Move to point 2");
     assert_eq!(calls(&h, "jog").len(), 5);
 }
@@ -263,6 +280,7 @@ fn changing_the_axis_rearms_the_move_and_clears_the_result() {
     work_it_out(&mut h, json!({ "current": 800.0, "new": 808.0, "applied": false }));
     assert!(h.query_by_label("Save new steps per mm").is_some());
     click(&mut h, "Y");
+    new_report(&mut h);
     assert!(h.query_by_label("Save new steps per mm").is_none(), "the X result is gone");
     assert!(!disabled(&h, "Move Y+ 100 mm"), "the move is armed for Y");
 }
@@ -293,6 +311,7 @@ fn squaring_sizes_ignore_drag() {
     drag_field(&mut h, "Height");
     click(&mut h, "Move to point 2");
     assert_eq!(last(&h, "jog"), json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 }), "a drag changed the width");
+    new_report(&mut h);
     click(&mut h, "Move to point 3");
     assert_eq!(last(&h, "jog"), json!({ "x": 0.0, "y": 100.0, "feed": 1500.0 }), "a drag changed the height");
 }
@@ -402,6 +421,7 @@ fn open_helpers_fit_the_panel() {
 fn big_change_confirm_in_view() {
     for (w, hh) in [(1600.0, 1000.0), (1366.0, 768.0)] {
         let mut h = harness_sized(Tab::Tools, status(&mid()), w, hh);
+        h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
         click(&mut h, "Calibrate");
         click(&mut h, "Movement tuning…");
         // Scrolled to, as a person does: on a laptop the steps go below the fold.

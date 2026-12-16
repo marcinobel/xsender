@@ -5,17 +5,34 @@
 //! passed test, two deliberate steps without one. Without a passed test a
 //! missed touch drives the bit into the plate or the tool sensor for the
 //! whole search distance (hazard H45).
+//!
+//! A circuit test counts only for the opening of the step it was made in,
+//! on the link it was made on: an answer that arrives after the step closed,
+//! or a test from before a lost link, a stop or a reset, does not count.
 
 use super::gate::Gate;
 use super::{btn, App};
-use crate::theme::{Tone, T};
+use crate::backend::Shared;
+use crate::theme::{ty, Tone, T};
 use crate::ui_kit::{self, icons::Icon, tone_btn};
 use egui::{vec2, RichText, Sense};
-use serde_json::json;
+use serde_json::{json, Value};
 use xsender_core::state::{ConnState, MachineState};
 
-/// Slot with the last circuit test's answer (`probe_test`).
+/// Slot with the last circuit test's answer (`probe_test`), as
+/// `{ "for": <tag>, "answer": <answer> }`; the tag is `circuit_tag`.
 const PROBE_TEST: &str = "probe_test";
+/// The daemon operation that reads the probe input.
+const PROBE_TEST_OP: &str = "probe_test";
+/// `ConnState::Connected` as the status carries it.
+const CONNECTED: &str = "connected";
+
+/// What a circuit test belongs to: the opening of the start step
+/// (`App::probe_round`) and the board's count of interruptions (a stop, a
+/// reset, an alarm or a lost link) when it was asked.
+fn circuit_tag(round: u64, interruptions: u64) -> Value {
+    json!({ "round": round, "interruptions": interruptions })
+}
 
 /// The probe button whose start step is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +127,7 @@ impl App {
         self.probe_confirm = at == ProbeAt::Tab;
         self.probe_start = (at != ProbeAt::Tab).then_some(at);
         self.probe_untested_ask = false;
-        self.be.shared.lock().unwrap().slots.remove(PROBE_TEST);
+        self.forget_circuit_test();
     }
 
     /// Closes the open start step and forgets its circuit test.
@@ -118,7 +135,38 @@ impl App {
         self.probe_confirm = false;
         self.probe_start = None;
         self.probe_untested_ask = false;
+        self.forget_circuit_test();
+    }
+
+    /// Forgets the circuit test, also one still on its way: its answer is
+    /// for the round that ends here.
+    fn forget_circuit_test(&mut self) {
+        self.probe_round = self.probe_round.wrapping_add(1);
         self.be.shared.lock().unwrap().slots.remove(PROBE_TEST);
+    }
+
+    /// Asks the board whether the probe circuit is closed now. The answer is
+    /// kept with the round and the interruption count of this moment.
+    fn test_circuit(&self, m: &MachineState) {
+        let tag = circuit_tag(self.probe_round, m.interruptions);
+        self.be.call_then(PROBE_TEST_OP, json!({}), None, Some(move |s: &mut Shared, v: &Value| {
+            s.slots.insert(PROBE_TEST.into(), json!({ "for": tag, "answer": v }));
+        }));
+    }
+
+    /// The answer of the circuit test that counts for the open step: made in
+    /// this opening of the step, since the last interruption, and the link
+    /// is up. A test from before a lost link is forgotten for good: the
+    /// clip may be off by the time the link is back.
+    fn circuit_test(&self) -> Option<Value> {
+        let mut s = self.be.shared.lock().unwrap();
+        let machine = s.status.as_ref().map(|v| v["machine"].clone()).unwrap_or(Value::Null);
+        if machine["connection"]["state"] != json!(CONNECTED) {
+            s.slots.remove(PROBE_TEST);
+            return None;
+        }
+        let now = circuit_tag(self.probe_round, machine["interruptions"].as_u64().unwrap_or(0));
+        s.slots.get(PROBE_TEST).filter(|t| t["for"] == now).map(|t| t["answer"].clone()).filter(Value::is_object)
     }
 
     /// Forgets an open tool-change start step (its tool change is over).
@@ -141,7 +189,7 @@ impl App {
 
     /// The last circuit test (since the start step opened) touched.
     pub(super) fn probe_circuit_ok(&self) -> bool {
-        self.be.shared.lock().unwrap().slots.get(PROBE_TEST).is_some_and(|t| t["triggered"].as_bool().unwrap_or(false))
+        self.circuit_test().is_some_and(|t| t["triggered"].as_bool().unwrap_or(false))
     }
 
     /// The probe button `draw` adds – or, once it was clicked, the start step
@@ -184,18 +232,22 @@ impl App {
         let connected = m.connection.state == ConnState::Connected;
         let passed = self.probe_circuit_ok();
         let touch = self.open_touch(m);
-        ui.label(RichText::new("Before probing").strong());
+        ui.label(RichText::new("Before probing").family(ty::semibold()).strong());
         for line in checklist {
             ui.label(RichText::new(format!("• {line}")).text_style(egui::TextStyle::Small));
         }
         if btn(ui, "Test circuit", connected) {
-            self.be.fetch(PROBE_TEST, PROBE_TEST, json!({}));
+            self.test_circuit(m);
         }
         self.circuit_line(ui, touch);
         let mut answer = StepAnswer::Waiting;
+        if !passed && self.probe_untested_ask {
+            // On a line of its own above the buttons, not wrapped around them.
+            ui.add(egui::Label::new(RichText::new(touch.untested_risk()).text_style(egui::TextStyle::Small).color(T.err)).wrap());
+        }
         ui.horizontal_wrapped(|ui| {
             if passed {
-                if gate.explain(tone_btn(ui, "Start probing", Tone::Primary, gate.allowed())).clicked() {
+                if gate.explain(ui_kit::main_btn(ui, "probe_start", "Start probing", gate.allowed())).clicked() {
                     answer = StepAnswer::Start;
                 }
             } else if !self.probe_untested_ask {
@@ -203,11 +255,8 @@ impl App {
                 if gate.explain(r).clicked() {
                     self.probe_untested_ask = true;
                 }
-            } else {
-                ui.label(RichText::new(touch.untested_risk()).text_style(egui::TextStyle::Small).color(T.err));
-                if gate.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, gate.allowed())).clicked() {
-                    answer = StepAnswer::Start;
-                }
+            } else if gate.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, gate.allowed())).clicked() {
+                answer = StepAnswer::Start;
             }
             if btn(ui, "Cancel", true) {
                 answer = StepAnswer::Cancel;
@@ -223,7 +272,7 @@ impl App {
     /// card (plan F5): passed, failed (or the board hides its probe input),
     /// or not tested yet, in the words of what the probe `touch`es.
     fn circuit_line(&self, ui: &mut egui::Ui, touch: Touch) {
-        let tested = self.be.shared.lock().unwrap().slots.get(PROBE_TEST).cloned().filter(|t| t.is_object());
+        let tested = self.circuit_test();
         let small = |t: &str| RichText::new(t).text_style(egui::TextStyle::Small);
         let r = match &tested {
             Some(t) if t["triggered"].as_bool().unwrap_or(false) => ui
