@@ -212,7 +212,7 @@ impl App {
         let connected = m.connection.state == ConnState::Connected;
         if !connected {
             ui_kit::inset(ui, Tone::Warn, |ui| {
-                ui.label(RichText::new("Not connected").strong().color(T.warn));
+                ui.label(RichText::new("Not connected").family(crate::theme::ty::semibold()).color(T.warn));
                 ui.label(RichText::new("Connect to a machine to see and change its firmware settings.").small());
             });
             return;
@@ -321,7 +321,7 @@ impl App {
     /// inside; the restore goes after an automatic snapshot.
     fn restore_defaults_confirm(&mut self, ui: &mut egui::Ui, write: &gate::Gate) {
         ui_kit::inset(ui, Tone::Danger, |ui| {
-            ui.add(egui::Label::new(RichText::new("Restore every firmware setting to its default?").strong().color(T.err)).wrap());
+            ui.add(egui::Label::new(RichText::new("Restore every firmware setting to its default?").family(crate::theme::ty::semibold()).color(T.err)).wrap());
             ui.add(egui::Label::new(RichText::new("xsender takes a snapshot first: afterwards each changed setting has a Reset button that puts its old value back.").small()).wrap());
             // The safe choices first; the risky one apart, on its own line
             // (the card has no room for all three in one), and in danger.
@@ -420,7 +420,7 @@ impl App {
         let value_x = (row_w - SETTING_VALUE_W).max(name_x + SETTING_NUMBER_MIN_W);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            ui.add_sized(vec2(SETTING_KEY_W, line_h), egui::Label::new(RichText::new(format!("${key}")).text_style(crate::theme::ty::mono_small()).color(if pending { T.warn } else { T.accent })));
+            ui.add_sized(vec2(SETTING_KEY_W, line_h), egui::Label::new(RichText::new(format!("${key}")).text_style(crate::theme::ty::mono_small()).color(if pending { T.warn } else { T.dim })));
             let name_w = value_x - name_x - gap;
             ui.allocate_ui_with_layout(vec2(name_w, line_h), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(name_w);

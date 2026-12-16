@@ -347,6 +347,16 @@ impl App {
         self.forgotten_command_toast(ui);
     }
 
+    /// A different command was saved under the forgotten one's name since
+    /// (review R4-m7): saving the old one again would write over it. The
+    /// forgotten command itself, still listed until the forget answers,
+    /// does not count.
+    fn saved_since(&self, f: &ForgottenCommand) -> bool {
+        let s = self.be.shared.lock().unwrap();
+        let saved = s.slots.get("mdi").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        saved.iter().any(|c| c["name"] == json!(f.name) && c["command"] != json!(f.command))
+    }
+
     /// The undo toast of the last forgotten command, until it is used or
     /// closed (`console_body` drops it once it expires). It stays when the
     /// forgotten command was the last one.
@@ -358,7 +368,11 @@ impl App {
         match ui_kit::undo_toast(ui, &f.toast, ui.available_width() - 2.0 * space::M, &Gate::open()) {
             ui_kit::UndoAction::Undo => {
                 if let Some(f) = self.console_forgot.take() {
-                    self.be.call_then("mdi_save", json!({ "name": f.name, "command": f.command }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
+                    if self.saved_since(&f) {
+                        self.be.shared.lock().unwrap().toast(format!("Not undone: a command named {} was saved since.", f.name), false);
+                    } else {
+                        self.be.call_then("mdi_save", json!({ "name": f.name, "command": f.command }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
+                    }
                 }
             }
             ui_kit::UndoAction::Dismiss => self.console_forgot = None,

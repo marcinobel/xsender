@@ -18,6 +18,10 @@ const CHORD_W: f32 = 110.0;
 /// (`config_reset` names the file after the time).
 const RESET_DONE: &str = "Preferences reset. The old ones are saved in the xsender folder (config-before-reset-…).";
 
+/// Said in the Reset preferences confirm: the reset also turns on the
+/// shortcuts that were off, among them the jog and Go to keys.
+const SHORTCUTS_BACK_ON: &str = "Keyboard shortcuts come back on, including the keys that move the machine.";
+
 /// Hold delay the Touch preset sets (ms).
 const TOUCH_HOLD_MS: u64 = 600;
 
@@ -51,21 +55,61 @@ pub(super) fn field_id<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut 
     ui.horizontal_wrapped(|ui| add(ui, l.id)).inner
 }
 
-/// A row of choices (chips) after a label; returns the picked value.
+/// A row of choices (chips) after a label, kept whole; returns the picked
+/// value.
 pub(super) fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
     let mut pick = None;
-    field(ui, label, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (v, t) in opts {
-                let r = ui_kit::choice(ui, *current == json!(v), t);
-                let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
-                if r.clicked() {
-                    pick = Some(*v);
-                }
+    choice_row(ui, label, |ui| {
+        for (v, t) in opts {
+            let r = ui_kit::choice(ui, *current == json!(v), t);
+            let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+            if r.clicked() {
+                pick = Some(*v);
             }
-        });
+        }
     });
     pick
+}
+
+/// A labelled choice group that never breaks between its options (reviews
+/// R8-S3, R7-M2): on the label's line, after the label in the form column,
+/// when it fits there; else whole on the next line. Only a group wider than
+/// the whole row wraps, from the start of its own line. The group's width
+/// is the one drawn last frame, so after a change it settles one frame
+/// later. Options the group adds are labelled by the label.
+pub(super) fn choice_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let key = egui::Id::new(("prefs::choice_row", label));
+    let group_w: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+    let label_w = egui::WidgetText::from(RichText::new(label)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    let beside = label_w <= ui_kit::FORM_LABEL_W - space::XS && ui_kit::FORM_LABEL_W + ui.spacing().item_spacing.x + group_w <= ui.available_width();
+    let (r, drawn_w) = if beside {
+        ui.horizontal(|ui| {
+            let h = crate::theme::layout::current().control_h;
+            let id = ui
+                .allocate_ui_with_layout(vec2(ui_kit::FORM_LABEL_W, h), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(ui_kit::FORM_LABEL_W);
+                    ui.label(RichText::new(label).color(T.dim)).id
+                })
+                .inner;
+            let g = ui.horizontal(|ui| ui.label_inputs_by(id, add));
+            (g.inner, g.response.rect.width())
+        })
+        .inner
+    } else {
+        let id = ui.add(egui::Label::new(RichText::new(label).color(T.dim)).wrap()).id;
+        if group_w > ui.available_width() {
+            // Wrapped, the group is as wide as the row: its own width stays
+            // the one measured on one line.
+            return ui.horizontal_wrapped(|ui| ui.label_inputs_by(id, add)).inner;
+        }
+        let g = ui.horizontal(|ui| ui.label_inputs_by(id, add));
+        (g.inner, g.response.rect.width())
+    };
+    if (drawn_w - group_w).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(key, drawn_w));
+        ui.ctx().request_discard("a choice group changed width");
+    }
+    r
 }
 
 impl App {
@@ -134,7 +178,7 @@ impl App {
     /// into view when it opens.
     fn prefs_reset_confirm(&mut self, ui: &mut egui::Ui) {
         let r = ui_kit::inset(ui, Tone::Warn, |ui| {
-            ui.add(egui::Label::new(RichText::new("Reset the window's look, notifications and keyboard?").strong().color(T.text)).wrap());
+            ui.add(egui::Label::new(RichText::new("Reset the window's look, notifications and keyboard?").family(crate::theme::ty::semibold()).color(T.text)).wrap());
             for (head, items) in [("Goes back to the defaults:", &xsender_core::config::PREFERENCES_RESET[..]), ("Stays as it is:", &xsender_core::config::PREFERENCES_KEPT[..])] {
                 ui.add_space(space::XS);
                 ui.label(RichText::new(head).small().color(T.dim));
@@ -143,13 +187,17 @@ impl App {
                 }
             }
             ui.add_space(space::XS);
+            // Review R3-m2: shortcuts may be off on purpose, so a machine
+            // is not moved by a stray key; the reset turns them all on.
+            ui.add(egui::Label::new(RichText::new(SHORTCUTS_BACK_ON).small().color(T.text)).wrap());
             ui.add(egui::Label::new(RichText::new("A copy of the preferences is saved in the xsender folder first.").small().color(T.text)).wrap());
             ui.horizontal(|ui| {
                 if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
                     self.confirm_prefs_reset = false;
                 }
                 ui.add_space(space::M);
-                if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Danger, true).clicked() {
+                // Warn, not Danger: no machine setting changes, and a copy is kept.
+                if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Warn, true).clicked() {
                     self.confirm_prefs_reset = false;
                     self.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
                         s.slots.remove("config");
