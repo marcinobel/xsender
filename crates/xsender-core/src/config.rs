@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> PathBuf {
     if let Ok(h) = std::env::var("XSENDER_HOME") {
@@ -497,16 +497,48 @@ impl Config {
         }
     }
 
-    /// Where `config_reset` saves the preferences it is about to reset: next
-    /// to the settings file, one file per reset (`at` in Unix seconds).
-    pub fn reset_export_path(at: u64) -> PathBuf {
-        let stamp = utc_stamp(at).replace(' ', "_").replace(':', "-");
-        home_dir().join(format!("{RESET_EXPORT_PREFIX}{stamp}.toml"))
+    /// Where `config_reset` saves the preferences it is about to reset: in
+    /// `dir`, one file per reset (`at_ms` in Unix milliseconds).
+    pub fn reset_export_path(dir: &Path, at_ms: u64) -> PathBuf {
+        Self::reset_export_name(dir, at_ms, 1)
+    }
+
+    /// The `n`th name for a copy made at `at_ms`: the first has no number,
+    /// later ones end in `-2`, `-3`…
+    fn reset_export_name(dir: &Path, at_ms: u64, n: u32) -> PathBuf {
+        let stamp = format!("{}.{:03}", utc_stamp(at_ms / 1000).replace(' ', "_").replace(':', "-"), at_ms % 1000);
+        let again = if n > 1 { format!("-{n}") } else { String::new() };
+        dir.join(format!("{RESET_EXPORT_PREFIX}{stamp}{again}.toml"))
+    }
+
+    /// Saves these preferences in `dir` (made when missing) before a reset,
+    /// and returns the file. An earlier copy is never written over: a name
+    /// already taken gets a number, and after [`RESET_EXPORT_TRIES`] names
+    /// it is an error, so no copy and no reset.
+    pub fn save_reset_export(&self, dir: &Path, at_ms: u64) -> Result<PathBuf> {
+        use std::io::Write;
+        let text = toml::to_string_pretty(self)?;
+        std::fs::create_dir_all(dir).with_context(|| format!("make the folder {}", dir.display()))?;
+        for n in 1..=RESET_EXPORT_TRIES {
+            let export = Self::reset_export_name(dir, at_ms, n);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&export) {
+                Ok(mut f) => {
+                    f.write_all(text.as_bytes()).with_context(|| format!("save the preferences to {} before the reset", export.display()))?;
+                    return Ok(export);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).with_context(|| format!("save the preferences to {} before the reset", export.display())),
+            }
+        }
+        anyhow::bail!("save the preferences before the reset: {} copies from this moment exist already in {}", RESET_EXPORT_TRIES, dir.display())
     }
 }
 
 /// Start of the file name `config_reset` saves the old preferences under.
 pub const RESET_EXPORT_PREFIX: &str = "config-before-reset-";
+
+/// Names `config_reset` tries for copies made in the same millisecond.
+const RESET_EXPORT_TRIES: u32 = 100;
 
 /// What "Reset preferences" sets back to defaults, in the window's words
 /// (see [`Config::with_preferences_reset`]).
@@ -885,5 +917,41 @@ mod tests {
         // A settings file from before these fields still loads, with defaults.
         let old: Config = toml::from_str("ui_light = true\n[probe]\nz_thickness = 12.0\n").unwrap();
         assert_eq!((old.ui_density.as_str(), old.reduce_motion, old.probe.corner, old.probe.z_thickness), ("comfortable", None, Corner::FrontLeft, 12.0));
+    }
+
+    /// Two resets in one second get two names (review R1-M6, R5-m4).
+    #[test]
+    fn reset_export_name_has_milliseconds() {
+        let dir = Path::new("/x");
+        let (a, b) = (Config::reset_export_path(dir, 1_796_738_585_001), Config::reset_export_path(dir, 1_796_738_585_002));
+        assert_ne!(a, b, "same second, different milliseconds");
+        assert_eq!(a, dir.join("config-before-reset-2026-12-08_14-03-05.001.toml"));
+    }
+
+    /// A copy already saved under the name is never written over: the
+    /// old preferences in it stay, and this copy goes to a new file.
+    #[test]
+    fn reset_export_never_overwrites_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = 1_796_738_585_001;
+        let first = Config::reset_export_path(dir.path(), at);
+        std::fs::write(&first, "earlier copy").unwrap();
+        let c = Config { dro_decimals: 1, ..Config::default() };
+        let saved = c.save_reset_export(dir.path(), at).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "earlier copy", "the earlier copy stays");
+        assert_ne!(saved, first);
+        assert!(saved.file_name().unwrap().to_string_lossy().starts_with(RESET_EXPORT_PREFIX), "{saved:?}");
+        let back: Config = toml::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+        assert_eq!(back, c, "this copy holds these preferences");
+    }
+
+    /// The xsender folder may not exist yet: the copy creates it.
+    #[test]
+    fn reset_export_creates_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("new-home");
+        let saved = Config::default().save_reset_export(&home, 1_796_738_585_001).unwrap();
+        assert_eq!(saved.parent(), Some(home.as_path()));
+        assert!(saved.is_file(), "{saved:?}");
     }
 }

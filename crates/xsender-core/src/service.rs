@@ -570,7 +570,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("backups_list", NoArgs, Safe, true, "Saved copies of firmware settings (made by the backup schedule)."),
         op!("config_export", PathArgs, Safe, false, "Save xsender's own preferences to a file."),
         op!("config_import", PathArgs, Settings, false, "Load xsender's preferences from a file (machine safety rules are kept)."),
-        op!("config_reset", NoArgs, Settings, false, "Reset the window's look, notifications and keyboard shortcuts to defaults; the machine setup and safety rules are kept: probe plate, tool change, rotary, machine profile, park, safe height, spindle and laser ranges, saved commands, jogging and job settings. The old preferences are saved first to config-before-reset-<date>.toml in the xsender folder."),
+        op!("config_reset", NoArgs, Settings, false, "Reset the window's look, notifications and keyboard shortcuts to defaults; the machine setup and safety rules are kept: probe plate, tool change, rotary, machine profile, park, safe height, spindle and laser ranges, saved commands, jogging and job settings. The old preferences are saved first to config-before-reset-<UTC date and time>.toml in the xsender folder."),
         op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, shortcuts...)."),
         op!("shortcuts_export", ExportArgs, Safe, true, "Save keyboard shortcuts to a file (json to re-import, html to print)."),
         op!("shortcuts_import", PathArgs, Safe, false, "Load keyboard shortcuts from a json file."),
@@ -2493,10 +2493,12 @@ impl Service {
             "config_reset" => {
                 let mut c = self.inner.cfg.lock().unwrap();
                 // The old preferences are saved first: no copy, no reset.
-                let export = Config::reset_export_path(now_ms() / 1000);
-                std::fs::write(&export, toml::to_string_pretty(&*c)?).with_context(|| format!("save the preferences to {} before the reset", export.display()))?;
-                *c = c.with_preferences_reset();
-                c.save()?;
+                c.save_reset_export(&config::home_dir(), now_ms())?;
+                // Saved before it is kept: a settings file that cannot be
+                // written leaves the daemon's preferences as they were.
+                let reset = c.with_preferences_reset();
+                reset.save()?;
+                *c = reset;
                 Ok(json!(*c))
             }
             "settings_export" => {
