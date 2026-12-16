@@ -12,7 +12,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use serde_json::{json, Value};
-use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason};
+use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason, PositionAlarms};
 use xsender_ui::app::{App, Tab, APPROVAL_ARM};
 use xsender_ui::theme::{layout as metrics, ty};
 
@@ -536,4 +536,30 @@ fn emphasised_lines_use_the_semibold_family() {
     let fam = families_of(&h, still);
     assert!(!fam.is_empty(), "the warning is drawn");
     assert!(fam.iter().all(|f| *f == ty::semibold()), "{fam:?}");
+}
+
+// ---- Alarms the window never sees as a state ---------------------------------
+
+/// The TTC450 stopped while it homes: `ALARM:8`, then the board unlocks
+/// itself and reports Idle at a position nobody knows. No frame shows the
+/// Alarm state; the daemon's count of alarms that may lose the position
+/// (`position_alarms`) is what sets the mark.
+#[test]
+fn an_alarm_the_board_unlocks_by_itself_marks_the_position() {
+    let mut h = harness(Tab::Control, status(&idle(true, 1)));
+    set_status(&mut h, status(&idle(true, 1)));
+    assert_eq!(pill(&h), "Idle");
+    let mut after = idle(false, 1);
+    after.interruptions = 1;
+    after.position_alarms = PositionAlarms { count: 1, last: Some(8) };
+    set_status(&mut h, status(&after));
+    assert_eq!(pill(&h), "Idle · not homed", "alarm 8 came and went between two frames");
+    assert!(h.query_all_by_label_contains("After alarm 8").next().is_some(), "the banner names the alarm");
+    let mut homed = after.clone();
+    homed.status.homed = true;
+    homed.full_homings = 2;
+    set_status(&mut h, status(&homed));
+    assert_eq!(pill(&h), "Idle", "a full homing clears it");
+    set_status(&mut h, status(&homed));
+    assert_eq!(pill(&h), "Idle", "the same count again is no new alarm");
 }

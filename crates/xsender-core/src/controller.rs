@@ -809,7 +809,7 @@ impl Actor {
                     let _ = reply.send(Err(anyhow!("already connected; disconnect first")));
                     return;
                 }
-                self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, full_homings: self.st.full_homings, ..Default::default() };
+                self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, full_homings: self.st.full_homings, position_alarms: self.st.position_alarms, ..Default::default() };
                 self.units_due = UnitsDue::default();
                 self.home_began_homed = None;
                 self.st.connection.state = ConnState::Connecting;
@@ -1464,6 +1464,9 @@ impl Actor {
                 if matches!(code, 1 | 3 | 6 | 7 | 8 | 9 | 10) {
                     self.st.status.homed = false;
                 }
+                if codes::loses_position(code) {
+                    self.st.position_alarms = PositionAlarms { count: self.st.position_alarms.count + 1, last: Some(code) };
+                }
                 if self.sent.iter().any(|s| is_homing_line(&s.text)) {
                     self.homing_alarm = true;
                 }
@@ -2013,6 +2016,34 @@ mod tests {
         in_flight(&mut a, "$H");
         board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "ok", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
         assert_eq!(a.st.full_homings, 1);
+    }
+
+    /// Every alarm that may lose the position counts, with its code, also
+    /// when the board unlocks itself right after: the TTC450 after a stop
+    /// during homing answers `ALARM:8` and reports Idle, never Alarm.
+    #[tokio::test]
+    async fn alarms_that_may_lose_the_position_are_counted() {
+        let mut a = linked();
+        board_says(&mut a, &["ALARM:8", "ok", "[MSG:'$H'|'$X' to unlock]", "[MSG:Caution: Unlocked]", "<Idle|MPos:2.993,2.992,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) });
+        board_says(&mut a, &["ALARM:5", "<Alarm|MPos:0.000,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) }, "a missed probe keeps the position");
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0>", "<Alarm|MPos:0.000,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) }, "the Alarm state without a line names no code");
+        for (n, code) in [1, 2, 3, 6, 7, 9, 10, 11].into_iter().enumerate() {
+            board_says(&mut a, &[&format!("ALARM:{code}")]).await;
+            assert_eq!(a.st.position_alarms, PositionAlarms { count: 2 + n as u64, last: Some(code) });
+        }
+    }
+
+    /// Like the count of full homings, the count of alarms survives a new link.
+    #[tokio::test]
+    async fn the_alarm_count_survives_a_new_link() {
+        let mut a = linked();
+        board_says(&mut a, &["ALARM:2"]).await;
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_cmd(Cmd::Connect(Target::Serial { port: "/nonexistent/xsender-test-port".into(), baud: 115200 }, reply)).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(2) });
     }
 
     /// A homing the board started itself (a button on the machine): the

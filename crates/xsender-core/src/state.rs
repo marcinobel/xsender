@@ -174,6 +174,20 @@ pub struct MachineState {
     /// between two looks.
     #[serde(default)]
     pub full_homings: u64,
+    /// Alarms after which the position may be wrong until a full homing
+    /// (`codes::loses_position`), counted as their `ALARM:` line comes – also
+    /// when the board unlocks itself right after and never reports the
+    /// Alarm state (the TTC450 after a stop during homing). Only grows, also
+    /// over a new link, like `full_homings`.
+    #[serde(default)]
+    pub position_alarms: PositionAlarms,
+}
+
+/// How many alarms that may lose the position came, and the last one's code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PositionAlarms {
+    pub count: u64,
+    pub last: Option<u32>,
 }
 
 /// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
