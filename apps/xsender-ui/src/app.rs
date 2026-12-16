@@ -34,6 +34,7 @@ mod spindle;
 mod keys;
 mod prefs;
 mod probe;
+mod probe_start;
 mod settings;
 mod shell;
 pub use alerts::APPROVAL_ARM;
@@ -380,6 +381,9 @@ pub struct App {
     typed_told: Option<Instant>,
     /// "Start without testing…" was clicked in the probe confirm step.
     probe_untested_ask: bool,
+    /// A probe button outside the Probe tab whose start step is open (see
+    /// `probe_start.rs`).
+    probe_start: Option<probe_start::ProbeAt>,
     /// "Stop spindle" during a running job waits for its confirm.
     spindle_stop_ask: bool,
     /// The "Run from line N?" summary, made once when it opens: (line,
@@ -586,6 +590,7 @@ impl App {
             typed_until: None,
             typed_told: None,
             probe_untested_ask: false,
+            probe_start: None,
             spindle_stop_ask: false,
             run_from_text: None,
         }

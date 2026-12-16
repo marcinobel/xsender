@@ -2,6 +2,7 @@
 
 use super::control::right_aligned;
 use super::gate::{self, Gate};
+use super::probe_start::{ProbeAt, BIT_ABOVE, CLIP_ON};
 use super::App;
 use crate::backend::Shared;
 use crate::theme::{card_frame, elevation, space, ty, Tone, T};
@@ -104,6 +105,31 @@ fn step_op(step: &str) -> &str {
     if step == "set_z" { "probe_plate" } else { step }
 }
 
+/// Helper steps that touch a plate or sensor: they start through the
+/// probe-start step, like every other probe button (plan A1).
+fn step_probes(step: &str) -> bool {
+    matches!(step, "probe_initial" | "probe_new" | "probe_length" | "set_z")
+}
+
+/// The "Before probing" lines for a helper step that probes.
+fn tc_checklist(step: &str) -> &'static [&'static str] {
+    if step == "set_z" {
+        &["Place the plate on the work, under the bit.", CLIP_ON, BIT_ABOVE]
+    } else {
+        &["Put the touch plate in its place for measuring the tool, or clear the tool sensor.", CLIP_ON]
+    }
+}
+
+/// The start step of the card's own button for `step`.
+fn tc_probe_at(step: &str, redo: bool) -> ProbeAt {
+    ProbeAt::ToolChange { step: step.to_string(), redo }
+}
+
+/// A quiet text link for a deliberate way past a check.
+fn quiet_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.link(RichText::new(text).text_style(egui::TextStyle::Small))
+}
+
 /// The re-zero strategies: on Continue the daemon lifts, goes back to
 /// where the job stopped, restarts the spindle and puts the modes back.
 /// Pause and Run code go on from where the tool is, as the program left
@@ -193,6 +219,8 @@ impl App {
             self.tc_small = false;
             self.tc_force_ask = None;
             self.tc_z_ask = None;
+            // Nor with an earlier change's open probe-start step.
+            self.close_tool_change_probe_start();
             let mut s = self.be.shared.lock().unwrap();
             s.slots.remove("tc");
             s.slots.remove(TC_REFRESH);
@@ -581,9 +609,42 @@ impl App {
             // The foot's compact Set Z row: both buttons fit one row.
             self.tc_set_z_actions(ui, m, &step_gate, true);
         } else {
-            ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, &steps[k], tool, &step_gate, true));
+            self.tc_step_row(ui, m, &steps[k], tool, &step_gate, true);
         }
         true
+    }
+
+    /// The buttons of step `s` in a row – or, once its probe button was
+    /// clicked, the probe-start step in their place.
+    fn tc_step_row(&mut self, ui: &mut egui::Ui, m: &MachineState, s: &str, tool: u32, step_gate: &Gate, compact: bool) {
+        if step_probes(s) && self.probe_start_open(&tc_probe_at(s, false)) {
+            let g = self.tc_main_gate(m, s, step_gate);
+            if self.probe_start_step(ui, m, &g, tc_checklist(s)) {
+                self.tc_run_step(s);
+            }
+            return;
+        }
+        ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, s, tool, step_gate, compact));
+    }
+
+    /// Whether the main button of step `s` may act now: the step gate, the
+    /// spindle at the change step, the plate's own gate at Set Z.
+    fn tc_main_gate(&self, m: &MachineState, s: &str, step_gate: &Gate) -> Gate {
+        if !step_gate.allowed() {
+            step_gate.clone()
+        } else if s == "change" && self.spindle_on(m) {
+            Gate::closed(SPINDLE_ON)
+        } else if s == "set_z" {
+            self.tc_plate_gate(m)
+        } else {
+            Gate::open()
+        }
+    }
+
+    /// Sends helper step `s` (its operation, see `step_op`).
+    fn tc_run_step(&mut self, s: &str) {
+        self.offsets_changed_here();
+        self.be.call_then("toolchange_step", json!({ "step": step_op(s) }), None, Some(refresh));
     }
 
     /// The buttons of step `s`: its main action (or the first-tool choice),
@@ -605,11 +666,13 @@ impl App {
                 }
             }
         } else {
-            let main = if hands_in { Gate::closed(SPINDLE_ON) } else if s == "set_z" { self.tc_plate_gate(m) } else { Gate::open() };
-            let main = if can_step { main } else { step_gate.clone() };
+            let main = self.tc_main_gate(m, s, step_gate);
             if main.explain(main_btn(ui, button, main.allowed())).clicked() {
-                self.offsets_changed_here();
-                self.be.call_then("toolchange_step", json!({ "step": step_op(s) }), None, Some(refresh));
+                if step_probes(s) {
+                    self.open_probe_start(tc_probe_at(s, false));
+                } else {
+                    self.tc_run_step(s);
+                }
             }
             if hands_in {
                 self.tc_stop_spindle(ui, m, h);
@@ -662,7 +725,7 @@ impl App {
             }
             if !short {
                 ui.add_space(space::XS);
-                ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, &s, tool, &step_gate, false));
+                self.tc_step_row(ui, m, &s, tool, &step_gate, false);
             }
         } else if !steps.is_empty() {
             ui.add_space(space::S);
@@ -680,12 +743,24 @@ impl App {
             None => steps.len().checked_sub(1),
         };
         if let Some(p) = prev.filter(|p| steps[*p] != "choose") {
-            let (title, _, _) = step_text(&steps[p], tool);
-            let r = ui_kit::btn_sm(ui, "Redo previous step", can_step);
-            let r = if can_step { ui_kit::tip(r, format!("Do \"{title}\" again")) } else { step_gate.explain(r) };
-            if r.clicked() {
-                self.offsets_changed_here();
-                self.be.call_then("toolchange_step", json!({ "step": step_op(&steps[p]) }), None, Some(refresh));
+            let step = steps[p].clone();
+            let redo = tc_probe_at(&step, true);
+            if step_probes(&step) && self.probe_start_open(&redo) {
+                // A measurement done again probes again: the same start step.
+                if self.probe_start_step(ui, m, &step_gate, tc_checklist(&step)) {
+                    self.tc_run_step(&step);
+                }
+            } else {
+                let (title, _, _) = step_text(&step, tool);
+                let r = ui_kit::btn_sm(ui, "Redo previous step", can_step);
+                let r = if can_step { ui_kit::tip(r, format!("Do \"{title}\" again")) } else { step_gate.explain(r) };
+                if r.clicked() {
+                    if step_probes(&step) {
+                        self.open_probe_start(redo);
+                    } else {
+                        self.tc_run_step(&step);
+                    }
+                }
             }
         }
         self.tc_mini_jog(ui, m);
@@ -725,6 +800,13 @@ impl App {
     /// label size, so both fit one row of the narrowest card.
     fn tc_set_z_actions(&mut self, ui: &mut egui::Ui, m: &MachineState, step_gate: &Gate, compact: bool) {
         let plate = if step_gate.allowed() { self.tc_plate_gate(m) } else { step_gate.clone() };
+        let at = tc_probe_at("set_z", false);
+        if self.probe_start_open(&at) {
+            if self.probe_start_step(ui, m, &plate, tc_checklist("set_z")) {
+                self.tc_probe_plate(false);
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             let probe = if compact {
                 ui_kit::tone_btn(ui, "Probe the work surface", Tone::Primary, plate.allowed())
@@ -732,7 +814,7 @@ impl App {
                 ui_kit::tone_btn_sized(ui, "Probe the work surface", Tone::Primary, plate.allowed(), vec2(0.0, TC_MAIN_H))
             };
             if plate.explain(probe).clicked() {
-                self.tc_probe_plate(false);
+                self.open_probe_start(at);
             }
             // Compact, the button shows "Zero Z here"; its name keeps the
             // method, and starts with the visible words (WCAG 2.5.3).
@@ -797,21 +879,23 @@ impl App {
             if !(pinned && steps_left) {
                 self.tc_continue_note(ui, known.as_ref(), steps_left, z_left);
             }
-            ui.horizontal_wrapped(|ui| {
+            // One row (not wrapped), so Stop job sits at its right end, well
+            // away from the quiet links (plan F4), without a row of their own:
+            // a short card has no height to spare.
+            ui.horizontal(|ui| {
                 let r = ui_kit::tone_btn(ui, "Continue job", Tone::Ok, go.allowed());
                 if go.explain(r).clicked() {
                     self.continue_job();
                 }
                 // The first of the two steps past the steps or past Set Z.
-                if steps_left && ui_kit::btn_sm(ui, "Skip the steps…", true).clicked() {
+                if steps_left && quiet_link(ui, "Skip the steps…").clicked() {
                     self.tc_force_ask = key;
                     self.tc_ask_focus = true;
                 }
-                if z_left && ui_kit::btn_sm(ui, "Z is unchanged…", true).clicked() {
+                if z_left && quiet_link(ui, "Z is unchanged…").clicked() {
                     self.tc_z_ask = key;
                     self.tc_ask_focus = true;
                 }
-                ui.add_space(space::M);
                 self.tc_stop_job(ui);
             });
         }
@@ -846,10 +930,14 @@ impl App {
         ui.label(RichText::new(next).text_style(egui::TextStyle::Small).color(T.dim));
     }
 
+    /// Stop job at the right end of the foot's row, in the same place with
+    /// and without a second-step question open.
     fn tc_stop_job(&mut self, ui: &mut egui::Ui) {
-        if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
-            self.be.call("job_stop", json!({}));
-        }
+        right_aligned(ui, "tc_stop_job", |ui| {
+            if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
+                self.be.call("job_stop", json!({}));
+            }
+        });
     }
 
     /// The second step of a way on past the card's checks, in place of the
@@ -861,7 +949,7 @@ impl App {
         let r = ui.label(RichText::new(caution).text_style(egui::TextStyle::Small).color(T.err));
         ui_kit::a11y::live(&r, false);
         let mut yes = false;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let cancel = ui_kit::btn_sm(ui, "Cancel", true);
             if std::mem::take(&mut self.tc_ask_focus) {
                 cancel.request_focus();
@@ -871,7 +959,6 @@ impl App {
                 self.tc_z_ask = None;
             }
             yes = g.explain(ui_kit::tone_btn(ui, confirm, Tone::Warn, g.allowed())).clicked();
-            ui.add_space(space::M);
             self.tc_stop_job(ui);
         });
         yes

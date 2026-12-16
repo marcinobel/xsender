@@ -85,6 +85,16 @@ fn a_axis_help_says_only_saving_writes() {
     assert!(h.query_by_label("Written to the board when rotary mode is on.").is_none());
 }
 
+/// Plan A1 "One probe-start step for every probe button": a probe button
+/// opens "Before probing"; this answers it with the two-step start without
+/// a circuit test.
+fn start_untested(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>) {
+    h.get_by_label("Start without testing…").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click_accesskit();
+    h.run_steps(2);
+}
+
 #[test]
 fn rotary_page_shows_on_request_and_sends_its_actions() {
     let mut h = harness(Tab::Tools, status(&a_axis_machine()));
@@ -112,6 +122,7 @@ fn rotary_page_shows_on_request_and_sends_its_actions() {
     h.run_steps(2);
     h.get_by_label("Probe rotary Z").click();
     h.run_steps(2);
+    start_untested(&mut h);
     assert_eq!(last(&h, "rotary_probe_z"), json!({ "offset": 25.0 }));
     h.get_by_label("Setup").click();
     h.run_steps(2);
@@ -195,6 +206,7 @@ fn rotary_tools_surfacing_centre_and_track_holes() {
     h.run_steps(2);
     h.get_by_label("Find the rotary centre (Y and Z)").click();
     h.run_steps(2);
+    start_untested(&mut h);
     assert_eq!(last(&h, "rotary_find_center"), json!({ "offset": 39.0 }));
     h.get_by_label("Make a job").click();
     h.run_steps(2);
