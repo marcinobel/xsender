@@ -116,6 +116,9 @@ fn no_control_is_clipped_by_the_fixed_machine_card_width() {
     }
     let mut h = harness(Tab::Info, status(&machine("Idle")));
     // Plan D6: "Info pages: Machine, Jobs (Statistics + History), Maintenance, About".
+    // "Overview", not "Machine": the lead's commit 6de937f, "After the tab
+    // rename (D6b) two tabs were named Machine (the main tab and the Info
+    // page)". The owner did not name it; it waits for the owner.
     for page in ["Jobs", "Maintenance", "About", "Overview"] {
         // Plan E5b: "Tools, Info and Settings page switches use `ui_kit::subnav`".
         h.get_by_role_and_label(egui::accesskit::Role::TabList, "Info pages").get_by_role_and_label(egui::accesskit::Role::Tab, page).click();

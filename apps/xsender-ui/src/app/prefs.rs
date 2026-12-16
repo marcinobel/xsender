@@ -78,7 +78,7 @@ pub(super) fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts:
 /// is the one drawn last frame, so after a change it settles one frame
 /// later. Options the group adds are labelled by the label.
 pub(super) fn choice_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let key = egui::Id::new(("prefs::choice_row", label));
+    let key = egui::Id::unique(("prefs::choice_row", label));
     let group_w: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
     let label_w = egui::WidgetText::from(RichText::new(label)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
     let beside = label_w <= ui_kit::FORM_LABEL_W - space::XS && ui_kit::FORM_LABEL_W + ui.spacing().item_spacing.x + group_w <= ui.available_width();

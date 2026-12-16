@@ -46,8 +46,10 @@ fn fills_at(shapes: &[ClippedShape], r: Rect) -> Vec<Color32> {
 // ------------------------------------------------------------------ E5b
 
 /// The pages of `list` as (label, rect, selected), in the order shown. Only
-/// tabs inside the named tab list count, so a main tab of the same name
-/// ("Machine") is not mixed in.
+/// tabs inside the named tab list count, so a main tab of the same name is
+/// not mixed in. (Info's first page is "Overview": the lead's commit 6de937f,
+/// "After the tab rename (D6b) two tabs were named Machine (the main tab
+/// and the Info page)".)
 fn subnav_pages(h: &H, list: &str, pages: &[&str]) -> Result<Vec<(String, Rect, Option<bool>)>, String> {
     let Some(nav) = h.query_by_role_and_label(Role::TabList, list) else {
         return Err(format!("no tab list `{list}`"));
@@ -61,9 +63,18 @@ fn subnav_pages(h: &H, list: &str, pages: &[&str]) -> Result<Vec<(String, Rect, 
         .collect()
 }
 
+/// The width a subnav segment needs to show `label` selected: its semibold
+/// small text, the check mark (12) and its gap (4), and the side padding.
+fn segment_need(h: &H, label: &str) -> f32 {
+    let small = h.ctx.global_style().text_styles[&egui::TextStyle::Small].size;
+    let text = h.ctx.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::new(small, theme::ty::semibold()), Color32::WHITE).size().x);
+    text + 12.0 + 4.0 + 2.0 * theme::space::XS
+}
+
 /// Checks one sub-navigation: a tab list of `pages`, only `current`
-/// selected, one row of equal segments, the selected one on the soft
-/// accent fill. Returns what is wrong.
+/// selected, one row of segments one gap apart – equal while every label
+/// fits an equal share, else each at least as wide as its label needs –
+/// the selected one on the soft accent fill. Returns what is wrong.
 fn subnav_faults(h: &H, list: &str, pages: &[&str], current: &str) -> Vec<String> {
     let rows = match subnav_pages(h, list, pages) {
         Ok(r) => r,
@@ -80,13 +91,29 @@ fn subnav_faults(h: &H, list: &str, pages: &[&str], current: &str) -> Vec<String
     if !rects.windows(2).all(|p| (p[0].center().y - p[1].center().y).abs() < 0.5) {
         bad.push(format!("{list}: segments not on one row: {rects:?}"));
     }
-    // Equal widths while every label fits; a longer label widens its
-    // segment rather than being cut (`subnav_labels_are_never_cut_when_the_
-    // row_has_room`, lead's change after S9's report). The segments still
-    // sit one gap apart, as one component.
+    // The segments sit one gap apart, as one component.
     let gaps: Vec<f32> = rects.windows(2).map(|p| p[1].min.x - p[0].max.x).collect();
     if !gaps.windows(2).all(|g| (g[0] - g[1]).abs() < 1.0) {
         bad.push(format!("{list}: segments not evenly spaced: {rects:?}"));
+    }
+    // Review R2-m3: equal widths while every label fits an equal share; a
+    // longer label widens its segment rather than being cut, while the row
+    // has room for every need (`subnav_labels_are_never_cut_when_the_row_
+    // has_room`, lead's change after S9's report).
+    let widths: Vec<f32> = rects.iter().map(|r| r.width()).collect();
+    let total: f32 = widths.iter().sum();
+    let share = (total / widths.len().max(1) as f32).floor();
+    let needs: Vec<f32> = rows.iter().map(|(l, _, _)| segment_need(h, l)).collect();
+    if needs.iter().all(|n| *n <= share) || needs.iter().sum::<f32>() > total + 1.0 {
+        if !widths.windows(2).all(|w| (w[0] - w[1]).abs() < 1.0) {
+            bad.push(format!("{list}: every label fits an equal share ({share}), but the widths differ: {widths:?}"));
+        }
+    } else {
+        for ((label, _, _), (w, need)) in rows.iter().zip(widths.iter().zip(&needs)) {
+            if *w < need - 0.5 {
+                bad.push(format!("{list} › {label}: {w:.1} wide, its label needs {need:.1}"));
+            }
+        }
     }
     if let Some((_, r, _)) = rows.iter().find(|(l, _, _)| l == current)
         && !fills_at(&h.output().shapes, *r).contains(&theme::T.accent_soft)
@@ -121,6 +148,9 @@ fn every_subnav_is_the_same_component() {
     }
 
     let mut h = harness(Tab::Info, status(&machine("Idle")));
+    // "Overview", not "Machine": the lead's commit 6de937f, "After the tab
+    // rename (D6b) two tabs were named Machine (the main tab and the Info
+    // page)". The owner did not name it; it waits for the owner.
     let info = ["Overview", "Jobs", "Maintenance", "About"];
     bad.extend(subnav_faults(&h, "Info pages", &info, "Overview"));
     if subnav_pages(&h, "Info pages", &info).is_ok() {

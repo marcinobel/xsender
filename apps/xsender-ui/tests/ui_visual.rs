@@ -112,6 +112,9 @@ fn shop_floor_safety_buttons_at_least_19mm_at_100_percent() {
     assert!(s.motion_h >= 72.0, "motion height {} under 72", s.motion_h);
     assert!(s.override_step.x >= 72.0 && s.override_step.y >= 56.0, "override step {:?} under 72×56", s.override_step);
     assert!(s.step_gap >= 12.0, "gap between jog steps {} under 12", s.step_gap);
+    // Plan E2b: "Set 0 follows the motion floor (72)" (test reviewer, wave 4:
+    // no test checked it any more).
+    assert!(s.set0.y >= 72.0, "Set 0 {:?} under 72 high", s.set0);
     // Hold, Stop job and Stop now, the jog keys and the motion buttons are
     // 19 mm both ways.
     for (what, side) in [("safety button", s.safety_btn.min_elem()), ("jog key", s.jog_key.min_elem()), ("motion button", s.motion_h)] {
@@ -379,6 +382,38 @@ fn macro_run_tone_matches_program_run() {
     assert!(program_run.contains(&solid(Tone::Ok).0), "the program Run is the Ok tone: {program_run:?}");
     assert!(macro_run.contains(&solid(Tone::Ok).0), "macro Run {macro_run:?} is not the program Run's tone");
     assert!(!macro_run.contains(&solid(Tone::Primary).0), "macro Run still accent: {macro_run:?}");
+}
+
+// ------------------------------------------------------------- wave 4 F3
+
+/// Plan 8a: emphasis uses the semibold face; a badge's text had
+/// `.color(..).strong()`, which changes nothing once a colour is set.
+#[test]
+fn badge_text_is_semibold() {
+    let mut h = kit_ui(|ui| {
+        ui_kit::badge(ui, "changed", theme::T.warn);
+    });
+    h.run();
+    let runs = texts(&h.output().shapes, "changed");
+    assert!(!runs.is_empty() && runs.iter().all(|(_, f, _)| *f == ty::semibold()), "{runs:?}");
+}
+
+/// Callers that lay out around a badge (the status bar's spindle badge)
+/// ask the kit for its width instead of measuring it again their own way.
+#[test]
+fn badge_width_is_the_drawn_width() {
+    let mut h = kit_state(
+        |ui, w: &mut f32| {
+            ui.horizontal(|ui| {
+                *w = ui_kit::badge_width(ui, "Spindle 12000 rpm");
+                ui_kit::badge(ui, "Spindle 12000 rpm", theme::T.ok);
+            });
+        },
+        0.0_f32,
+    );
+    h.run();
+    let want = h.get_by_label("Spindle 12000 rpm").rect().width();
+    assert!((h.state() - want).abs() < 0.5, "badge_width {} but the badge is {want} wide", h.state());
 }
 
 // ------------------------------------------------------------------- E7
