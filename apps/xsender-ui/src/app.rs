@@ -392,6 +392,9 @@ pub struct App {
     /// A probe button outside the Probe tab whose start step is open (see
     /// `probe_start.rs`).
     probe_start: Option<probe_start::ProbeAt>,
+    /// Counts the openings and closings of a probe start step: a circuit
+    /// test counts only for the opening it was made in.
+    probe_round: u64,
     /// "Stop spindle" during a running job waits for its confirm.
     spindle_stop_ask: bool,
     /// The "Run from line N?" summary, made once when it opens: (line,
@@ -602,6 +605,7 @@ impl App {
             typed_told: None,
             probe_untested_ask: false,
             probe_start: None,
+            probe_round: 0,
             spindle_stop_ask: false,
             run_from_text: None,
         }

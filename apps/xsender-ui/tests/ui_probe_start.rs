@@ -428,7 +428,7 @@ fn circuit_result_wraps_in_narrow_panel() {
 fn surface_above_axis_ignores_drag() {
     let mut h = rotary_zero();
     let before = h.get_by_label("Surface above the axis").value();
-    assert!(before.as_deref().is_some_and(|v| v.starts_with("39")), "the default, 39 mm: {before:?}");
+    assert_eq!(before.as_deref(), Some("39.000 mm"), "the default, 39 mm, as the typed field shows it");
     drag_field(&mut h, "Surface above the axis");
     assert_eq!(h.get_by_label("Surface above the axis").value(), before, "a drag changes nothing");
     open_step(&mut h, "Probe rotary Z");

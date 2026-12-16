@@ -123,6 +123,18 @@ pub(super) enum RotaryFit {
     FourAxisOnYPort,
 }
 
+/// A neutral button whose long label wraps in the room left instead of
+/// running past the card edge (the kit's buttons never wrap), at the
+/// control height. Its accessible name is the whole label.
+fn wrapping_btn(ui: &mut egui::Ui, text: &str, g: &Gate) -> egui::Response {
+    let room = (ui.available_width() - 2.0 * ui.spacing().button_padding.x).max(0.0);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    // The button's own text colour when on; the kit's dim when off.
+    let color = if g.allowed() { egui::Color32::PLACEHOLDER } else { T.dim };
+    let label = ui.painter().layout(text.to_string(), font, color, room);
+    g.explain(ui_kit::btn_h(ui, label, g.allowed(), crate::theme::layout::current().control_h))
+}
+
 impl App {
     /// The toolpath to draw for a rotary file, and where the tool sits.
     pub(super) fn rotary_scene(&mut self, prog: &Program, status: &Option<Value>, m: &Option<MachineState>) -> Option<RotaryScene> {
@@ -206,7 +218,7 @@ impl App {
         };
         let free = m.map(super::gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
         ui_kit::inset(ui, Tone::Warn, |ui| {
-            ui.label(RichText::new(title).strong().color(T.warn));
+            ui.label(RichText::new(title).family(ty::semibold()).color(T.warn));
             ui.label(RichText::new(text).small());
             if fit == RotaryFit::FourAxisOnYPort {
                 if btn(ui, "Close", true) {
@@ -257,7 +269,7 @@ impl App {
         section(ui, "Rotary");
         ui_kit::inset(ui, if on { Tone::Ok } else { Tone::Neutral }, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(if on { "Rotary mode is on" } else { "Rotary mode is off" }).strong().color(if on { T.ok } else { T.text }));
+                ui.label(RichText::new(if on { "Rotary mode is on" } else { "Rotary mode is off" }).family(ty::semibold()).color(if on { T.ok } else { T.text }));
                 super::control::right_aligned(ui, "rotary_mode_btn", |ui| {
                     if super::control::gated_btn(ui, if on { "Turn rotary mode off" } else { "Turn rotary mode on" }, &free).clicked() {
                         self.be.call_toast("rotary_mode", json!({ "on": !on }), if on { "Rotary mode off" } else { "Rotary mode on" });
@@ -467,7 +479,7 @@ impl App {
             if let Some(h) = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).and_then(|p| p.rotary).and_then(|r| r.axis_height) {
                 ui_kit::help(ui, "Or, with nothing in the chuck:");
                 let t = format!("Zero Z on the axis: touch the bed ({h} mm below the axis)");
-                if self.probe_button(ui, m, ProbeAt::RotaryOnAxis, &probe, &BED_TOUCH, |ui| super::control::gated_btn(ui, &t, &probe)) {
+                if self.probe_button(ui, m, ProbeAt::RotaryOnAxis, &probe, &BED_TOUCH, |ui| wrapping_btn(ui, &t, &probe)) {
                     self.be.call_toast("rotary_probe_z", json!({ "offset": -h }), "Rotary Z set");
                 }
             }

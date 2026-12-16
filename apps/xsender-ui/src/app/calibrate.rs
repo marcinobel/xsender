@@ -4,20 +4,24 @@
 //! A helper move runs once (Redo arms it again), and only when the machine
 //! has room for all of it: the daemon shortens a jog that would pass the
 //! travel limit, and a shortened move would make the measured steps per mm
-//! wrong (hazard rows in `docs/hazards.md`, plan items D2 and A2b).
+//! wrong (hazard rows in `docs/hazards.md`, plan items D2 and A2b). It counts
+//! as done once its jog answered, and the next one waits for a status report
+//! newer than that answer: the room is checked from the position.
+//!
+//! The worked-out steps per mm carry the axis and distances they were worked
+//! out for; the page shows them, and Save and Undo write them, only while
+//! the steps above still say the same (fix card F2, hazard H78).
 
 use super::control::gated_btn;
 use super::gate::{self, Gate};
 use super::{btn, App, Tab};
 use crate::backend::Shared;
-use crate::theme::{section, Tone, T};
+use crate::theme::{layout, section, ty, Tone, T};
 use crate::ui_kit;
-use egui::{vec2, RichText};
+use egui::RichText;
 use serde_json::{json, Value};
 use xsender_core::state::MachineState;
 
-/// The helper jog buttons (X−, X+ …).
-const HELPER_JOG: egui::Vec2 = vec2(34.0, 22.0);
 /// Feed of the movement-tuning move and the helper jogs, mm/min.
 const TUNING_FEED: f64 = 1000.0;
 /// Feed of the squaring corner moves, mm/min.
@@ -27,6 +31,15 @@ const SQUARING_FEED: f64 = 1500.0;
 const BIG_STEPS_CHANGE: f64 = 0.05;
 /// Firmware setting of the X steps per mm; Y and Z follow.
 const STEPS_PER_MM_KEY: u32 = 100;
+/// Slot of the worked-out steps per mm, with the request it answers.
+const TUNING_SLOT: &str = "tuning";
+/// Slot set when the one-shot helper move sent last has answered.
+const MOVE_ANSWERED: &str = "calibrate_move_answered";
+/// Slot with the status report count at the last helper jog's answer: the
+/// position counts from a newer report.
+const JOG_ANSWERED_AT: &str = "calibrate_jog_answered_at";
+/// The busy key of every jog call.
+const JOG_OP: &str = "jog";
 
 /// Which way along an axis a helper move goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +64,25 @@ impl Toward {
     }
 }
 
+/// Where a one-shot helper move is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Leg {
+    /// Not sent (again, after Redo or a failed jog).
+    Armed,
+    /// Sent; its jog has not answered yet.
+    Sent,
+    /// The jog answered: the machine moved.
+    Done,
+}
+
+/// What became of the helper move that was sent.
+enum MoveNews {
+    Running,
+    Answered,
+    /// The jog ended without an answer: it failed (its error is a toast).
+    Failed,
+}
+
 /// Where the "Save new steps per mm" step is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SaveStep {
@@ -67,8 +99,8 @@ pub struct Tuning {
     pub toward: Toward,
     pub distance: f64,
     pub measured: f64,
-    /// The move of step 3 was sent; Redo arms it again.
-    pub moved: bool,
+    /// The move of step 3; Redo arms it again.
+    pub leg: Leg,
     pub save: SaveStep,
 }
 
@@ -82,6 +114,30 @@ impl Tuning {
             _ => 0,
         }
     }
+
+    /// What the worked-out steps per mm depend on: a change to any of them
+    /// makes a shown result belong to another measurement.
+    fn inputs(&self) -> (char, Toward, f64, f64) {
+        (self.axis, self.toward, self.distance, self.measured)
+    }
+
+    /// The `calibrate_steps` request for the steps as they are now.
+    fn request(&self) -> Value {
+        json!({ "axis": self.axis.to_string(), "commanded_mm": self.distance, "measured_mm": self.measured })
+    }
+
+    /// Whether the answer `r` was worked out for the axis and distances on
+    /// the page now: an answer for another axis, or for a Measured distance
+    /// since changed, is never shown, saved or undone.
+    fn answers(&self, r: &Value) -> bool {
+        let req = self.request();
+        ["axis", "commanded_mm", "measured_mm"].iter().all(|k| r[*k] == req[*k])
+    }
+}
+
+/// The firmware setting of the steps per mm of `axis` ("X", "Y" or "Z").
+fn steps_key(axis: &str) -> Option<u32> {
+    ["X", "Y", "Z"].iter().position(|a| *a == axis).map(|i| STEPS_PER_MM_KEY + i as u32)
 }
 
 pub struct Squaring {
@@ -89,9 +145,11 @@ pub struct Squaring {
     pub height: f64,
     pub x: Toward,
     pub y: Toward,
-    /// Corner moves sent in this round, 0 to 4; at 4 the tool is back at
+    /// Corner moves done in this round, 0 to 4; at 4 the tool is back at
     /// point 1 and Redo starts a new round.
     pub moves_done: usize,
+    /// The next corner move was sent and has not answered yet.
+    pub sent: bool,
     pub diag_a: f64,
     pub diag_b: f64,
 }
@@ -155,12 +213,13 @@ pub(super) fn room_for(m: &MachineState, delta: [f64; 3]) -> Room {
 }
 
 /// The gate of a one-shot helper move: a free machine, not done yet
-/// (`done` says why), and room for it.
-fn move_gate(free: &Gate, done: Option<&str>, room: &Room) -> Gate {
+/// (`done` says why), a settled position (`settling` says why not), and
+/// room for it.
+fn move_gate(free: &Gate, done: Option<&str>, settling: Option<&str>, room: &Room) -> Gate {
     if !free.allowed() {
         return free.clone();
     }
-    if let Some(why) = done {
+    if let Some(why) = done.or(settling) {
         return Gate::closed(why);
     }
     match room {
@@ -187,6 +246,17 @@ fn reload_firmware_settings(s: &mut Shared, _: &Value) {
     s.slots.remove("settings");
 }
 
+/// The status report count the window has now.
+fn report_count(s: &Shared) -> u64 {
+    s.status.as_ref().and_then(|v| v["machine"]["status"]["seq"].as_u64()).unwrap_or(0)
+}
+
+/// After any helper jog answered: the position counts from the next report.
+fn note_jog_answer(s: &mut Shared) {
+    let seq = report_count(s);
+    s.slots.insert(JOG_ANSWERED_AT.into(), json!(seq));
+}
+
 /// A number field that only takes typed values: a stray drag does not
 /// change it (plan item A2).
 fn typed_mm(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, label: egui::Id) -> egui::Response {
@@ -198,15 +268,15 @@ impl App {
     /// when none). The firmware page's buttons come here too.
     pub(super) fn open_calibration(&mut self, axis: Option<char>) {
         let a = axis.unwrap_or('X');
-        self.tuning = Some(Tuning { axis: a, toward: Toward::Plus, distance: 100.0, measured: 100.0, moved: false, save: SaveStep::Idle });
+        self.tuning = Some(Tuning { axis: a, toward: Toward::Plus, distance: 100.0, measured: 100.0, leg: Leg::Armed, save: SaveStep::Idle });
         self.squaring = None;
-        self.be.shared.lock().unwrap().slots.remove("tuning");
+        self.be.shared.lock().unwrap().slots.remove(TUNING_SLOT);
         self.show_calibrate_page();
     }
 
     /// Opens XY squaring on Tools › Calibrate.
     pub(super) fn open_squaring(&mut self) {
-        self.squaring = Some(Squaring { width: 100.0, height: 100.0, x: Toward::Plus, y: Toward::Plus, moves_done: 0, diag_a: 141.42, diag_b: 141.42 });
+        self.squaring = Some(Squaring { width: 100.0, height: 100.0, x: Toward::Plus, y: Toward::Plus, moves_done: 0, sent: false, diag_a: 141.42, diag_b: 141.42 });
         self.tuning = None;
         self.be.shared.lock().unwrap().slots.remove("squaring");
         self.show_calibrate_page();
@@ -257,22 +327,24 @@ impl App {
                 for (s, sign) in [("−", -1.0), ("+", 1.0)] {
                     let t = format!("{ax}{s}");
                     let label = format!("Helper jog {t}");
-                    let r = ui_kit::btn_sized(ui, &t, jog.allowed(), HELPER_JOG);
+                    // A jog key: the jog pad's key size, which is above the
+                    // motion floor in both densities.
+                    let r = ui_kit::btn_sized(ui, &t, jog.allowed(), layout::current().jog_key);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, jog.allowed(), &label));
                     if jog.explain(r).clicked() {
                         let mut a = json!({ "feed": TUNING_FEED });
                         a[ax.to_ascii_lowercase().to_string()] = json!(self.wizard_step * sign);
-                        self.be.call("jog", a);
+                        self.be.call_then(JOG_OP, a, None, Some(|s: &mut Shared, _: &Value| note_jog_answer(s)));
                     }
                 }
             }
         });
     }
 
-    /// A one-shot move button with its reason or note under it; true when
-    /// it was clicked.
+    /// A one-shot move button, at the motion floor, with its reason or
+    /// note under it; true when it was clicked.
     fn helper_move(ui: &mut egui::Ui, text: &str, g: &Gate, room: &Room) -> bool {
-        let clicked = gated_btn(ui, text, g).clicked();
+        let clicked = g.explain(ui_kit::motion_btn(ui, text, g.allowed())).clicked();
         if let Room::Unknown(note) = room {
             ui_kit::help(ui, note);
         } else if let Room::Short(why) = room {
@@ -281,9 +353,56 @@ impl App {
         clicked
     }
 
+    /// Sends a one-shot helper move; `MoveNews` tells when it answered.
+    fn send_helper_move(&self, args: Value) {
+        self.be.shared.lock().unwrap().slots.remove(MOVE_ANSWERED);
+        self.be.call_then(
+            JOG_OP,
+            args,
+            None,
+            Some(|s: &mut Shared, _: &Value| {
+                note_jog_answer(s);
+                s.slots.insert(MOVE_ANSWERED.into(), json!(true));
+            }),
+        );
+    }
+
+    /// What became of the helper move sent last. A jog that is no longer
+    /// busy and never answered failed. Each jog call shares the busy key,
+    /// so a helper jog that ends first can make a running move look failed:
+    /// it is then armed again, and the busy machine keeps it shut.
+    fn helper_move_news(&self) -> MoveNews {
+        let s = self.be.shared.lock().unwrap();
+        if s.slots.contains_key(MOVE_ANSWERED) {
+            MoveNews::Answered
+        } else if s.busy.contains_key(JOG_OP) {
+            MoveNews::Running
+        } else {
+            MoveNews::Failed
+        }
+    }
+
+    /// Why the position is not yet the one to check the room from: a jog
+    /// runs, or the last one answered after the newest status report.
+    fn position_settling(&self, m: &MachineState) -> Option<&'static str> {
+        let s = self.be.shared.lock().unwrap();
+        if s.busy.contains_key(JOG_OP) {
+            return Some("A jog is running");
+        }
+        let answered_at = s.slots.get(JOG_ANSWERED_AT).and_then(Value::as_u64);
+        answered_at.is_some_and(|seq| m.status.seq <= seq).then_some("Waiting for the machine to report its new position")
+    }
+
     fn tuning_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, t: &mut Tuning) {
         let free = gate::machine_free(m);
-        let before = (t.axis, t.toward, t.distance);
+        let before = t.inputs();
+        if t.leg == Leg::Sent {
+            match self.helper_move_news() {
+                MoveNews::Running => {}
+                MoveNews::Answered => t.leg = Leg::Done,
+                MoveNews::Failed => t.leg = Leg::Armed,
+            }
+        }
 
         section(ui, "1 · Axis and direction");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
@@ -296,21 +415,13 @@ impl App {
                 }
             });
             ui_kit::form_row(ui, "Direction", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (d, text) in [(Toward::Plus, "Positive (+)"), (Toward::Minus, "Negative (−)")] {
-                        if ui_kit::choice(ui, t.toward == d, text).clicked() {
-                            t.toward = d;
-                        }
-                    }
-                });
+                ui_kit::segmented(ui, &mut t.toward, &[(Toward::Plus, "Positive (+)"), (Toward::Minus, "Negative (−)")]);
             });
             ui_kit::form_row_with(ui, "Distance", |ui, l| typed_mm(ui, &mut t.distance, 1.0..=1000.0, l));
         });
-        if (t.axis, t.toward, t.distance) != before {
-            // A new move: the old result belongs to another one.
-            t.moved = false;
-            t.save = SaveStep::Idle;
-            self.be.shared.lock().unwrap().slots.remove("tuning");
+        if (t.axis, t.toward, t.distance) != (before.0, before.1, before.2) {
+            // A new move: the old one and its result belong to another one.
+            t.leg = Leg::Armed;
         }
 
         section(ui, "2 · Mark the start");
@@ -324,63 +435,99 @@ impl App {
         let mut delta = [0.0; 3];
         delta[i] = t.distance * t.toward.sign();
         let room = room_for(m, delta);
-        let g = move_gate(&free, t.moved.then_some("Done. Redo the move to move again"), &room);
+        let done = match t.leg {
+            Leg::Armed => None,
+            Leg::Sent => Some("Moving…"),
+            Leg::Done => Some("Done. Redo the move to move again"),
+        };
+        let g = move_gate(&free, done, self.position_settling(m), &room);
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             let text = format!("Move {}{} {} mm", t.axis, t.toward.mark(), t.distance);
             if Self::helper_move(ui, &text, &g, &room) {
                 let mut a = json!({ "feed": TUNING_FEED });
                 a[t.axis.to_ascii_lowercase().to_string()] = json!(delta[i]);
-                self.be.call("jog", a);
-                t.moved = true;
+                self.send_helper_move(a);
+                t.leg = Leg::Sent;
             }
-            if t.moved {
+            if t.leg == Leg::Done {
                 ui_kit::done_line(ui, &format!("Moved {}{} {} mm.", t.axis, t.toward.mark(), t.distance), egui::TextStyle::Small);
                 if btn(ui, "Redo the move", true) {
-                    t.moved = false;
+                    t.leg = Leg::Armed;
                 }
             }
         });
 
         section(ui, "4 · Measure");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
-            ui.add_enabled_ui(t.moved, |ui| {
+            ui.add_enabled_ui(t.leg == Leg::Done, |ui| {
                 ui_kit::form_row_with(ui, "Measured distance", |ui, l| typed_mm(ui, &mut t.measured, 0.1..=2000.0, l));
                 if btn(ui, "Work it out", true) {
                     t.save = SaveStep::Idle;
-                    self.be.fetch("tuning", "calibrate_steps", json!({ "axis": t.axis.to_string(), "commanded_mm": t.distance, "measured_mm": t.measured }));
+                    self.ask_steps(t.request());
                 }
             });
         });
+        if t.inputs() != before {
+            // The result and any question about it belong to other steps.
+            t.save = SaveStep::Idle;
+            self.be.shared.lock().unwrap().slots.remove(TUNING_SLOT);
+        }
 
         // Read the slot first: the lock must be free before any call below.
-        let got = self.be.shared.lock().unwrap().slots.get("tuning").cloned();
-        if let Some(r) = got.filter(|r| r.is_object()) {
+        let got = self.be.shared.lock().unwrap().slots.get(TUNING_SLOT).cloned();
+        if let Some(r) = got.filter(|r| t.answers(r)) {
             section(ui, "5 · Save");
             ui_kit::inset(ui, Tone::Neutral, |ui| self.tuning_save(ui, m, t, &r));
         }
     }
 
+    /// Asks the daemon for `calibrate_steps` with `req`. The answer is kept
+    /// with the request it answers (and the daemon's axis, when it names
+    /// one), so a late answer is told apart from the steps on the page now.
+    fn ask_steps(&self, req: Value) {
+        let writes = req["apply"] == json!(true);
+        self.be.call_then(
+            "calibrate_steps",
+            req.clone(),
+            None,
+            Some(move |s: &mut Shared, v: &Value| {
+                let mut kept = req;
+                if let (Some(k), Some(a)) = (kept.as_object_mut(), v.as_object()) {
+                    k.extend(a.iter().map(|(key, val)| (key.clone(), val.clone())));
+                }
+                s.slots.insert(TUNING_SLOT.into(), kept);
+                if writes {
+                    reload_firmware_settings(s, v);
+                }
+            }),
+        );
+    }
+
     /// Step 5: the worked-out steps per mm, Save (asking first for a big
-    /// change), and Undo once saved.
+    /// change), and Undo once saved. `r` answers the steps on the page now
+    /// (`Tuning::answers`); Save and Undo write its own axis and distances.
     fn tuning_save(&mut self, ui: &mut egui::Ui, m: &MachineState, t: &mut Tuning, r: &Value) {
         let quiet = gate::machine_quiet(m);
         let current = r["current"].as_f64().unwrap_or(0.0);
         let new = r["new"].as_f64().unwrap_or(0.0);
-        ui.label(RichText::new(format!("Steps per mm: now {}, should be {}", r["current"], r["new"])).strong());
-        let save = json!({ "axis": t.axis.to_string(), "commanded_mm": t.distance, "measured_mm": t.measured, "apply": true });
+        ui.label(RichText::new(format!("Steps per mm: now {}, should be {}", r["current"], r["new"])).family(ty::semibold()).strong());
+        let save = json!({ "axis": r["axis"], "commanded_mm": r["commanded_mm"], "measured_mm": r["measured_mm"], "apply": true });
         if let SaveStep::Undone(old) = t.save {
             ui_kit::done_line(ui, &format!("Steps per mm back to {old}."), egui::TextStyle::Body);
         } else if r["applied"] == json!(true) {
             ui_kit::done_line(ui, "Saved in the firmware.", egui::TextStyle::Body);
-            if gated_btn(ui, &format!("Undo – back to {current}"), &quiet).clicked() {
-                let key = STEPS_PER_MM_KEY + t.axis_index() as u32;
+            // The key of the axis the save answered for; without one there
+            // is nothing safe to undo.
+            if let Some(key) = r["axis"].as_str().and_then(steps_key)
+                && gated_btn(ui, &format!("Undo – back to {current}"), &quiet).clicked()
+            {
                 self.be.call_then("settings_set", json!({ "key": key, "value": format!("{current:.3}") }), None, Some(reload_firmware_settings));
                 t.save = SaveStep::Undone(current);
             }
         } else {
             let clicked = t.save != SaveStep::Asking && gated_btn(ui, "Save new steps per mm", &quiet).clicked();
             if clicked && !big_steps_change(current, new) {
-                self.be.call_then("calibrate_steps", save, Some("tuning".into()), Some(reload_firmware_settings));
+                self.ask_steps(save);
             } else {
                 if clicked {
                     t.save = SaveStep::Asking;
@@ -400,7 +547,7 @@ impl App {
             ui.label(RichText::new(format!("Big change: steps per mm {}. A misread tape makes every move wrong; measure again if unsure.", steps_change(current, new))).color(T.text));
             ui.horizontal(|ui| {
                 if gated_btn(ui, "Yes, save", quiet).clicked() {
-                    self.be.call_then("calibrate_steps", save, Some("tuning".into()), Some(reload_firmware_settings));
+                    self.ask_steps(save);
                     t.save = SaveStep::Idle;
                 }
                 if btn(ui, "Cancel", true) {
@@ -418,10 +565,20 @@ impl App {
 
     fn squaring_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, q: &mut Squaring) {
         let free = gate::machine_free(m);
+        if q.sent {
+            match self.helper_move_news() {
+                MoveNews::Running => {}
+                MoveNews::Answered => {
+                    q.sent = false;
+                    q.moves_done += 1;
+                }
+                MoveNews::Failed => q.sent = false,
+            }
+        }
         let before = (q.width, q.height, q.x, q.y);
         // Mid-round the next move starts from the corner the tool is at, so
         // the rectangle holds still until the round is done.
-        let mid_round = !q.moves_done.is_multiple_of(4);
+        let mid_round = !q.moves_done.is_multiple_of(4) || q.sent;
 
         section(ui, "1 · Rectangle");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
@@ -449,18 +606,19 @@ impl App {
         let delta = q.next_move();
         let room = room_for(m, delta);
         let done = q.moves_done >= 4;
-        let g = move_gate(&free, done.then_some("The round is done. Redo the round to go again"), &room);
+        let why_not = if q.sent { Some("Moving…") } else { done.then_some("The round is done. Redo the round to go again") };
+        let g = move_gate(&free, why_not, self.position_settling(m), &room);
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             self.mini_jog(ui, "XYZ", &gate::can_jog(m));
             if done {
                 ui_kit::done_line(ui, "Back at point 1. Measure the diagonals.", egui::TextStyle::Body);
             } else {
-                ui.label(RichText::new(format!("Mark point {} now.", q.point())).strong());
+                ui.label(RichText::new(format!("Mark point {} now.", q.point())).family(ty::semibold()).strong());
             }
             let next = q.point() % 4 + 1;
             if Self::helper_move(ui, &format!("Move to point {next}"), &g, &room) {
-                self.be.call("jog", json!({ "x": delta[0], "y": delta[1], "feed": SQUARING_FEED }));
-                q.moves_done += 1;
+                self.send_helper_move(json!({ "x": delta[0], "y": delta[1], "feed": SQUARING_FEED }));
+                q.sent = true;
             }
             if done && btn(ui, "Redo the round", true) {
                 q.moves_done = 0;
@@ -470,7 +628,7 @@ impl App {
         section(ui, "3 · Measure");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             for (name, diag) in [("Diagonal 1 → 3", &mut q.diag_a), ("Diagonal 2 → 4", &mut q.diag_b)] {
-                ui_kit::form_row_with(ui, name, |ui, l| ui.add(egui::DragValue::new(diag).range(1.0..=2000.0).speed(0.05).suffix(" mm")).labelled_by(l));
+                ui_kit::form_row_with(ui, name, |ui, l| typed_mm(ui, diag, 1.0..=2000.0, l));
             }
             if btn(ui, "Check squareness", true) {
                 self.be.fetch("squaring", "squaring_calc", json!({ "diagonal_a": q.diag_a, "diagonal_b": q.diag_b, "width": q.width, "height": q.height }));
@@ -479,7 +637,7 @@ impl App {
             let got = self.be.shared.lock().unwrap().slots.get("squaring").cloned();
             if let Some(r) = got.filter(|r| r.is_object()) {
                 let ok = r["square"] == json!(true);
-                ui.label(RichText::new(format!("Off by {:.3}° ({:.2} mm over the height)", r["skew_degrees"].as_f64().unwrap_or(0.0), r["y_gantry_offset_mm_over_height"].as_f64().unwrap_or(0.0))).strong().color(if ok { T.ok } else { T.warn }));
+                ui.label(RichText::new(format!("Off by {:.3}° ({:.2} mm over the height)", r["skew_degrees"].as_f64().unwrap_or(0.0), r["y_gantry_offset_mm_over_height"].as_f64().unwrap_or(0.0))).family(ty::semibold()).color(if ok { T.ok } else { T.warn }));
                 ui.label(RichText::new(r["advice"].as_str().unwrap_or("")).small());
             }
         });
@@ -548,7 +706,7 @@ mod tests {
 
     #[test]
     fn squaring_corners_follow_the_chosen_directions() {
-        let mut q = Squaring { width: 100.0, height: 50.0, x: Toward::Minus, y: Toward::Plus, moves_done: 0, diag_a: 0.0, diag_b: 0.0 };
+        let mut q = Squaring { width: 100.0, height: 50.0, x: Toward::Minus, y: Toward::Plus, moves_done: 0, sent: false, diag_a: 0.0, diag_b: 0.0 };
         let mut seen = vec![];
         for _ in 0..4 {
             seen.push((q.point(), q.next_move()));
