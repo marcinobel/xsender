@@ -51,6 +51,9 @@ pub struct Tokens {
     pub on_danger: Color32,
     /// X, Y, Z.
     pub axis: [Color32; 3],
+    /// A (rotary): violet, apart from X, Y, Z and the accent (UI plan E8b).
+    /// Read the four axis colours through `axis_color`.
+    pub axis_a: Color32,
     /// 3D view: lines still to cut.
     pub view_cut: Color32,
     /// 3D view: lines already cut (dim neutral).
@@ -95,6 +98,7 @@ pub const DARK: Tokens = Tokens {
     danger_fill: rgb(0xC4363A),
     on_danger: rgb(0xFFFFFF),
     axis: [rgb(0xF06A63), rgb(0x57C46B), rgb(0x6AA1F8)],
+    axis_a: rgb(0xC38BF0),
     view_cut: rgb(0x3FC1E0),
     view_done: rgb(0x7D8796),
     view_rapid: rgb(0xC9A24A),
@@ -135,6 +139,7 @@ pub const LIGHT: Tokens = Tokens {
     danger_fill: rgb(0xC62F2B),
     on_danger: rgb(0xFFFFFF),
     axis: [rgb(0xC62F2B), rgb(0x176F45), rgb(0x1F5FD0)],
+    axis_a: rgb(0x7B3FB8),
     view_cut: rgb(0x0B6A83),
     view_done: rgb(0x6E7682),
     view_rapid: rgb(0x8A6A1C),
@@ -143,14 +148,12 @@ pub const LIGHT: Tokens = Tokens {
     laser: rgb(0xD91E1E),
 };
 
-/// Shop floor (high visibility): control edges in the text colour. A token
-/// override, not a separate palette.
-const fn shop_floor(t: Tokens) -> Tokens {
-    Tokens { control_border: t.text, ..t }
-}
-
-pub const DARK_SHOP_FLOOR: Tokens = shop_floor(DARK);
-pub const LIGHT_SHOP_FLOOR: Tokens = shop_floor(LIGHT);
+/// Shop floor colours: the desk set. Its edges are thicker
+/// (`Metrics.control_stroke`), not louder: in the text colour they matched
+/// the Stop now outline, so Hold and Stop no longer led (UI plan E7). Kept as
+/// names so the active set is read per density in one place.
+pub const DARK_SHOP_FLOOR: Tokens = DARK;
+pub const LIGHT_SHOP_FLOOR: Tokens = LIGHT;
 
 /// How big and how loud the controls are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -472,8 +475,13 @@ pub mod layout {
     use super::{density, Density};
     use egui::Vec2;
 
+    /// Shop floor sizes are for gloved hands (UI plan 2026-12-16, E2): the
+    /// safety buttons are 160×72 pt, 19 mm high at 100 % UI size on a 96 ppi
+    /// screen (`tests/ui_visual.rs`). The Control screen sizes of E2 wait for
+    /// room on that screen (see the test).
     pub struct Metrics {
-        /// Top bar height.
+        /// Top bar height; holds a `safety_btn` with `space::XS` above and
+        /// below.
         pub bar_h: f32,
         /// State rail under the top bar.
         pub rail_h: f32,
@@ -482,11 +490,12 @@ pub mod layout {
         pub gutter: f32,
         /// Program card width.
         pub left_w: f32,
-        /// Machine card width.
+        /// Machine card width; fits the X/Y keys and the Z column of the
+        /// jog pad inside the card padding.
         pub right_w: f32,
         /// Collapsed machine panel rail.
         pub rail_w: f32,
-        /// Narrow layout: pinned bottom safety bar.
+        /// Narrow layout: pinned bottom safety bar; holds a `safety_btn`.
         pub action_bar_h: f32,
         /// Default control height.
         pub control_h: f32,
@@ -494,7 +503,9 @@ pub mod layout {
         /// Floor for any action that moves the machine or changes zero.
         pub motion_h: f32,
         pub jog_key: Vec2,
+        /// Hold, Stop job and Stop now.
         pub safety_btn: Vec2,
+        /// The feed and spindle override steps (−10, +10, 100 %).
         pub override_step: Vec2,
         /// Edge of inputs and buttons.
         pub control_stroke: f32,
@@ -513,6 +524,11 @@ pub mod layout {
         /// Radius of the selected jog step's check badge: larger in Shop
         /// floor, where everything else grows too (VD N-L2).
         pub step_mark_r: f32,
+        /// Work position text size in points (Plex Mono): `ty::DRO` at the
+        /// desk, double in Shop floor so it reads at 1–2 m (UI plan E1a).
+        /// Draw it with `FontId::monospace(m.dro)`. The `ty::dro()` text
+        /// style stays at `ty::DRO`, so a caller opts in.
+        pub dro: f32,
     }
 
     pub const COMFORTABLE: Metrics = Metrics {
@@ -537,22 +553,23 @@ pub mod layout {
         step_w: 32.0,
         step_gap: super::space::XS,
         step_mark_r: 5.0,
+        dro: super::ty::DRO,
     };
 
     pub const SHOP_FLOOR: Metrics = Metrics {
-        bar_h: 64.0,
+        bar_h: 88.0,
         rail_h: 6.0,
         status_h: 32.0,
         gutter: 12.0,
         left_w: 340.0,
         right_w: 372.0,
         rail_w: 48.0,
-        action_bar_h: 72.0,
+        action_bar_h: 88.0,
         control_h: 40.0,
         small_h: 32.0,
         motion_h: 44.0,
         jog_key: Vec2::new(64.0, 56.0),
-        safety_btn: Vec2::new(128.0, 52.0),
+        safety_btn: Vec2::new(160.0, 72.0),
         override_step: Vec2::new(48.0, 36.0),
         control_stroke: 1.5,
         focus_stroke: 3.0,
@@ -561,6 +578,7 @@ pub mod layout {
         step_w: 44.0,
         step_gap: super::space::S,
         step_mark_r: 7.0,
+        dro: 2.0 * super::ty::DRO,
     };
 
     pub fn of(d: Density) -> &'static Metrics {
@@ -711,6 +729,12 @@ pub fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(space::XS);
     let color = if density() == Density::ShopFloor { T.text } else { T.dim };
     ui.label(egui::RichText::new(text.to_uppercase()).text_style(ty::caption()).color(color).extra_letter_spacing(0.6));
+}
+
+/// The colour of axis `i` in the active theme: 0 X, 1 Y, 2 Z, 3 A. An index
+/// past A has no axis colour and gets `dim`.
+pub fn axis_color(i: usize) -> Color32 {
+    T.axis.get(i).copied().unwrap_or(if i == 3 { T.axis_a } else { T.dim })
 }
 
 pub fn state_color(state: &str) -> Color32 {

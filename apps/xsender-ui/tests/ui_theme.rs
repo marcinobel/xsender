@@ -160,8 +160,10 @@ fn plan_values_are_the_token_values() {
 
 #[test]
 fn shop_floor_raises_edges_and_focus() {
-    assert_eq!(theme::DARK_SHOP_FLOOR.control_border, DARK.text);
-    assert_eq!(theme::LIGHT_SHOP_FLOOR.control_border, LIGHT.text);
+    // UI plan 2026-12-16 E7: "Shop floor neutral borders softer than Hold
+    // and Stop" – no longer the text colour; the edge is thicker instead.
+    assert_eq!(theme::DARK_SHOP_FLOOR.control_border, DARK.control_border);
+    assert_eq!(theme::LIGHT_SHOP_FLOOR.control_border, LIGHT.control_border);
     let (c, s) = (layout::of(Density::Comfortable), layout::of(Density::ShopFloor));
     assert_eq!((c.control_stroke, c.focus_stroke, c.rail_h, c.control_h), (1.0, 2.0, 4.0, 28.0));
     assert_eq!((s.control_stroke, s.focus_stroke, s.rail_h, s.control_h), (1.5, 3.0, 6.0, 40.0));
@@ -213,12 +215,14 @@ fn style_follows_tokens_tones_and_density() {
         h.run_steps(2);
         let s = h.ctx.style_of(h.ctx.theme());
         assert_eq!(theme::density(), Density::ShopFloor);
-        assert_eq!(theme::T.control_border, t.text, "Shop floor edges in the text colour");
+        // UI plan 2026-12-16 E7: "Shop floor neutral borders softer than
+        // Hold and Stop" – the desk edge colour, thicker (1.5 px).
+        assert_eq!(theme::T.control_border, t.control_border, "Shop floor edges in the control edge colour");
         assert_eq!(s.spacing.interact_size.y, 40.0);
-        assert_eq!(s.visuals.widgets.inactive.bg_stroke, egui::Stroke::new(1.5, t.text));
-        assert_eq!(s.visuals.widgets.active.bg_stroke, egui::Stroke::new(1.5, t.text), "no ring on press");
+        assert_eq!(s.visuals.widgets.inactive.bg_stroke, egui::Stroke::new(1.5, t.control_border));
+        assert_eq!(s.visuals.widgets.active.bg_stroke, egui::Stroke::new(1.5, t.control_border), "no ring on press");
         assert_eq!(layout::current().focus_stroke, 3.0, "3 px focus ring");
-        assert_eq!(solid(Tone::Neutral).2, egui::Stroke::new(1.5, t.text));
+        assert_eq!(solid(Tone::Neutral).2, egui::Stroke::new(1.5, t.control_border));
     }
 }
 

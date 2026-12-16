@@ -1,6 +1,8 @@
-//! Shared widgets built on the theme tokens: buttons by tone, segmented and
-//! choice controls, tabs, insets, form rows, pills, badges, a confirm dialog,
-//! the undo toast and tooltips that also show on keyboard focus.
+//! Shared widgets built on the theme tokens: buttons by tone (and the one
+//! main button per card), segmented and choice controls, tabs, the one
+//! sub-navigation, insets, form rows, pills, badges, the one dialog frame
+//! (windows and the confirm dialog), the undo toast and tooltips that also
+//! show on keyboard focus.
 
 pub mod a11y;
 pub mod icons;
@@ -80,13 +82,17 @@ pub fn tone_btn_sized(ui: &mut Ui, text: &str, tone: Tone, enabled: bool, min: e
     tone_btn_styled(ui, text, tone, enabled, min, ty::button_lg())
 }
 
-/// A tone button with a given minimum size and label style.
+/// A tone button with a given minimum size and label style. Disabled, the
+/// label drops to the regular weight whatever the style (UI plan E4), so an
+/// unavailable button does not read as a main action from a distance.
 pub fn tone_btn_styled(ui: &mut Ui, text: &str, tone: Tone, enabled: bool, min: egui::Vec2, style: egui::TextStyle) -> Response {
     let id = ui.next_auto_id();
     // Hover and press shading from the previous frame's response of this button.
     let (hovered, down) = ui.ctx().read_response(id).map(|r| (r.hovered(), r.is_pointer_button_down_on())).unwrap_or_default();
     let (fill, fg, stroke) = tone_look(tone, enabled, hovered, down);
-    let b = egui::Button::new(centred(RichText::new(text).text_style(style).color(fg)))
+    let label = RichText::new(text).text_style(style).color(fg);
+    let label = if enabled { label } else { label.family(egui::FontFamily::Proportional) };
+    let b = egui::Button::new(centred(label))
         .gap(0.0)
         .fill(fill)
         .stroke(if enabled { stroke } else { Stroke::NONE })
@@ -196,11 +202,24 @@ fn plain_text(text: impl Into<WidgetText>, enabled: bool) -> WidgetText {
 /// One visible line saying why a group of controls is off ("Jogging is
 /// off: wait until the machine stops moving"), for touch screens and
 /// gloves, where the hover tooltip never shows. `what` names the group.
+/// Information, not a warning: the dim colour after an info icon, so the
+/// warn colour stays for what needs action (UI plan E3c). The text wraps in
+/// the room left after the icon. Returns the text's response, named by the
+/// line and read out politely when it changes.
 pub fn off_line(ui: &mut Ui, what: &str, reason: &str) -> Response {
     let why = reason.get(..1).map(|c| c.to_lowercase() + &reason[1..]).unwrap_or_default();
-    let r = ui.label(RichText::new(format!("{what}: {why}")).text_style(egui::TextStyle::Small).color(T.warn));
-    a11y::live(&r, false);
-    r
+    ui.horizontal_top(|ui| {
+        let size = egui::TextStyle::Small.resolve(ui.style()).size;
+        // The icon centred on the first line of text.
+        let line_h = ui.text_style_height(&egui::TextStyle::Small);
+        let (slot, _) = ui.allocate_exact_size(vec2(size, line_h), Sense::hover());
+        icons::paint(ui.painter(), egui::Rect::from_center_size(slot.center(), vec2(size, size)), Icon::Info, T.dim);
+        let text = RichText::new(format!("{what}: {why}")).text_style(egui::TextStyle::Small).color(T.dim);
+        let r = ui.add(egui::Label::new(text).wrap());
+        a11y::live(&r, false);
+        r
+    })
+    .inner
 }
 
 /// `tone_btn_sized` with a key chord drawn in small text under the label
@@ -211,7 +230,11 @@ pub fn tone_btn_hint(ui: &mut Ui, text: &str, hint: Option<&str>, tone: Tone, en
     let Some(hint) = hint else {
         return tone_btn_sized(ui, text, tone, enabled, min);
     };
-    let label_font = ui.style().text_styles.get(&ty::button_lg()).cloned().unwrap_or_else(|| egui::FontId::proportional(ty::BUTTON_LG));
+    let mut label_font = ui.style().text_styles.get(&ty::button_lg()).cloned().unwrap_or_else(|| egui::FontId::proportional(ty::BUTTON_LG));
+    if !enabled {
+        // Regular weight when off, as every tone button (UI plan E4).
+        label_font.family = egui::FontFamily::Proportional;
+    }
     let hint_font = ui.style().text_styles.get(&ty::caption()).cloned().unwrap_or_else(|| egui::FontId::proportional(ty::CAPTION));
     let pad = ui.spacing().button_padding;
     let label = ui.painter().layout_no_wrap(text.to_string(), label_font, Color32::PLACEHOLDER);
@@ -285,7 +308,7 @@ pub fn motion_btn(ui: &mut Ui, text: impl Into<WidgetText>, enabled: bool) -> Re
 /// A framed toggle that stays pressed while `on` ("Go to…"), at least `h`
 /// high, with the selected look of `choice` and the shared disabled look.
 pub fn toggle_btn(ui: &mut Ui, on: bool, text: &str, enabled: bool, h: f32) -> Response {
-    check_selectable(ui, on, RichText::new(text), T.dim, vec2(0.0, h), true, enabled)
+    check_selectable(ui, on, RichText::new(text), vec2(0.0, h), true, enabled)
 }
 
 /// An icon-only button with an accessible name and a tooltip of the same
@@ -329,23 +352,12 @@ fn next_hovered(ui: &Ui) -> bool {
 
 /// A selectable button with the selected look of plan 1.7: a leading check
 /// glyph and semibold text when `on` (the fill and accent edge come from the
-/// selection style). Unselected, the label is `rest` – `dim` turns `text` on
-/// hover (dim on the hover fill is below 4.5:1); a tone colour stays. The
-/// content is centred in `min`. Disabled, it has the shared disabled look
-/// (dim text, dashed edge, no egui fade) and keeps its check mark.
-fn check_selectable(ui: &mut Ui, on: bool, text: RichText, rest: Color32, min: egui::Vec2, framed: bool, enabled: bool) -> Response {
-    let hover = if rest == T.dim { T.text } else { rest };
-    let color = match (enabled, on) {
-        (false, _) => T.dim,
-        (true, true) => hover,
-        (true, false) => {
-            if next_hovered(ui) {
-                hover
-            } else {
-                rest
-            }
-        }
-    };
+/// selection style). Unselected, the label is in the normal `text` colour,
+/// so only a disabled option is dim (UI plan E4). The content is centred in
+/// `min`. Disabled, it has the shared disabled look (dim text, dashed edge,
+/// no egui fade) and keeps its check mark.
+fn check_selectable(ui: &mut Ui, on: bool, text: RichText, min: egui::Vec2, framed: bool, enabled: bool) -> Response {
+    let color = if enabled { T.text } else { T.dim };
     let check = egui::IdSalt::new("selected_check");
     let mut b = if on {
         let atoms = (egui::Atom::grow(), egui::Atom::custom(check, vec2(CHECK_SIZE + CHECK_GAP, CHECK_SIZE)), text.family(ty::semibold()).color(color), egui::Atom::grow());
@@ -358,7 +370,10 @@ fn check_selectable(ui: &mut Ui, on: bool, text: RichText, rest: Color32, min: e
     // caller that set Truncate (`segmented_fill`, fixed-width segments)
     // keeps it.
     let wrap = if ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate) { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend };
-    b = b.gap(0.0).frame_when_inactive(framed).min_size(min).wrap_mode(wrap);
+    // A selected option keeps its frame (the soft accent fill and edge of
+    // plan 1.7) also on a frameless track; unselected ones are framed only
+    // when `framed`.
+    b = b.gap(0.0).frame_when_inactive(framed || on).min_size(min).wrap_mode(wrap);
     if !enabled {
         b = b.fill(disabled_look().0).stroke(Stroke::NONE);
     }
@@ -383,22 +398,37 @@ fn check_selectable(ui: &mut Ui, on: bool, text: RichText, rest: Color32, min: e
     r
 }
 
-/// A row of mutually exclusive options on a shared track. Each option is a
-/// selectable button, so AccessKit reports which one is on; the selected one
-/// carries a check glyph. Returns true when the value changed.
-pub fn segmented<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V, &str)]) -> bool {
-    let mut changed = false;
+/// Inner margin of the shared segment track, and the width of its edge.
+const TRACK_PAD: f32 = space::XXS;
+const TRACK_EDGE: f32 = 1.0;
+
+/// The track under a row of segments: field fill, a 1 px border edge.
+fn track() -> egui::Frame {
     egui::Frame::new()
         .fill(T.field)
-        .stroke(Stroke::new(1.0, T.border))
+        .stroke(Stroke::new(TRACK_EDGE, T.border))
         .corner_radius(CornerRadius::same(radius::MD))
-        .inner_margin(Margin::same(space::XXS as i8))
-        .show(ui, |ui| {
+        .inner_margin(Margin::same(TRACK_PAD as i8))
+}
+
+/// A row of mutually exclusive options on a shared track – the one choice
+/// group. Each option is a selectable button, so AccessKit reports which one
+/// is on; the selected one carries a check glyph. The group is laid out as
+/// one piece: in a wrapping row it stays on one line or moves whole to the
+/// next one, never breaking between options (UI plan E5a). Returns true
+/// when the value changed.
+pub fn segmented<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V, &str)]) -> bool {
+    let mut changed = false;
+    let h = layout::current().small_h;
+    // Its real size: egui makes no button lower than `interact_size.y`.
+    let size = vec2(segmented_w(ui, options.iter().map(|(_, l)| *l)), h.max(ui.spacing().interact_size.y) + 2.0 * (TRACK_PAD + TRACK_EDGE));
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        track().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XXS;
+                ui.spacing_mut().item_spacing.x = TRACK_PAD;
                 for (v, label) in options {
                     let on = value == v;
-                    let r = check_selectable(ui, on, RichText::new(*label), T.dim, vec2(0.0, layout::current().small_h), false, true);
+                    let r = check_selectable(ui, on, RichText::new(*label), vec2(0.0, h), false, true);
                     if r.clicked() && !on {
                         *value = v.clone();
                         changed = true;
@@ -406,48 +436,148 @@ pub fn segmented<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V
                 }
             });
         });
+    });
     changed
 }
 
-/// `segmented` stretched over the full width with equal segments, for page
-/// switches (Tools pages, Rotary steps). Labels are small and truncate
-/// instead of wrapping, so the row never grows a second line. Returns true
-/// when the value changed.
+/// The most a `segmented` group of `labels` can take: every option as wide
+/// as when selected (semibold, with the check mark), the gaps and the track.
+fn segmented_w<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>) -> f32 {
+    let font = egui::FontId::new(egui::TextStyle::Button.resolve(ui.style()).size, ty::semibold());
+    let pad = ui.spacing().button_padding.x;
+    let (mut w, mut n) = (0.0, 0.0);
+    for l in labels {
+        w += ui.painter().layout_no_wrap(l.to_string(), font.clone(), Color32::PLACEHOLDER).size().x + CHECK_SIZE + CHECK_GAP + 2.0 * pad;
+        n += 1.0;
+    }
+    w + TRACK_PAD * (n - 1.0_f32).max(0.0) + 2.0 * (TRACK_PAD + TRACK_EDGE)
+}
+
+/// `segmented` stretched over the full width with equal segments, for
+/// switches between steps (Rotary Setup / Zero / Make a job). Labels are
+/// small and truncate instead of wrapping, so the row never grows a second
+/// line. Returns true when the value changed. The pages of a tab (Tools
+/// today calls this) belong in `subnav`.
 pub fn segmented_fill<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V, &str)]) -> bool {
-    let mut changed = false;
-    let gap = space::XXS;
-    egui::Frame::new()
-        .fill(T.field)
-        .stroke(Stroke::new(1.0, T.border))
-        .corner_radius(CornerRadius::same(radius::MD))
-        .inner_margin(Margin::same(gap as i8))
+    let picked = fill_row(ui, value, options).into_iter().zip(options).find(|(r, (v, _))| r.clicked() && v != value);
+    if let Some((_, (v, _))) = picked {
+        *value = v.clone();
+    }
+    picked.is_some()
+}
+
+/// Equal segments over the full width on the shared track, one per option,
+/// `current` selected. Returns each segment's response, in order.
+fn fill_row<V: PartialEq>(ui: &mut Ui, current: &V, options: &[(V, &str)]) -> Vec<Response> {
+    let gap = TRACK_PAD;
+    track()
         .show(ui, |ui| {
             let n = options.len().max(1) as f32;
             let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor().max(24.0);
             let h = layout::current().small_h;
-            ui.horizontal(|ui| {
+            // Top-aligned: a segment can be taller than `h` (its padding),
+            // and a centred row would shift each one as the row grows.
+            ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.spacing_mut().button_padding.x = space::XS;
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for (v, label) in options {
-                    let on = value == v;
-                    let text = RichText::new(*label).text_style(egui::TextStyle::Small);
-                    // Every segment the same box, selected or not, so the
-                    // labels share one baseline (VD-06).
-                    let r = ui
-                        .allocate_ui_with_layout(vec2(w, h), Layout::left_to_right(Align::Center), |ui| {
+                options
+                    .iter()
+                    .map(|(v, label)| {
+                        let text = RichText::new(*label).text_style(egui::TextStyle::Small);
+                        // Every segment the same box, selected or not, so the
+                        // labels share one baseline (VD-06).
+                        ui.allocate_ui_with_layout(vec2(w, h), Layout::left_to_right(Align::Center), |ui| {
                             ui.set_max_width(w);
-                            check_selectable(ui, on, text, T.dim, vec2(w, h), false, true)
+                            check_selectable(ui, v == current, text, vec2(w, h), false, true)
                         })
-                        .inner;
-                    if r.clicked() && !on {
-                        *value = v.clone();
-                        changed = true;
-                    }
-                }
+                        .inner
+                    })
+                    .collect()
+            })
+            .inner
+        })
+        .inner
+}
+
+/// The one sub-navigation: the pages inside a tab (Tools, Info, Settings)
+/// as equal segments over the full width, the current page with the
+/// selected look (soft accent fill, accent edge, semibold, check). For
+/// AccessKit it is a tab list named `name` and each page a tab that reports
+/// whether it is selected, named by its full label. Labels truncate rather
+/// than wrap, so the row is always one line. Returns the page that was
+/// clicked when it is not `current`; the caller switches (UI plan E5a).
+pub fn subnav<V: PartialEq + Clone>(ui: &mut Ui, name: &str, current: &V, pages: &[(V, &str)]) -> Option<V> {
+    ui.scope_builder(egui::UiBuilder::new().accessibility_role(Role::TabList).accessibility_label(name), |ui| {
+        let row = fill_row(ui, current, pages);
+        let mut clicked = None;
+        for (r, (v, label)) in row.into_iter().zip(pages) {
+            let on = v == current;
+            r.ctx.accesskit_node_builder(r.id, |n| {
+                n.set_role(Role::Tab);
+                n.clear_toggled();
+                n.set_selected(on);
+                n.set_label(*label);
+            });
+            if r.clicked() && !on {
+                clicked = Some(v.clone());
+            }
+        }
+        clicked
+    })
+    .inner
+}
+
+/// The one frame of every dialog, window and modal: the card look with the
+/// modal shadow (`elevation::e3`) and `space::L` padding.
+pub fn dialog_frame() -> egui::Frame {
+    theme::card_frame().shadow(elevation::e3()).inner_margin(Margin::same(space::L as i8))
+}
+
+/// A window in the one dialog look (UI plan E5a): `dialog_frame`, a header
+/// row with `title` on the left (a level-2 heading) and a close button on
+/// the right (named "Close <title>"), then `add`'s body. Shown while
+/// `*open`; the close button sets it false. `place` sets the size and
+/// position on the plain window (`default_size`, `fixed_pos`, `pivot`…).
+/// The window is named `title` and can be dragged by its background.
+/// Returns what `add` returned, or `None` when the dialog is not shown.
+pub fn dialog<R>(ctx: &egui::Context, title: &str, open: &mut bool, place: impl FnOnce(egui::Window<'static>) -> egui::Window<'static>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    if !*open {
+        return None;
+    }
+    let window = egui::Window::new(title.to_owned()).title_bar(false).collapsible(false).frame(dialog_frame());
+    let mut close = false;
+    let shown = place(window).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            let t = ui.label(RichText::new(title).text_style(ty::title()));
+            a11y::heading_named(&t, 2, title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = icon_btn(ui, Icon::Close, &format!("Close {title}"), true).clicked();
             });
         });
-    changed
+        ui.add_space(space::S);
+        add(ui)
+    });
+    if close {
+        *open = false;
+    }
+    shown.and_then(|r| r.inner)
+}
+
+/// A card's main action: the accent tone with the large label. One per
+/// card (UI plan E6): the first `main_btn` for `card` in a pass is Primary,
+/// any later one for the same `card` in that pass is drawn Neutral, so a
+/// card never shows two competing accent buttons. `card` is any name that
+/// is the same for every button of one card ("program", "probe").
+pub fn main_btn(ui: &mut Ui, card: &str, text: &str, enabled: bool) -> Response {
+    let id = Id::unique(("ui_kit::main_btn", card));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let first = ui.ctx().data_mut(|d| {
+        let taken = d.get_temp::<u64>(id) == Some(pass);
+        d.insert_temp(id, pass);
+        !taken
+    });
+    tone_btn_lg(ui, text, if first { Tone::Primary } else { Tone::Neutral }, enabled)
 }
 
 /// A collapsed "About …" header holding long help text, so pages lead with
@@ -505,7 +635,7 @@ pub fn choice(ui: &mut Ui, selected: bool, text: &str) -> Response {
 /// the shared disabled look when `enabled` is false: a mode that stays on
 /// (CW, Mist), a pick in a row (probe routine, plate corner).
 pub fn choice_btn(ui: &mut Ui, selected: bool, text: impl Into<RichText>, enabled: bool, min: egui::Vec2) -> Response {
-    check_selectable(ui, selected, text.into(), T.dim, min, true, enabled)
+    check_selectable(ui, selected, text.into(), min, true, enabled)
 }
 
 /// A jog step: a framed option whose label keeps `color` (the warn colour
@@ -769,7 +899,7 @@ pub struct Confirm<'a> {
 pub fn confirm_modal(ctx: &egui::Context, c: &Confirm) -> Choice {
     let id = Id::unique(("confirm_modal", c.id));
     let area = egui::Modal::default_area(id).role(Role::AlertDialog).accessible_name(c.title);
-    let frame = theme::card_frame().shadow(elevation::e3()).inner_margin(Margin::same(space::L as i8));
+    let frame = dialog_frame();
     let mut choice = Choice::Open;
     let resp = egui::Modal::new(id).area(area).frame(frame).backdrop_color(elevation::scrim()).show(ctx, |ui| {
         ui.set_max_width(420.0);
