@@ -94,11 +94,10 @@ fn probe_settings_are_saved() {
         h.get_by_label(label);
         let _ = key;
     }
-    let spins: Vec<_> = h.get_all_by_role(egui::accesskit::Role::SpinButton).collect();
-    let n = spins.len();
-    drop(spins);
-    // Settings grid is last: 8 values; "Final Z lift" is the 6th.
-    h.get_all_by_role(egui::accesskit::Role::SpinButton).nth(n - 8 + 5).unwrap().set_value_accesskit(9.0);
+    // Plan D3 "fields shown per routine (no XY wall for Z)": the Z routine
+    // hides the XY-only values, so the field is found by its name, not by
+    // its place in the grid.
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Final Z lift").set_value_accesskit(9.0);
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "probe": { "final_retract": 9.0 } } }));
 }
@@ -141,10 +140,16 @@ fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
     m.status.mpos = [0.0, 0.0, -20.0];
     m.status.wco = [0.0, 0.0, -32.5];
     let mut h = harness(Tab::Probe, status(&m));
+    // Plan D3 "Test circuit only inside 'Before probing'": the test is made
+    // in the step; a step opened again still starts with a fresh test.
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(2);
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
     h.get_by_label("Circuit closed – the plate works");
+    h.get_by_label("Cancel").click_accesskit();
+    h.run_steps(2);
     h.get_by_label("Probe…").click_accesskit();
     h.run_steps(2);
     // A fresh test for each probe: the old result is gone, and Start warns.
@@ -152,7 +157,7 @@ fn confirm_clears_the_circuit_test_and_the_result_card_can_undo() {
     h.get_by_label("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.");
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("Circuit tested");
+    h.get_by_label("Circuit closed – the plate works");
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
     h.get_by_label("Start probing").click_accesskit();
     h.run_steps(2);
@@ -214,6 +219,9 @@ fn probe_undo_goes_once_the_machine_moves_and_the_key_start_has_an_undo() {
 fn circuit_test_reports_and_pin_state_shows() {
     let mut h = probe_tab();
     h.get_by_label("Probe input: off");
+    // Plan D3: Test circuit is inside the "Before probing" step.
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(2);
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": true, "pins": "P" }));
     h.get_by_label("Test circuit").click_accesskit();
     h.run_steps(2);
@@ -372,7 +380,7 @@ fn probe_undo_goes_when_another_zero_follows() {
     m.status.wco = [0.0, 0.0, -32.5];
     m.status.seq = 1;
     let mut h = harness(Tab::Probe, status(&m));
-    test_circuit(&mut h);
+    // Plan D3: no Test circuit before the "Before probing" step opens.
     h.state().be.shared.lock().unwrap().slots.insert("canned:probe".into(), json!({ "ok": true }));
     h.get_by_label("Probe…").click_accesskit();
     h.run_steps(2);

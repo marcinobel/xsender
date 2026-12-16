@@ -1,0 +1,187 @@
+//! The one probe-start step behind every probe button: the Probe tab, the
+//! tool-change card and the Rotary page. A probe button opens "Before
+//! probing" in its place: a checklist, Test circuit and its result, then
+//! Start – one click after a passed test, two deliberate steps without one.
+//! Without a passed test a missed touch drives the bit into the plate for the
+//! whole search distance (hazard H45).
+
+use super::gate::Gate;
+use super::{btn, App};
+use crate::theme::{Tone, T};
+use crate::ui_kit::{self, icons::Icon, tone_btn};
+use egui::{vec2, RichText, Sense};
+use serde_json::json;
+use xsender_core::state::{ConnState, MachineState};
+
+/// Slot with the last circuit test's answer (`probe_test`).
+const PROBE_TEST: &str = "probe_test";
+
+/// The probe button whose start step is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProbeAt {
+    /// The Probe tab's "Probe…". Its open state is `App::probe_confirm`,
+    /// which the probe keys read and set too (`keys.rs`).
+    Tab,
+    /// A tool-change step that probes (see `step_probes`), by its helper
+    /// name; `redo` for the card's "Redo previous step".
+    ToolChange { step: String, redo: bool },
+    /// Rotary › Zero: "Probe rotary Z".
+    RotaryZ,
+    /// Rotary › Zero: "Zero Z on the axis" (touches the bed).
+    RotaryOnAxis,
+    /// Rotary › Zero: "Find the rotary centre".
+    RotaryCentre,
+}
+
+/// What the person did in the start step this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepAnswer {
+    Waiting,
+    Start,
+    Cancel,
+}
+
+/// Id scope of the open start step.
+const STEP_SCOPE: &str = "probe_start_step";
+
+/// Checklist lines shared by the plate routines.
+pub(super) const CLIP_ON: &str = "Attach the clip to the bit.";
+pub(super) const BIT_ABOVE: &str = "Jog the bit a few mm above the plate.";
+
+impl App {
+    /// Whether the start step of `at` is open. The Probe tab's step wins:
+    /// the probe keys open it without knowing about the others.
+    pub(super) fn probe_start_open(&self, at: &ProbeAt) -> bool {
+        match at {
+            ProbeAt::Tab => self.probe_confirm,
+            _ => !self.probe_confirm && self.probe_start.as_ref() == Some(at),
+        }
+    }
+
+    /// Opens the start step of `at`, closing any other, with a fresh circuit
+    /// test: a test made for another button, or minutes ago, does not count.
+    pub(super) fn open_probe_start(&mut self, at: ProbeAt) {
+        self.probe_confirm = at == ProbeAt::Tab;
+        self.probe_start = (at != ProbeAt::Tab).then_some(at);
+        self.probe_untested_ask = false;
+        self.be.shared.lock().unwrap().slots.remove(PROBE_TEST);
+    }
+
+    /// Closes the open start step and forgets its circuit test.
+    pub(super) fn close_probe_start(&mut self) {
+        self.probe_confirm = false;
+        self.probe_start = None;
+        self.probe_untested_ask = false;
+        self.be.shared.lock().unwrap().slots.remove(PROBE_TEST);
+    }
+
+    /// Forgets an open tool-change start step (its tool change is over).
+    pub(super) fn close_tool_change_probe_start(&mut self) {
+        if matches!(self.probe_start, Some(ProbeAt::ToolChange { .. })) {
+            self.probe_start = None;
+        }
+    }
+
+    /// The last circuit test (since the start step opened) touched.
+    pub(super) fn probe_circuit_ok(&self) -> bool {
+        self.be.shared.lock().unwrap().slots.get(PROBE_TEST).is_some_and(|t| t["triggered"].as_bool().unwrap_or(false))
+    }
+
+    /// The probe button `draw` adds – or, once it was clicked, the start step
+    /// in its place. Returns true in the frame the probe should start (the
+    /// step has closed by then). `gate` switches the step's Start buttons;
+    /// `draw` switches the button itself.
+    pub(super) fn probe_button(&mut self, ui: &mut egui::Ui, m: &MachineState, at: ProbeAt, gate: &Gate, checklist: &[&str], draw: impl FnOnce(&mut egui::Ui) -> egui::Response) -> bool {
+        if at == ProbeAt::Tab && self.probe_confirm {
+            // The probe keys open the tab's step directly (`keys.rs`): any
+            // other step closes, so it never comes back with this one's test.
+            self.probe_start = None;
+        }
+        if self.probe_start_open(&at) {
+            return self.probe_start_step(ui, m, gate, checklist);
+        }
+        if draw(ui).clicked() {
+            self.open_probe_start(at);
+        }
+        false
+    }
+
+    /// "Before probing": the checklist, Test circuit with its result, and
+    /// Start or the two-step start without a test, then Cancel. Returns true
+    /// in the frame the person starts the probe; the step is closed then.
+    pub(super) fn probe_start_step(&mut self, ui: &mut egui::Ui, m: &MachineState, gate: &Gate, checklist: &[&str]) -> bool {
+        // Ids of its own: widgets above it come and go (the probe preview's
+        // Play button), and a click from a screen reader must reach the same
+        // Test circuit and Start buttons in the next frame. One step is open
+        // at a time (`probe_start_open`), so the id is unique.
+        let scope = egui::UiBuilder::new().scope_id(egui::Id::unique(STEP_SCOPE));
+        let answer = ui.scope_builder(scope, |ui| ui_kit::inset(ui, Tone::Primary, |ui| self.probe_start_body(ui, m, gate, checklist)).inner).inner;
+        if answer != StepAnswer::Waiting {
+            self.close_probe_start();
+        }
+        answer == StepAnswer::Start
+    }
+
+    /// The content of `probe_start_step`, and what the person answered.
+    fn probe_start_body(&mut self, ui: &mut egui::Ui, m: &MachineState, gate: &Gate, checklist: &[&str]) -> StepAnswer {
+        let connected = m.connection.state == ConnState::Connected;
+        let passed = self.probe_circuit_ok();
+        ui.label(RichText::new("Before probing").strong());
+        for line in checklist {
+            ui.label(RichText::new(format!("• {line}")).text_style(egui::TextStyle::Small));
+        }
+        if btn(ui, "Test circuit", connected) {
+            self.be.fetch(PROBE_TEST, PROBE_TEST, json!({}));
+        }
+        self.circuit_line(ui);
+        let mut answer = StepAnswer::Waiting;
+        ui.horizontal_wrapped(|ui| {
+            if passed {
+                if gate.explain(tone_btn(ui, "Start probing", Tone::Primary, gate.allowed())).clicked() {
+                    answer = StepAnswer::Start;
+                }
+            } else if !self.probe_untested_ask {
+                let r = ui_kit::tip(ui_kit::btn_sm(ui, "Start without testing…", gate.allowed()), "The circuit is not tested: asks once more before probing");
+                if gate.explain(r).clicked() {
+                    self.probe_untested_ask = true;
+                }
+            } else {
+                ui.label(RichText::new("Start without a tested circuit? If the clip is off, the bit drives into the plate.").text_style(egui::TextStyle::Small).color(T.err));
+                if gate.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, gate.allowed())).clicked() {
+                    answer = StepAnswer::Start;
+                }
+            }
+            if btn(ui, "Cancel", true) {
+                answer = StepAnswer::Cancel;
+            }
+        });
+        if !gate.allowed() && connected {
+            ui_kit::off_line(ui, "Probing is off", gate.reason());
+        }
+        answer
+    }
+
+    /// The circuit test's state on a line of its own that wraps in a narrow
+    /// card (plan F5): passed, failed (or the board hides its probe input),
+    /// or not tested yet.
+    fn circuit_line(&self, ui: &mut egui::Ui) {
+        let tested = self.be.shared.lock().unwrap().slots.get(PROBE_TEST).cloned().filter(|t| t.is_object());
+        let small = |t: &str| RichText::new(t).text_style(egui::TextStyle::Small);
+        let r = match &tested {
+            Some(t) if t["triggered"].as_bool().unwrap_or(false) => ui
+                .horizontal(|ui| {
+                    let size = egui::TextStyle::Small.resolve(ui.style()).size;
+                    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                    ui_kit::icons::paint(ui.painter(), rect, Icon::Check, T.ok);
+                    ui.add(egui::Label::new(small("Circuit closed – the plate works").color(T.ok)).wrap())
+                })
+                .inner,
+            Some(t) => match t["note"].as_str().filter(|_| t["board_reports_probe"] == json!(false)) {
+                Some(note) => ui.add(egui::Label::new(small(note).color(T.warn)).wrap()),
+                None => ui.add(egui::Label::new(small("Circuit open – touch the plate to the bit to test").color(T.warn)).wrap()),
+            },
+            None => ui.add(egui::Label::new(small("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.").color(T.warn)).wrap()),
+        };
+        ui_kit::a11y::live(&r, false);
+    }
+}

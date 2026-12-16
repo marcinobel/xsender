@@ -80,5 +80,11 @@ fn profile_locked_in_rotary_mode_and_bed_touch_on_the_rotary_page() {
     h.run_steps(2);
     h.get_by_label("Zero Z on the axis: touch the bed (50 mm below the axis)").click_accesskit();
     h.run_steps(2);
+    // Plan A1 "One probe-start step for every probe button": the bed touch
+    // starts through "Before probing" (here the two-step start untested).
+    h.get_by_label("Start without testing…").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click_accesskit();
+    h.run_steps(2);
     assert_eq!(last(&h, "rotary_probe_z"), json!({ "offset": -50.0 }));
 }

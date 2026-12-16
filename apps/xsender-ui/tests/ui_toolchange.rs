@@ -70,6 +70,16 @@ fn paused_sized(strategy: &str, modes: &str, steps: Value, done: Value, spindle_
     h
 }
 
+/// Plan A1 "One probe-start step for every probe button": a probe button
+/// opens "Before probing"; this answers it with the two-step start without
+/// a circuit test.
+fn start_untested(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>) {
+    h.get_by_label("Start without testing…").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click_accesskit();
+    h.run_steps(2);
+}
+
 fn canned(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, steps: Value, done: Value) {
     {
         let mut s = h.state().be.shared.lock().unwrap();
@@ -103,6 +113,7 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     }
     h.get_by_label("Measure the old tool").click();
     h.run_steps(2);
+    start_untested(&mut h);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_initial" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location"]));
     h.get_by_label("The spindle is off. Put in tool T2, then press I changed the tool.");
@@ -117,6 +128,7 @@ fn helper_walks_through_the_steps_and_guards_continue() {
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change"]));
     h.get_by_label("Measure the new tool").click();
     h.run_steps(2);
+    start_untested(&mut h);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_new" }));
     canned(&mut h, json!(["probe_initial", "manual_location", "change", "probe_new"]), json!(["probe_initial", "manual_location", "change", "probe_new"]));
     h.get_by_label("The job goes back to where it stopped and goes on.");
@@ -132,6 +144,7 @@ fn skipping_needs_a_second_click_and_steps_can_hide() {
     let mut h = paused(json!(["change", "set_z"]), json!(["change"]));
     h.get_by_label("Probe the work surface").click();
     h.run_steps(2);
+    start_untested(&mut h);
     assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_plate" }));
     h.get_by_label("Zero Z here (paper method)").click();
     h.run_steps(2);
@@ -400,6 +413,7 @@ fn pause_and_code_say_what_continue_does_and_offer_set_z() {
         get_within(&h, "Tool change card", "Set Z for the new tool");
         get_within(&h, "Tool change card", "Probe the work surface").click();
         h.run_steps(2);
+        start_untested(&mut h);
         assert_eq!(last(&h, "toolchange_step"), json!({ "step": "probe_plate" }), "{strategy}");
         get_within(&h, "Tool change card", "Zero Z here (paper method)").click();
         h.run_steps(2);
@@ -419,6 +433,7 @@ fn the_plate_works_at_a_pause_tool_change_in_any_mode() {
         let mut h = paused_with("pause", modes, json!(["change"]), false);
         get_within(&h, "Tool change card", "Probe the work surface").click();
         h.run_steps(2);
+        start_untested(&mut h);
         assert_eq!(calls(&h, "toolchange_step"), vec![json!({ "step": "probe_plate" })], "{modes}");
         h.get_by_role_and_label(egui::accesskit::Role::Tab, "Probe").click();
         h.run_steps(3);

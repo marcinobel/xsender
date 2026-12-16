@@ -2,6 +2,7 @@
 //! prompt and the mode shortcut.
 
 use super::gate::Gate;
+use super::probe_start::{ProbeAt, CLIP_ON};
 use super::{btn, App, Program};
 use crate::theme::{section, space, ty, Tone, T};
 use crate::ui_kit;
@@ -86,6 +87,20 @@ const DEFAULT_RESOLUTION: f64 = 19.75308642;
 const DEFAULT_MAX_RATE: f64 = 8000.0;
 /// Values closer than this count as saved.
 const SAME: f64 = 1e-9;
+
+/// "Before probing" lines for the rotary probes: each touches the stock (or
+/// the bed) itself, with no plate between.
+const STOCK_TOUCH: [&str; 2] = [CLIP_ON, "Jog the bit a few mm above the top of the stock."];
+const BED_TOUCH: [&str; 3] = ["Take the stock out of the chuck.", CLIP_ON, "Jog the bit a few mm above the bed."];
+const CENTRE_TOUCH: [&str; 2] = [CLIP_ON, "Jog the bit a few mm above the middle of the stock."];
+
+/// Whether xsender's steps per degree should get the "Not on the board yet"
+/// chip: the board has another value where rotary steps are written ($101
+/// with rotary mode on, $103), and xsender's value is one a person chose.
+/// The generic default is never pushed over a board's own value (H52).
+fn steps_not_on_board(saved: f64, board_now: Option<f64>, writes: bool) -> bool {
+    writes && (saved - DEFAULT_RESOLUTION).abs() > SAME && board_now.is_some_and(|v| (v - saved).abs() > SAME)
+}
 
 /// The rotary sits (or would sit, in rotary mode) on the Y port.
 fn rotary_on_y_port(cfg: &Value, m: &MachineState) -> bool {
@@ -341,6 +356,7 @@ impl App {
                 }
             }
             let unsaved = (res - saved_res).abs() > SAME || (max - saved_max).abs() > SAME;
+            let not_on_board = steps_not_on_board(saved_res, fw, writes);
             ui.horizontal(|ui| {
                 if save.explain(ui_kit::btn_h(ui, "Save rotary settings", save.allowed(), crate::theme::layout::current().control_h)).clicked() {
                     // Only what the person changed: a value nobody entered must
@@ -368,6 +384,10 @@ impl App {
                         s.toast_ok("Rotary settings saved".to_string());
                     }));
                 }
+                if not_on_board && !unsaved {
+                    let r = ui_kit::badge(ui, "Not on the board yet – Save", T.warn);
+                    ui_kit::tip(r, "The board uses other steps per degree than the ones saved here; Save writes these");
+                }
                 if unsaved {
                     ui_kit::badge(ui, "Unsaved", T.warn);
                     let r = ui_kit::btn_sm(ui, "Revert", true);
@@ -391,11 +411,7 @@ impl App {
             if ui.checkbox(&mut d, "3D view: files zeroed on the stock surface").on_hover_text("Uses the \"Cylinder Dia:\" comment in the file to draw it around the axis. Default: off").changed() {
                 self.cfg_set(json!({ "rotary": { "diameter_offset": d } }));
             }
-            let mut show = r["show_tab"].as_bool().unwrap_or(false);
-            let resp = ui.checkbox(&mut show, "Always show the Rotary page");
-            if ui_kit::tip(resp, "Off: the page shows only when the machine profile has a rotary or the loaded program turns A. Turning it off also leaves rotary mode").changed() {
-                self.set_rotary_shown(show);
-            }
+            // The page switch lives in Settings › Machine only (plan D5).
         });
     }
 
@@ -438,18 +454,20 @@ impl App {
         let off = *self.rot.probe_offset.get_or_insert(r["probe_z_offset"].as_f64().unwrap_or(39.0));
         let mut off2 = off;
         ui_kit::inset(ui, Tone::Neutral, |ui| {
+            // Typed, never dragged: a stray drag would move Z zero by the
+            // change (hazard H45, plan A2).
             super::prefs::field_id(ui, "Surface above the axis", |ui, l| {
-                ui.add(egui::DragValue::new(&mut off2).range(0.0..=500.0).speed(0.1).suffix(" mm"))
+                ui.add(egui::DragValue::new(&mut off2).range(0.0..=500.0).speed(0.0).min_decimals(1).max_decimals(3).suffix(" mm"))
                     .labelled_by(l)
                     .on_hover_text("For round stock: half its diameter. The touch sets Z so 0 is the rotation axis.");
             });
-            if super::control::gated_btn(ui, "Probe rotary Z", &probe).clicked() {
+            if self.probe_button(ui, m, ProbeAt::RotaryZ, &probe, &STOCK_TOUCH, |ui| super::control::gated_btn(ui, "Probe rotary Z", &probe)) {
                 self.be.call_toast("rotary_probe_z", json!({ "offset": off2 }), "Rotary Z set");
             }
             if let Some(h) = xsender_core::profiles::get(cfg["machine_profile"].as_str().unwrap_or("")).and_then(|p| p.rotary).and_then(|r| r.axis_height) {
                 ui_kit::help(ui, "Or, with nothing in the chuck:");
                 let t = format!("Zero Z on the axis: touch the bed ({h} mm below the axis)");
-                if super::control::gated_btn(ui, &t, &probe).clicked() {
+                if self.probe_button(ui, m, ProbeAt::RotaryOnAxis, &probe, &BED_TOUCH, |ui| super::control::gated_btn(ui, &t, &probe)) {
                     self.be.call_toast("rotary_probe_z", json!({ "offset": -h }), "Rotary Z set");
                 }
             }
@@ -459,7 +477,7 @@ impl App {
         section(ui, "3 · Find the centre");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             ui_kit::help(ui, "Start above the middle of the stock. The probe touches the back and the front, sets Y 0 halfway and Z 0 on the axis.");
-            if super::control::gated_btn(ui, "Find the rotary centre (Y and Z)", &centre).clicked() {
+            if self.probe_button(ui, m, ProbeAt::RotaryCentre, &centre, &CENTRE_TOUCH, |ui| super::control::gated_btn(ui, "Find the rotary centre (Y and Z)", &centre)) {
                 self.be.call_toast("rotary_find_center", json!({ "offset": off2 }), "Rotary centre set");
             }
             if on && y_port {
