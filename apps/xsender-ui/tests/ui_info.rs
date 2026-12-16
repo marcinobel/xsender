@@ -19,7 +19,8 @@ fn state_chip_names_every_controller_state() {
         // UI plan C6: "Check and Sleep pills explain themselves".
         ("Check", "Check mode – nothing moves"),
         ("Home", "Homing"),
-        ("Sleep", "Sleep – reset and home to go on"),
+        // Plan card F1: 'Sleep wording "reset, then home (or unlock)"'.
+        ("Sleep", "Sleep – reset, then home"),
         ("Tool", "Tool"),
         ("Door", "Door open"),
         ("Alarm", "Alarm"),
@@ -60,8 +61,14 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     set_status(&mut h, status(&idle));
     h.get_by_role_and_label(egui::accesskit::Role::Alert, "After alarm 2");
     h.get_by_label("Jog away from the limit, then Home before running.");
+    // Plan card F1 (`docs/ui-plan-2026-12-16.md` 8a): "The mark clears
+    // only on proof of a full homing: core keeps a counter of completed full
+    // homings ... the window clears when it goes up." The homing shows as
+    // the Home state and the daemon's count going up.
     set_status(&mut h, status(&machine("Home")));
-    set_status(&mut h, status(&machine("Idle")));
+    let mut homed = machine("Idle");
+    homed.full_homings = 1;
+    set_status(&mut h, status(&homed));
     assert!(h.query_all_by_label("After alarm 2").next().is_none(), "homing ends the follow-up");
     // A hard limit says the position may be lost; "I checked – run
     // anyway" also ends it (UI plan A6, owner decision Q1: the banner offers

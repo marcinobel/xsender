@@ -82,6 +82,8 @@ fn a_running_job_disables_zero_motion_spindle_offsets_and_probe() {
     for b in ["Home X", "Go to X0", "Go to…"] {
         assert!(h.query_by_label(b).is_none(), "{b} is folded away while a job runs");
     }
+    // The one line they fold to says why.
+    h.get_by_label_contains("Go to, Park and Home are off: a job is running");
     // Stopping the spindle never waits.
     assert!(!disabled(&h, "Stop spindle"));
     // The zero key is refused too, and says why.

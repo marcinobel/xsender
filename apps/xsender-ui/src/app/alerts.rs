@@ -129,21 +129,14 @@ pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
     xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
 }
 
-/// Alarms after which the position is not to be trusted until the machine
-/// homes (owner decision Q1): the limits (1, 2), a reset in motion (3),
-/// failed homing (6–10) and homing required (11).
-fn loses_position(code: u32) -> bool {
-    matches!(code, 1..=3 | 6..=11)
-}
-
-/// The lost-link banner's warning, in bold: the board goes on with what it
+/// The lost-link banner's warning, in semibold: the board goes on with what it
 /// has (hazard H4).
 const STILL_MOVING: &str = "The machine may still be moving through the lines it already has. Use its emergency stop if it is unsafe.";
 /// The door banner while the door is open (C1).
 const DOOR_OPEN: &str = "Door open – motion and spindle stopped. Close the door, then Resume.";
 const DOOR_CLOSED: &str = "The door is closed. Resume goes on where the machine stopped.";
 const CHECK: &str = "The controller reads each line without moving or switching anything on.";
-const SLEEP: &str = "Motors and spindle are off. Reset wakes the controller; home before you move it.";
+const SLEEP: &str = "Motors and spindle are off. Reset wakes the controller; then home it (or unlock it, on a machine without homing) before you move it.";
 const INCHES: &str = "The board reports in inches ($13=1), so its positions read wrong and xsender will not move it. Switch it to millimetres to go on.";
 
 /// What to do after one of those alarms is unlocked instead of homed. After
@@ -160,45 +153,6 @@ pub(super) fn limit_follow_text(code: u32) -> &'static str {
 }
 
 impl App {
-    /// The "position not trusted" mark (owner decision Q1, window only):
-    /// set by an alarm that may lose position (`loses_position`), kept
-    /// until the machine homes or the person says it is checked ("I
-    /// checked – run anyway"). A lost link keeps it: a new link does not
-    /// make the position right. A later alarm that loses position replaces
-    /// its code; one that does not leaves it.
-    ///
-    /// A homing counts when its state shows, or when the homed flag comes
-    /// back: a classic Grbl board sends no status while it homes.
-    pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
-        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else { return };
-        let homed_before = self.homed_last.replace(m.status.homed);
-        match m.status.state.as_str() {
-            "Alarm" => {
-                if let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c)) {
-                    self.limit_follow = Some(code);
-                }
-            }
-            "Home" => self.limit_follow = None,
-            _ if m.status.homed && homed_before == Some(false) => self.limit_follow = None,
-            _ => {}
-        }
-    }
-
-    /// Run, Go to XY and the corners wait while the position is not
-    /// trusted (owner decision Q1); `Gate::open` otherwise.
-    pub(super) fn position_gate(&self) -> gate::Gate {
-        match self.limit_follow {
-            Some(code) => gate::Gate::closed(format!("Home first: the position may be wrong after alarm {code}")),
-            None => gate::Gate::open(),
-        }
-    }
-
-    /// `(word, tone)` of the state with the window's own mark: an idle
-    /// machine whose position is not trusted reads "Idle · not homed".
-    pub(super) fn with_trust(&self, (word, tone): (String, Tone)) -> (String, Tone) {
-        if self.limit_follow.is_some() && word == "Idle" { ("Idle · not homed".into(), Tone::Warn) } else { (word, tone) }
-    }
-
     /// The free view column between the cards (x range).
     pub(super) fn view_column(&self) -> (f32, f32) {
         let r = &self.rects;
@@ -242,7 +196,7 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(code) = self.limit_follow {
+        if let Some(code) = self.trust.alarm() {
             return Some(Banner::LimitFollowUp { code });
         }
         if mode == "off" {
@@ -282,7 +236,7 @@ impl App {
         let g = metrics::current().gutter;
         let top = self.rects.banner_anchor.y.max(self.toolbar_rect.max.y + g);
         let at = egui::pos2((left + right) / 2.0, top);
-        // `strong`: a second line in bold – what it means and what to do.
+        // `strong`: a second line in semibold – what it means and what to do.
         let (title, text, strong, tone, icon) = match &b {
             Banner::Alarm { code, title, help } => {
                 let text = if help.trim().is_empty() { display::alarm_help(*code).to_string() } else { help.clone() };
@@ -322,7 +276,7 @@ impl App {
                         ui.label(RichText::new(&title).text_style(ty::title()).color(if urgent { T.err } else { T.text }));
                         ui.label(RichText::new(&text).color(T.text));
                         if let Some(s) = strong {
-                            ui.label(RichText::new(s).strong().color(T.text));
+                            ui.label(RichText::new(s).family(ty::semibold()).color(T.text));
                         }
                         ui.add_space(space::XS);
                         ui.horizontal_wrapped(|ui| self.banner_actions(ui, &b, m.as_ref()));
@@ -394,7 +348,7 @@ impl App {
                 // says so. It runs nothing by itself.
                 let r = ui_kit::btn_sm(ui, "I checked – run anyway", true).on_hover_text("The position is right: allow Run and Go to without homing");
                 if r.clicked() {
-                    self.limit_follow = None;
+                    self.trust.checked();
                 }
             }
             Banner::Lost { args } => {
@@ -426,7 +380,7 @@ impl App {
                 }
             }
             Banner::Sleep => {
-                let r = tone_btn(ui, "Reset", Tone::Primary, true).on_hover_text("Soft reset wakes the controller; home before you move it");
+                let r = tone_btn(ui, "Reset", Tone::Primary, true).on_hover_text("Soft reset wakes the controller; then home it (or unlock it) before you move it");
                 if r.clicked() {
                     self.be.call("soft_reset", json!({}));
                 }
@@ -586,7 +540,7 @@ impl App {
                             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                                 ui.set_max_width(text_w);
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(prefix).strong().color(c));
+                                    ui.label(RichText::new(prefix).family(ty::semibold()).color(c));
                                     ui.label(RichText::new(&t.text).color(T.text));
                                 });
                             });
@@ -735,7 +689,7 @@ impl App {
                     ui.horizontal(|ui| {
                         for (i, ax) in ["X", "Y", "Z"].iter().enumerate() {
                             let c = if coloured { T.axis[i] } else { T.dim };
-                            ui.label(RichText::new(*ax).strong().color(c));
+                            ui.label(RichText::new(*ax).family(ty::semibold()).color(c));
                             ui.label(RichText::new(format!("{:.3}", v[i])).monospace().color(T.text));
                         }
                     });

@@ -24,6 +24,7 @@ use super::control::HoldSource;
 use super::gate;
 use super::probe_start::ProbeAt;
 use super::toolchange::GoOn;
+use super::trust::{Axis, Move};
 use super::{App, Tab};
 use crate::keymap::{self, jog_dirs};
 use crate::viewport::View;
@@ -357,9 +358,15 @@ impl App {
                     None => self.refuse("Connect a machine first"),
                 }
             }
-            "goto_zero_x" | "goto_zero_y" | "goto_zero_z" | "goto_zero_xy" if self.gated(free()) => {
+            "goto_zero_x" | "goto_zero_y" | "goto_zero_z" | "goto_zero_xy" => {
                 let axes = action.trim_start_matches("goto_zero_").to_uppercase();
-                call(self, "goto_zero", json!({ "axes": axes }));
+                // The same gate as the Go to buttons: X and Y wait for a
+                // trusted position and a known safe height.
+                let mv = Axis::from_letter(&axes).map_or(Move::GotoXY, Move::GotoAxis);
+                let g = m.as_ref().map(|m| self.move_gate(m, mv)).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                if self.gated(g) {
+                    call(self, "goto_zero", json!({ "axes": axes }));
+                }
             }
             "goto_zero_a" if self.gated(free()) => call(self, "console_send", json!({ "line": "G90 G0 A0" })),
             "home" => {
