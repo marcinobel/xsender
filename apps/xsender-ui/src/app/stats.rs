@@ -1,10 +1,16 @@
-//! Info pages next to the machine page: statistics, history, maintenance and
-//! about (with the diagnostics file).
+//! Info pages next to the machine page: jobs (statistics over the history),
+//! maintenance and about (with the diagnostics file), and the machine setup
+//! block of the machine page.
 
 use crate::ui_kit;
-use super::{btn, App};
+use super::{btn, gate, App};
 use crate::backend::Shared;
 use crate::theme::{radius, section, space, T};
+
+/// Pages of the Machine tab, in switch order.
+pub const INFO_PAGES: [&str; 4] = ["Machine", "Jobs", "Maintenance", "About"];
+/// Width of a maintenance task's progress bar.
+const TASK_BAR_W: f32 = 120.0;
 
 /// The finished-versus-stopped bar: widest, and its height.
 const SPLIT_BAR_W: f32 = 320.0;
@@ -24,14 +30,22 @@ pub fn fmt_dur(secs: f64) -> String {
     }
 }
 
+/// A key–value grid row; a long value wraps inside the card.
 fn row(ui: &mut egui::Ui, k: &str, v: String) {
     ui.label(RichText::new(k).small().color(T.dim));
-    ui.label(RichText::new(v).strong());
+    ui.add(egui::Label::new(RichText::new(v).strong()).wrap());
     ui.end_row();
 }
 
+/// A change to the maintenance list that Undo can take back: the list as it
+/// was before.
+pub(super) struct MaintenanceUndo {
+    toast: ui_kit::UndoToast,
+    before: Vec<Value>,
+}
+
 impl App {
-    fn slot(&mut self, slot: &str, op: &str, args: Value) -> Option<Value> {
+    pub(super) fn slot(&mut self, slot: &str, op: &str, args: Value) -> Option<Value> {
         let have = self.be.shared.lock().unwrap().slots.get(slot).cloned();
         if have.is_none() && !self.be.busy(op) && self.be.connected() {
             self.be.fetch(slot, op, args);
@@ -48,7 +62,7 @@ impl App {
 
     pub(super) fn info_pages(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            for p in ["Machine", "Statistics", "History", "Maintenance", "About"] {
+            for p in INFO_PAGES {
                 if ui_kit::choice(ui, self.info_page == p, p).clicked() && self.info_page != p {
                     self.info_page = p;
                     self.drop_slots(&["stats", "history", "maint", "msummary"]);
@@ -57,8 +71,10 @@ impl App {
         });
         ui.separator();
         match self.info_page {
-            "Statistics" => self.page_stats(ui),
-            "History" => self.page_history(ui),
+            "Jobs" => {
+                self.page_stats(ui);
+                self.page_history(ui);
+            }
             "Maintenance" => self.page_maintenance(ui),
             "About" => self.page_about(ui),
             _ => return false,
@@ -66,6 +82,7 @@ impl App {
         true
     }
 
+    /// Jobs page, top: totals over the job history.
     fn page_stats(&mut self, ui: &mut egui::Ui) {
         let Some(s) = self.slot("stats", "stats", json!({})).filter(|s| s.is_object()) else {
             ui.label(RichText::new("Loading…").small().color(T.dim));
@@ -104,6 +121,11 @@ impl App {
                 }
             });
         }
+    }
+
+    /// The machine's travel, limits and homing, from its firmware settings
+    /// (on the Machine page, under the controller).
+    pub(super) fn machine_setup(&mut self, ui: &mut egui::Ui) {
         if let Some(m) = self.slot("msummary", "machine_summary", json!({})).filter(|m| m.is_object()) {
             section(ui, "Machine setup");
             let yes = |v: &Value| if v == &json!(true) { "on".to_string() } else { "off".to_string() };
@@ -119,6 +141,7 @@ impl App {
         }
     }
 
+    /// Jobs page, below the totals: the jobs and the alarms one by one.
     fn page_history(&mut self, ui: &mut egui::Ui) {
         let h = self.slot("history", "history", json!({ "limit": 200 })).and_then(|h| h.as_array().cloned()).unwrap_or_default();
         for (kind, title, empty) in [("job", "Jobs", "No jobs yet."), ("alarm", "Alarms and errors", "No alarms or errors.")] {
@@ -165,15 +188,13 @@ impl App {
 
     fn page_maintenance(&mut self, ui: &mut egui::Ui) {
         let list = self.slot("maint", "maintenance_list", json!({})).and_then(|l| l.as_array().cloned()).unwrap_or_default();
-        let mut tasks: Vec<Value> = list.iter().map(|t| t["task"].clone()).collect();
-        let save = |me: &mut App, tasks: &Vec<Value>| {
-            me.be.call_then("maintenance_set", json!({ "tasks": tasks }), None, Some(|s: &mut Shared, _: &Value| {
-                s.slots.remove("maint");
-            }));
-        };
+        let before: Vec<Value> = list.iter().map(|t| t["task"].clone()).collect();
+        let mut tasks = before.clone();
         section(ui, "Maintenance");
         ui.label(RichText::new("Cutting hours count up after each job. You get a message when a task is due.").small().color(T.dim));
         let mut changed = false;
+        // A change Undo does not cover: Undo would quietly take it back too.
+        let mut edited = false;
         let mut delete = None;
         for (i, t) in list.iter().enumerate() {
             let task = &t["task"];
@@ -185,10 +206,18 @@ impl App {
                 if t["due"] == json!(true) {
                     ui.label(RichText::new("Due").color(T.warn).strong());
                 }
-                ui.add(egui::ProgressBar::new((used / every).min(1.0) as f32).desired_width(120.0).text(format!("{used:.1} of {every:.0} h")));
+                if let Some(d) = task["description"].as_str().filter(|d| !d.is_empty()) {
+                    ui.label(RichText::new(d).small().color(T.dim));
+                }
+            });
+            // The task's actions share one line that never wraps, so Delete
+            // stays on its task's row.
+            ui.horizontal(|ui| {
+                ui.add(egui::ProgressBar::new((used / every).min(1.0) as f32).desired_width(TASK_BAR_W).text(format!("{used:.1} of {every:.0} h")));
                 let r = ui_kit::btn_sm(ui, "Done", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Done: {name}")));
                 if r.clicked() {
+                    self.offer_maintenance_undo(format!("Marked done: {name}"), before.clone());
                     self.be.call_then("maintenance_reset", json!({ "name": name }), None, Some(|s: &mut Shared, _: &Value| {
                         s.slots.remove("maint");
                     }));
@@ -200,27 +229,28 @@ impl App {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let l = ui.label(RichText::new("Every").small());
+                ui.label(RichText::new("Every").small());
                 let mut h = every;
                 let r = ui.add(egui::DragValue::new(&mut h).range(1.0..=10000.0).suffix(" h"));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, format!("Interval for {name}")));
-                let _ = l;
                 if r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged()) {
                     tasks[i]["interval_hours"] = json!(h);
                     changed = true;
-                }
-                if let Some(d) = task["description"].as_str().filter(|d| !d.is_empty()) {
-                    ui.label(RichText::new(d).small().color(T.dim));
+                    edited = true;
                 }
             });
+            ui.add_space(space::XS);
         }
         if let Some(i) = delete {
+            let name = tasks[i]["name"].as_str().unwrap_or("").to_string();
+            self.offer_maintenance_undo(format!("Task deleted: {name}"), before.clone());
             tasks.remove(i);
             changed = true;
         }
         if list.is_empty() {
             ui.label(RichText::new("No tasks yet.").small().color(T.dim));
         }
+        self.maintenance_undo_toast(ui);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             let l = ui.label("New task");
@@ -231,10 +261,47 @@ impl App {
                 tasks.push(json!({ "name": self.maint_name.trim(), "description": "", "interval_hours": self.maint_hours, "hours_since_reset": 0.0 }));
                 self.maint_name.clear();
                 changed = true;
+                edited = true;
             }
         });
+        if edited {
+            self.maint_undo = None;
+        }
         if changed {
-            save(self, &tasks);
+            self.save_maintenance(tasks);
+        }
+    }
+
+    fn save_maintenance(&self, tasks: Vec<Value>) {
+        self.be.call_then("maintenance_set", json!({ "tasks": tasks }), None, Some(|s: &mut Shared, _: &Value| {
+            s.slots.remove("maint");
+        }));
+    }
+
+    /// Offers Undo for a change to the task list; `before` is the whole list
+    /// as it was, so Undo puts back the task, its place and its hours. A newer
+    /// change replaces the offer.
+    fn offer_maintenance_undo(&mut self, text: String, before: Vec<Value>) {
+        self.maint_undo = Some(MaintenanceUndo { toast: ui_kit::UndoToast::new(text), before });
+    }
+
+    /// The undo toast under the task list, until it is used, closed or
+    /// expires.
+    fn maintenance_undo_toast(&mut self, ui: &mut egui::Ui) {
+        let Some(u) = &self.maint_undo else { return };
+        if u.toast.expired(std::time::Instant::now()) {
+            self.maint_undo = None;
+            return;
+        }
+        ui.ctx().request_repaint();
+        match ui_kit::undo_toast(ui, &u.toast, ui.available_width() - 2.0 * space::M, &gate::Gate::open()) {
+            ui_kit::UndoAction::Undo => {
+                if let Some(u) = self.maint_undo.take() {
+                    self.save_maintenance(u.before);
+                }
+            }
+            ui_kit::UndoAction::Dismiss => self.maint_undo = None,
+            ui_kit::UndoAction::None => {}
         }
     }
 
@@ -247,7 +314,7 @@ impl App {
             row(ui, "Agents", "Use `xsender mcp` (MCP) or `xsender <op>` (command line).".into());
         }));
         section(ui, "Diagnostics");
-        ui.label(RichText::new("Saves one ZIP file with a plain report, firmware settings, recent alarms, the console and the loaded program. Send it to whoever helps you.").small().color(T.dim));
+        ui.add(egui::Label::new(RichText::new("Saves one ZIP file with a plain report, firmware settings, recent alarms, the console and the loaded program. Send it to whoever helps you.").small().color(T.dim)).wrap());
         if btn(ui, "Save diagnostics…", true)
             && let Some(p) = rfd::FileDialog::new().set_file_name("xsender-diagnostics.zip").save_file()
         {

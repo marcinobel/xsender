@@ -1,7 +1,8 @@
-//! Firmware settings page: sections, search, typed inputs, changes held until
-//! "Apply", snapshot compare and reset, import/export, firmware reset, and
-//! per-section tools (spindle, laser and output tests, axis jog test,
-//! calibration, limit switch lights).
+//! Firmware settings page: the backup schedule, sections, search, a grid of
+//! typed inputs (key │ name │ value with its unit), changes held until
+//! "Apply", snapshot compare and reset, import/export, firmware reset (both
+//! after an automatic snapshot), and per-section tools (spindle, laser and
+//! output tests, axis jog test, calibration, limit switch lights).
 
 use crate::ui_kit;
 use crate::ui_kit::badge;
@@ -14,9 +15,74 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use xsender_core::state::{ConnState, MachineState};
 
-/// Firmware settings list: the `$key` column and the name column.
+/// Firmware settings grid: the `$key` column and the value column (a field
+/// with the unit inside it); the name takes the width between them.
 const SETTING_KEY_W: f32 = 40.0;
-const SETTING_NAME_W: f32 = 170.0;
+const SETTING_VALUE_W: f32 = 120.0;
+/// Narrowest number part of a value field.
+const SETTING_NUMBER_MIN_W: f32 = 36.0;
+
+/// Shared slot set when the snapshot a [`GuardedWrite`] waits for is saved.
+const SNAPSHOT_SAVED: &str = "fw_guard_snapshot_saved";
+
+/// A firmware write that changes many settings at once (restore defaults,
+/// import). It is sent only after a new settings snapshot is saved, so each
+/// setting it changes shows "changed" with a Reset back to the old value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct GuardedWrite {
+    pub op: &'static str,
+    pub args: Value,
+    /// Said, with the reason, when it is not sent ("Firmware defaults not
+    /// restored").
+    pub not_done: &'static str,
+}
+
+/// What to do with a [`GuardedWrite`] this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuardStep {
+    /// The snapshot is still on its way.
+    Wait,
+    Send,
+    /// Not sent, with the reason for the person.
+    Drop(String),
+}
+
+/// Next step for a guarded write: `saved` – the snapshot answered; `waiting`
+/// – its call is still running; `write` – may the firmware be written now
+/// (checked again: the machine may have started something meanwhile).
+pub fn guard_step(not_done: &str, saved: bool, waiting: bool, write: &gate::Gate) -> GuardStep {
+    match (saved, waiting) {
+        (true, _) if write.allowed() => GuardStep::Send,
+        (true, _) => GuardStep::Drop(format!("{not_done}: {}", write.reason())),
+        (false, true) => GuardStep::Wait,
+        (false, false) => GuardStep::Drop(format!("{not_done}: the snapshot of the settings failed.")),
+    }
+}
+
+/// A text field with the unit drawn inside it, after the number, so the
+/// unit never wraps away from its value. Returns the text edit's response.
+fn unit_field(ui: &mut egui::Ui, text: &mut String, unit: &str, password: bool) -> egui::Response {
+    let v = ui.visuals().widgets.inactive;
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(v.bg_stroke)
+        .corner_radius(v.corner_radius)
+        .inner_margin(egui::Margin::symmetric(space::XS as i8, space::XXS as i8))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let unit_w = if unit.is_empty() { 0.0 } else { egui::WidgetText::from(RichText::new(unit).small()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x + space::XS };
+                let w = (SETTING_VALUE_W - 2.0 * (space::XS + v.bg_stroke.width) - unit_w).max(SETTING_NUMBER_MIN_W);
+                let r = ui.add(egui::TextEdit::singleline(text).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(w).align(egui::Align2::LEFT_CENTER).font(egui::TextStyle::Monospace).password(password));
+                if !unit.is_empty() {
+                    ui.label(RichText::new(unit).small().color(T.dim));
+                }
+                r
+            })
+            .inner
+        })
+        .inner
+}
 
 /// Value after a change to one bit of a bitfield.
 pub fn set_bit(value: u64, bit: usize, on: bool) -> u64 {
@@ -24,7 +90,57 @@ pub fn set_bit(value: u64, bit: usize, on: bool) -> u64 {
 }
 
 impl App {
+    /// Starts `w`: asks for a snapshot first; [`Self::guarded_write_tick`]
+    /// sends `w` once it is saved.
+    pub(super) fn start_guarded_write(&mut self, w: GuardedWrite) {
+        self.be.shared.lock().unwrap().slots.remove(SNAPSHOT_SAVED);
+        self.fw_guarded = Some(w);
+        self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
+            s.slots.insert(SNAPSHOT_SAVED.into(), json!(true));
+        }));
+    }
+
+    /// Sends, keeps or drops the guarded write that waits for its snapshot.
+    pub(super) fn guarded_write_tick(&mut self, m: &MachineState) {
+        let Some(w) = self.fw_guarded.clone() else { return };
+        // Both read under one lock: the answer sets one and clears the other.
+        let (saved, waiting) = {
+            let s = self.be.shared.lock().unwrap();
+            (s.slots.contains_key(SNAPSHOT_SAVED), s.busy.contains_key("settings_snapshot"))
+        };
+        let step = guard_step(w.not_done, saved, waiting, &gate::machine_quiet(m));
+        if step == GuardStep::Wait {
+            return;
+        }
+        self.fw_guarded = None;
+        self.be.shared.lock().unwrap().slots.remove(SNAPSHOT_SAVED);
+        match step {
+            GuardStep::Send => self.be.call_then(w.op, w.args, None, Some(|s: &mut Shared, _: &Value| {
+                s.slots.remove("settings");
+            })),
+            GuardStep::Drop(why) => self.be.shared.lock().unwrap().toast(why, true),
+            GuardStep::Wait => {}
+        }
+    }
+
+    /// "Back up firmware settings": an xsender setting, so it shows also
+    /// while no machine is connected.
+    fn backup_schedule(&mut self, ui: &mut egui::Ui) {
+        let c = self.cfg();
+        if !c.is_object() {
+            return;
+        }
+        let opts = [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")];
+        if let Some(v) = super::prefs::choices(ui, "Back up firmware settings", &c["settings_backup"], &opts, "Copies go to ~/.xsender/backups when you connect") {
+            self.cfg_set(json!({ "settings_backup": v }));
+        }
+        ui_kit::help(ui, "Copies go to ~/.xsender/backups when you connect.");
+        ui.separator();
+    }
+
     pub(super) fn settings_firmware(&mut self, ui: &mut egui::Ui, m: &MachineState) {
+        self.guarded_write_tick(m);
+        self.backup_schedule(ui);
         let connected = m.connection.state == ConnState::Connected;
         if !connected {
             ui_kit::inset(ui, Tone::Warn, |ui| {
@@ -55,9 +171,7 @@ impl App {
             if gated_btn(ui, "Import…", &write).clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("Settings", &["txt"]).pick_file()
             {
-                self.be.call_then("settings_import", json!({ "path": p.to_string_lossy() }), None, Some(|s: &mut Shared, _: &Value| {
-                    s.slots.remove("settings");
-                }));
+                self.start_guarded_write(GuardedWrite { op: "settings_import", args: json!({ "path": p.to_string_lossy() }), not_done: "Firmware settings not imported" });
             }
             if btn(ui, "New snapshot", true) {
                 self.be.call_then("settings_snapshot", json!({}), None, Some(|s: &mut Shared, _: &Value| {
@@ -70,23 +184,7 @@ impl App {
             }
         });
         if self.confirm_fw_reset {
-            ui_kit::inset(ui, Tone::Danger, |ui| {
-                ui.label(RichText::new("Restore every firmware setting to its default?").strong().color(T.err));
-                ui.label(RichText::new("This cannot be undone. Export your settings first if you may need them.").small());
-                ui.horizontal(|ui| {
-                    // The safe choice first, the risky one apart and in danger.
-                    if ui_kit::tone_btn(ui, "Keep my settings", Tone::Neutral, true).clicked() {
-                        self.confirm_fw_reset = false;
-                    }
-                    ui.add_space(space::M);
-                    if write.explain(ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, write.allowed())).clicked() {
-                        self.confirm_fw_reset = false;
-                        self.be.call_then("settings_restore_defaults", json!({}), None, Some(|s: &mut Shared, _: &Value| {
-                            s.slots.remove("settings");
-                        }));
-                    }
-                });
-            });
+            self.restore_defaults_confirm(ui, &write);
         }
 
         // Find and section filter.
@@ -115,6 +213,9 @@ impl App {
 
         // Rows.
         let f = self.settings_filter.to_lowercase();
+        // One width for every row, so the columns line up; taken outside the
+        // scroll area, whose content may run under its scroll bar.
+        let row_w = ui.available_width();
         egui::ScrollArea::vertical().id_salt("fw_rows").max_height(ui.available_height() - 40.0).show(ui, |ui| {
             for row in &rows {
                 let group = row["group"].as_str().unwrap_or("Other");
@@ -127,7 +228,7 @@ impl App {
                 if self.settings_changed_only && row["changed"] != json!(true) {
                     continue;
                 }
-                self.setting_row(ui, row, &write);
+                self.setting_row(ui, row, row_w, &write);
             }
         });
 
@@ -146,6 +247,32 @@ impl App {
                 });
             });
         }
+    }
+
+    /// "Restore every firmware setting to its default?" with Export first…
+    /// inside; the restore goes after an automatic snapshot.
+    fn restore_defaults_confirm(&mut self, ui: &mut egui::Ui, write: &gate::Gate) {
+        ui_kit::inset(ui, Tone::Danger, |ui| {
+            ui.add(egui::Label::new(RichText::new("Restore every firmware setting to its default?").strong().color(T.err)).wrap());
+            ui.add(egui::Label::new(RichText::new("xsender takes a snapshot first: afterwards each changed setting has a Reset button that puts its old value back.").small()).wrap());
+            // The safe choices first; the risky one apart, on its own line
+            // (the card has no room for all three in one), and in danger.
+            ui.horizontal_wrapped(|ui| {
+                if ui_kit::tone_btn(ui, "Keep my settings", Tone::Neutral, true).clicked() {
+                    self.confirm_fw_reset = false;
+                }
+                if btn(ui, "Export first…", true)
+                    && let Some(p) = rfd::FileDialog::new().set_file_name("firmware-settings.txt").save_file()
+                {
+                    self.be.call_toast("settings_export", json!({ "path": p.to_string_lossy() }), "Settings saved to a file");
+                }
+            });
+            ui.add_space(space::S);
+            if write.explain(ui_kit::tone_btn(ui, "Restore defaults", Tone::Danger, write.allowed())).clicked() {
+                self.confirm_fw_reset = false;
+                self.start_guarded_write(GuardedWrite { op: "settings_restore_defaults", args: json!({}), not_done: "Firmware defaults not restored" });
+            }
+        });
     }
 
     pub(super) fn apply_pending(&mut self) {
@@ -206,99 +333,63 @@ impl App {
         }
     }
 
-    fn setting_row(&mut self, ui: &mut egui::Ui, row: &Value, write: &gate::Gate) {
+    /// One firmware setting as a grid row: `$key` │ name (with an "About"
+    /// button when the board explains it) │ value, the unit inside the
+    /// field. Input errors, "changed" with its Reset, and the unfolded
+    /// explanation go on lines under the row, so the columns stay put.
+    fn setting_row(&mut self, ui: &mut egui::Ui, row: &Value, row_w: f32, write: &gate::Gate) {
         let key = row["key"].as_u64().unwrap_or(0) as u32;
         let cur = row["value"].as_str().unwrap_or("").to_string();
         let shown = self.settings_pending.get(&key).cloned().unwrap_or_else(|| cur.clone());
         let name = row["name"].as_str().unwrap_or("").to_string();
-        let unit = row["unit"].as_str().unwrap_or("").to_string();
-        let kind = row["kind"].as_str().unwrap_or("decimal").to_string();
-        let opts: Vec<String> = row["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        let help = row["help"].as_str().unwrap_or("").trim().to_string();
         let pending = self.settings_pending.contains_key(&key);
         let mut new: Option<String> = None;
-        ui.horizontal_wrapped(|ui| {
-            let row_h = ui.text_style_height(&egui::TextStyle::Body);
-            ui.add_sized(vec2(SETTING_KEY_W, row_h), egui::Label::new(RichText::new(format!("${key}")).text_style(crate::theme::ty::mono_small()).color(if pending { T.warn } else { T.accent })));
-            ui.allocate_ui_with_layout(vec2(SETTING_NAME_W, row_h), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_width(SETTING_NAME_W);
-                ui.add(egui::Label::new(RichText::new(&name).small()).truncate()).on_hover_text(row["help"].as_str().unwrap_or(&name));
+        let mut bad: Option<String> = None;
+        let gap = space::XS;
+        let line_h = crate::theme::layout::current().small_h;
+        let name_x = SETTING_KEY_W + gap;
+        let value_x = (row_w - SETTING_VALUE_W).max(name_x + SETTING_NUMBER_MIN_W);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_sized(vec2(SETTING_KEY_W, line_h), egui::Label::new(RichText::new(format!("${key}")).text_style(crate::theme::ty::mono_small()).color(if pending { T.warn } else { T.accent })));
+            let name_w = value_x - name_x - gap;
+            ui.allocate_ui_with_layout(vec2(name_w, line_h), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(name_w);
+                let about = !help.is_empty();
+                let icon_w = if about { line_h + gap } else { 0.0 };
+                ui.allocate_ui_with_layout(vec2(name_w - icon_w, line_h), Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&name).small()).truncate()).on_hover_text(&name);
+                });
+                if about {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let open = self.fw_help_open.contains(&key);
+                        let label = format!("About ${key}");
+                        let r = ui_kit::icon_btn(ui, ui_kit::icons::Icon::Info, &label, true);
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+                        if r.clicked() && !self.fw_help_open.remove(&key) {
+                            self.fw_help_open.insert(key);
+                        }
+                    });
+                }
             });
-            let as_num = shown.trim().parse::<f64>().unwrap_or(0.0) as u64;
-            match kind.as_str() {
-                "bool" => {
-                    let mut on = shown.trim() == "1";
-                    let label = format!("{name} on or off");
-                    let r = ui.checkbox(&mut on, "");
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
-                    if r.changed() {
-                        new = Some(if on { "1" } else { "0" }.into());
-                    }
-                }
-                "bitfield" | "exclusive_bitfield" | "axis_mask" => {
-                    let names: Vec<String> = if kind == "axis_mask" { ["X", "Y", "Z", "A", "B", "C"].iter().take(if opts.is_empty() { 3 } else { opts.len() }).map(|s| s.to_string()).collect() } else { opts.clone() };
-                    let names = if names.is_empty() { (0..8).map(|b| format!("bit {b}")).collect() } else { names };
-                    let mut v = as_num;
-                    ui.horizontal_wrapped(|ui| {
-                        for (b, n) in names.iter().enumerate() {
-                            if n.is_empty() || n == "N/A" {
-                                continue;
-                            }
-                            let mut on = v & (1 << b) != 0;
-                            let label = format!("${key} {n}");
-                            let r = ui.checkbox(&mut on, RichText::new(n).small());
-                            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
-                            if r.changed() {
-                                v = set_bit(v, b, on);
-                                new = Some(v.to_string());
-                            }
-                        }
-                    });
-                }
-                "radio_buttons" if !opts.is_empty() => {
-                    let i = as_num as usize;
-                    let r = egui::ComboBox::from_id_salt(("fw_radio", key)).selected_text(opts.get(i).cloned().unwrap_or_else(|| shown.clone())).show_ui(ui, |ui| {
-                        for (j, o) in opts.iter().enumerate() {
-                            if ui_kit::menu_option(ui, i == j, o.as_str()).clicked() {
-                                new = Some(j.to_string());
-                            }
-                        }
-                    });
-                    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
-                }
-                _ => {
-                    let e = self.settings_edit.entry(key as u64).or_insert_with(|| shown.clone());
-                    let mut te = egui::TextEdit::singleline(e).desired_width(90.0).font(egui::TextStyle::Monospace);
-                    if kind == "password" {
-                        te = te.password(true);
-                    }
-                    let r = ui.add(te);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
-                    // Check numbers against the firmware's limits.
-                    let bad = match kind.as_str() {
-                        "integer" | "decimal" => {
-                            let v = e.trim().parse::<f64>();
-                            let lo = row["min"].as_str().and_then(|s| s.parse::<f64>().ok());
-                            let hi = row["max"].as_str().and_then(|s| s.parse::<f64>().ok());
-                            match v {
-                                Err(_) => Some("not a number".to_string()),
-                                Ok(v) if lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h) => Some(format!("must be {} to {}", lo.map(|l| l.to_string()).unwrap_or_default(), hi.map(|h| h.to_string()).unwrap_or_default())),
-                                _ => None,
-                            }
-                        }
-                        "ipv4" => (e.split('.').count() != 4 || e.split('.').any(|p| p.parse::<u8>().is_err())).then(|| "not an IP address".to_string()),
-                        _ => None,
-                    };
-                    if let Some(b) = &bad {
-                        ui.label(RichText::new(b).small().color(T.err));
-                    } else if r.changed() && *e != cur {
-                        new = Some(e.clone());
-                    } else if r.changed() && *e == cur {
-                        self.settings_pending.remove(&key);
-                    }
-                }
-            }
-            ui.label(RichText::new(&unit).small().color(T.dim));
-            if row["changed"] == json!(true) {
+            ui.allocate_ui_with_layout(vec2(SETTING_VALUE_W, line_h), Layout::left_to_right(Align::Center), |ui| {
+                (new, bad) = self.setting_value(ui, row, &shown, &cur);
+            });
+        });
+        let indent = |ui: &mut egui::Ui, x: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(x);
+                add(ui);
+            });
+        };
+        if let Some(b) = &bad {
+            indent(ui, value_x, &mut |ui| {
+                ui.label(RichText::new(b).small().color(T.err));
+            });
+        }
+        if row["changed"] == json!(true) {
+            indent(ui, value_x, &mut |ui| {
                 badge(ui, "changed", T.warn);
                 let label = format!("Reset ${key} to the snapshot value {}", row["snapshot"].as_str().unwrap_or(""));
                 let r = ui_kit::btn_sm(ui, "Reset", write.allowed());
@@ -311,8 +402,13 @@ impl App {
                         s.slots.remove("settings");
                     }));
                 }
-            }
-        });
+            });
+        }
+        if self.fw_help_open.contains(&key) && !help.is_empty() {
+            indent(ui, name_x, &mut |ui| {
+                ui.add(egui::Label::new(RichText::new(&help).small().color(T.dim)).wrap());
+            });
+        }
         if let Some(v) = new {
             if v == cur {
                 self.settings_pending.remove(&key);
@@ -320,6 +416,89 @@ impl App {
                 self.settings_pending.insert(key, v);
             }
         }
+    }
+
+    /// The value cell of a setting row: an input for its kind. Returns the
+    /// new value when it changed, and why the typed text is refused.
+    fn setting_value(&mut self, ui: &mut egui::Ui, row: &Value, shown: &str, cur: &str) -> (Option<String>, Option<String>) {
+        let key = row["key"].as_u64().unwrap_or(0) as u32;
+        let name = row["name"].as_str().unwrap_or("");
+        let unit = row["unit"].as_str().unwrap_or("");
+        let kind = row["kind"].as_str().unwrap_or("decimal");
+        let opts: Vec<String> = row["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        let as_num = shown.trim().parse::<f64>().unwrap_or(0.0) as u64;
+        let mut new = None;
+        let mut bad = None;
+        match kind {
+            "bool" => {
+                let mut on = shown.trim() == "1";
+                let label = format!("{name} on or off");
+                let r = ui.checkbox(&mut on, "");
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+                if r.changed() {
+                    new = Some(if on { "1" } else { "0" }.into());
+                }
+            }
+            "bitfield" | "exclusive_bitfield" | "axis_mask" => {
+                let names: Vec<String> = if kind == "axis_mask" { ["X", "Y", "Z", "A", "B", "C"].iter().take(if opts.is_empty() { 3 } else { opts.len() }).map(|s| s.to_string()).collect() } else { opts.clone() };
+                let names = if names.is_empty() { (0..8).map(|b| format!("bit {b}")).collect() } else { names };
+                let mut v = as_num;
+                ui.horizontal_wrapped(|ui| {
+                    for (b, n) in names.iter().enumerate() {
+                        if n.is_empty() || n == "N/A" {
+                            continue;
+                        }
+                        let mut on = v & (1 << b) != 0;
+                        let label = format!("${key} {n}");
+                        let r = ui.checkbox(&mut on, RichText::new(n).small());
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label));
+                        if r.changed() {
+                            v = set_bit(v, b, on);
+                            new = Some(v.to_string());
+                        }
+                    }
+                });
+            }
+            "radio_buttons" if !opts.is_empty() => {
+                let i = as_num as usize;
+                let r = egui::ComboBox::from_id_salt(("fw_radio", key)).width(SETTING_VALUE_W - 2.0 * space::XS).selected_text(opts.get(i).cloned().unwrap_or_else(|| shown.to_string())).show_ui(ui, |ui| {
+                    for (j, o) in opts.iter().enumerate() {
+                        if ui_kit::menu_option(ui, i == j, o.as_str()).clicked() {
+                            new = Some(j.to_string());
+                        }
+                    }
+                });
+                r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+            }
+            _ => {
+                let e = self.settings_edit.entry(key as u64).or_insert_with(|| shown.to_string());
+                let r = unit_field(ui, e, unit, kind == "password");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+                // Check numbers against the firmware's limits.
+                bad = match kind {
+                    "integer" | "decimal" => {
+                        let v = e.trim().parse::<f64>();
+                        let lo = row["min"].as_str().and_then(|s| s.parse::<f64>().ok());
+                        let hi = row["max"].as_str().and_then(|s| s.parse::<f64>().ok());
+                        match v {
+                            Err(_) => Some("not a number".to_string()),
+                            Ok(v) if lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h) => Some(format!("must be {} to {}", lo.map(|l| l.to_string()).unwrap_or_default(), hi.map(|h| h.to_string()).unwrap_or_default())),
+                            _ => None,
+                        }
+                    }
+                    "ipv4" => (e.split('.').count() != 4 || e.split('.').any(|p| p.parse::<u8>().is_err())).then(|| "not an IP address".to_string()),
+                    _ => None,
+                };
+                if bad.is_none() && r.changed() {
+                    if *e != cur {
+                        new = Some(e.clone());
+                    } else {
+                        self.settings_pending.remove(&key);
+                    }
+                }
+            }
+        }
+        (new, bad)
     }
 
     /// Tools that belong to the open section.
@@ -399,5 +578,32 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{guard_step, GuardStep};
+    use crate::app::gate::Gate;
+
+    const NOT_DONE: &str = "Firmware defaults not restored";
+
+    #[test]
+    fn guarded_write_waits_for_its_snapshot() {
+        assert_eq!(guard_step(NOT_DONE, false, true, &Gate::open()), GuardStep::Wait);
+        assert_eq!(guard_step(NOT_DONE, true, false, &Gate::open()), GuardStep::Send);
+    }
+
+    #[test]
+    fn guarded_write_dropped_when_the_snapshot_failed() {
+        assert_eq!(guard_step(NOT_DONE, false, false, &Gate::open()), GuardStep::Drop("Firmware defaults not restored: the snapshot of the settings failed.".into()));
+    }
+
+    /// The machine started a job or a move while the snapshot was taken:
+    /// the write is not sent, and the person reads why.
+    #[test]
+    fn guarded_write_dropped_when_the_machine_is_no_longer_quiet() {
+        let busy = Gate::closed("A job is running");
+        assert_eq!(guard_step(NOT_DONE, true, false, &busy), GuardStep::Drop("Firmware defaults not restored: A job is running".into()));
     }
 }

@@ -14,6 +14,10 @@ const KEY_CAP: egui::Vec2 = vec2(22.0, 20.0);
 /// Width of the key button in the shortcut list.
 const CHORD_W: f32 = 110.0;
 
+/// Said after "Reset preferences": where the copy of the old ones went
+/// (`config_reset` names the file after the time).
+const RESET_DONE: &str = "Preferences reset. The old ones are saved in the xsender folder (config-before-reset-…).";
+
 /// Hold delay the Touch preset sets (ms).
 const TOUCH_HOLD_MS: u64 = 600;
 
@@ -48,7 +52,7 @@ pub(super) fn field_id<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut 
 }
 
 /// A row of choices (chips) after a label; returns the picked value.
-fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
+pub(super) fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
     let mut pick = None;
     field(ui, label, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -96,16 +100,7 @@ impl App {
                 me.cfg_set(json!({ "trace_log": trace }));
             }
         });
-        self.settings_group(ui, "Backups and preferences", |me, ui| {
-            if me.row_shown(ui, "Back up firmware settings") {
-                let opts = [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")];
-                if let Some(v) = choices(ui, "Back up firmware settings", &c["settings_backup"], &opts, "Copies go to ~/.xsender/backups when you connect") {
-                    me.cfg_set(json!({ "settings_backup": v }));
-                }
-                if !me.searching() {
-                    ui_kit::help(ui, "Copies go to ~/.xsender/backups when you connect.");
-                }
-            }
+        self.settings_group(ui, "Preferences", |me, ui| {
             if !me.row_shown(ui, "Export, import or reset preferences") {
                 return;
             }
@@ -123,29 +118,49 @@ impl App {
                         s.toast("Preferences loaded", false);
                     }));
                 }
-                if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() {
+                if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() && !me.confirm_prefs_reset {
                     me.confirm_prefs_reset = true;
+                    me.prefs_reset_reveal = true;
                 }
             });
             if me.confirm_prefs_reset {
-                ui_kit::inset(ui, Tone::Warn, |ui| {
-                    ui.label(RichText::new("Reset all xsender preferences? Machine safety rules stay.").color(T.text));
-                    ui.horizontal(|ui| {
-                        if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
-                            me.confirm_prefs_reset = false;
-                        }
-                        ui.add_space(space::M);
-                        if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Danger, true).clicked() {
-                            me.confirm_prefs_reset = false;
-                            me.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                                s.slots.remove("config");
-                                s.toast("Preferences reset", false);
-                            }));
-                        }
-                    });
-                });
+                me.prefs_reset_confirm(ui);
             }
         });
+    }
+
+    /// "Reset the window's look, notifications and keyboard?" with what goes
+    /// back to the defaults and what stays (the daemon's own lists), scrolled
+    /// into view when it opens.
+    fn prefs_reset_confirm(&mut self, ui: &mut egui::Ui) {
+        let r = ui_kit::inset(ui, Tone::Warn, |ui| {
+            ui.add(egui::Label::new(RichText::new("Reset the window's look, notifications and keyboard?").strong().color(T.text)).wrap());
+            for (head, items) in [("Goes back to the defaults:", &xsender_core::config::PREFERENCES_RESET[..]), ("Stays as it is:", &xsender_core::config::PREFERENCES_KEPT[..])] {
+                ui.add_space(space::XS);
+                ui.label(RichText::new(head).small().color(T.dim));
+                for item in items {
+                    ui.add(egui::Label::new(RichText::new(format!("• {item}")).small().color(T.text)).wrap());
+                }
+            }
+            ui.add_space(space::XS);
+            ui.add(egui::Label::new(RichText::new("A copy of the preferences is saved in the xsender folder first.").small().color(T.text)).wrap());
+            ui.horizontal(|ui| {
+                if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
+                    self.confirm_prefs_reset = false;
+                }
+                ui.add_space(space::M);
+                if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Danger, true).clicked() {
+                    self.confirm_prefs_reset = false;
+                    self.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast(RESET_DONE, false);
+                    }));
+                }
+            });
+        });
+        if std::mem::take(&mut self.prefs_reset_reveal) {
+            r.response.scroll_to_me(Some(Align::Max));
+        }
     }
 
     /// Settings › Jogging: hold delay and the three presets.

@@ -161,7 +161,8 @@ fn sleep_and_reboot_wait_for_the_job_and_can_be_cancelled() {
     set_status(&mut h, status(&idle));
     h.get_by_label("Reboot").click();
     h.run_steps(2);
-    h.get_by_label("Keep running").click();
+    // Plan F6: "\"Don't restart\" / \"Stay awake\" instead of \"Keep running\"".
+    h.get_by_label("Don't restart").click();
     h.run_steps(2);
     assert!(calls(&h, "reboot").is_empty());
     assert!(h.query_by_label("Restart the controller?").is_none());

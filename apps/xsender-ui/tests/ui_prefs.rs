@@ -41,7 +41,8 @@ const MOVED: &[(&str, &str)] = &[
     ("General", "Reconnect to the last machine on start"),
     ("General", "If the board does not say, assume"),
     ("General", "Write controller traffic to a log file"),
-    ("General", "Back up firmware settings"),
+    // Plan D4: "\"Back up firmware settings\" moved here from General".
+    ("Firmware", "Back up firmware settings"),
     ("General", "Export preferences…"),
     ("General", "Import preferences…"),
     ("General", "Reset preferences…"),

@@ -195,6 +195,8 @@ pub struct App {
     notices_tab: &'static str,
     confirm_clear: Option<String>,
     maint_name: String,
+    /// Undo offer for the last maintenance Done or Delete.
+    maint_undo: Option<stats::MaintenanceUndo>,
     maint_hours: f64,
     key_capture: Option<String>,
     key_map_open: bool,
@@ -205,7 +207,13 @@ pub struct App {
     auto_edit: std::collections::HashMap<String, String>,
     typing: bool,
     confirm_fw_reset: bool,
+    /// Restore defaults or import, waiting for its snapshot.
+    fw_guarded: Option<firmware::GuardedWrite>,
+    /// Firmware settings whose explanation is unfolded.
+    fw_help_open: std::collections::BTreeSet<u32>,
     confirm_prefs_reset: bool,
+    /// The Reset preferences confirm just opened: scroll it into view once.
+    prefs_reset_reveal: bool,
     settings_changed_only: bool,
     settings_group: String,
     settings_pending: std::collections::BTreeMap<u32, String>,
@@ -449,6 +457,7 @@ impl App {
             notices_tab: "All",
             confirm_clear: None,
             maint_name: String::new(),
+            maint_undo: None,
             maint_hours: 50.0,
             key_capture: None,
             key_map_open: false,
@@ -459,7 +468,10 @@ impl App {
             auto_edit: Default::default(),
             typing: false,
             confirm_fw_reset: false,
+            fw_guarded: None,
+            fw_help_open: Default::default(),
             confirm_prefs_reset: false,
+            prefs_reset_reveal: false,
             settings_changed_only: false,
             settings_group: "All".into(),
             settings_pending: Default::default(),
