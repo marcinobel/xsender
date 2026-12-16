@@ -146,6 +146,13 @@ pub fn alarm(code: u32) -> CodeHelp {
         .unwrap_or(CodeHelp { code, title: "Unknown alarm", help: "See your controller documentation." })
 }
 
+/// Alarms after which the machine position may be wrong until a full
+/// homing (owner decision 2026-12-16, hazard H70): the limits (1, 2), a
+/// reset in motion (3), failed homing (6–10) and homing required (11).
+pub fn loses_position(code: u32) -> bool {
+    matches!(code, 1..=3 | 6..=11)
+}
+
 pub fn error(code: u32) -> CodeHelp {
     ERRORS
         .iter()
@@ -208,5 +215,16 @@ pub fn setting_kind(k: u32) -> crate::fwinfo::SettingKind {
         10 => Bitfield,
         0 | 1 | 26 => Integer,
         _ => Decimal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_alarms_that_lose_the_position() {
+        let losing: Vec<u32> = (0..=20).filter(|c| loses_position(*c)).collect();
+        assert_eq!(losing, vec![1, 2, 3, 6, 7, 8, 9, 10, 11]);
     }
 }

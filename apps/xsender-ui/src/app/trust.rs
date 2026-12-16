@@ -8,6 +8,7 @@
 use super::{gate, App};
 use gate::Gate;
 use serde_json::Value;
+use xsender_core::codes::loses_position;
 use xsender_core::state::{ConnState, MachineState};
 
 /// Why a go-to that moves sideways waits on a machine with homing
@@ -17,42 +18,60 @@ pub(super) const HOME_TO_LIFT: &str = "Home the machine first: xsender lifts to 
 /// Why a machine position (Park, a corner, the tool sensor) waits.
 pub(super) const HOME_FOR_PLACE: &str = "Home the machine first";
 
-/// Alarms after which the position is not to be trusted until the machine
-/// homes (owner decision Q1): the limits (1, 2), a reset in motion (3),
-/// failed homing (6–10) and homing required (11).
-fn loses_position(code: u32) -> bool {
-    matches!(code, 1..=3 | 6..=11)
-}
-
 /// The "position not trusted" mark and how it clears. Set by an alarm that
-/// may lose position; cleared only by a rise in the daemon's count of full
+/// may lose position (`codes::loses_position`): a rise in the daemon's
+/// count of such alarms (`MachineState::position_alarms`, which also sees
+/// an alarm the board unlocks by itself before any frame shows it), or a
+/// frame in the Alarm state with such a code (a window that opens on a
+/// locked machine). Cleared only by a rise in the daemon's count of full
 /// homings seen on one link (`MachineState::full_homings`), or by the
 /// person ("I checked – run anyway"). A single-axis homing, the Home state
 /// or the homed flag alone never clear it. A lost link keeps the mark and
-/// forgets the count: a new link may start from any number.
+/// forgets the counts: a new link may start from any number.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PositionTrust {
     /// The alarm that may have lost the position.
     mark: Option<u32>,
     /// The count of full homings seen last on this link.
     homings_seen: Option<u64>,
+    /// The count of alarms that may lose position seen last on this link.
+    alarms_seen: Option<u64>,
+    /// A homing cleared the mark in a frame that still showed the Alarm
+    /// from before it (a silent board homes straight from Alarm): its count
+    /// of interruptions. Frames with that count show the same old alarm,
+    /// not a new one, until the state leaves Alarm.
+    homed_in_alarm: Option<u64>,
 }
 
 impl PositionTrust {
-    /// Follows one frame's machine state.
+    /// Follows one frame's machine state. A homing is looked at first, so
+    /// the alarm it ends cannot set the mark again in the same frame.
     pub(super) fn track(&mut self, m: Option<&MachineState>) {
         let Some(m) = m else { return };
         if m.connection.state != ConnState::Connected {
             self.homings_seen = None;
+            self.alarms_seen = None;
             return;
         }
-        let before = self.homings_seen.replace(m.full_homings);
-        if m.status.state == "Alarm" {
-            if let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c)) {
-                self.mark = Some(code);
-            }
-        } else if before.is_some_and(|b| m.full_homings > b) {
+        let in_alarm = m.status.state == "Alarm";
+        let homings_before = self.homings_seen.replace(m.full_homings);
+        if homings_before.is_some_and(|b| m.full_homings > b) {
             self.mark = None;
+            self.homed_in_alarm = in_alarm.then_some(m.interruptions);
+        } else if !in_alarm {
+            self.homed_in_alarm = None;
+        }
+        let alarms_before = self.alarms_seen.replace(m.position_alarms.count);
+        if alarms_before.is_some_and(|b| m.position_alarms.count > b)
+            && let Some(code) = m.position_alarms.last
+        {
+            self.mark = Some(code);
+        }
+        if in_alarm
+            && self.homed_in_alarm != Some(m.interruptions)
+            && let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c))
+        {
+            self.mark = Some(code);
         }
     }
 
@@ -131,6 +150,19 @@ impl Move {
         })
     }
 
+    /// The move a tool-change helper step asks of the daemon
+    /// (`Service::tc_step`): `manual_location` goes to the change position,
+    /// and on the fixed sensor (`on_sensor`) each measuring step first goes
+    /// to the sensor – both machine X/Y positions. On a plate the measuring
+    /// steps move only Z, and the other steps move nothing: `None`.
+    fn from_tc_step(step: &str, on_sensor: bool) -> Option<Move> {
+        match step {
+            "manual_location" => Some(Move::MachinePosition),
+            "probe_initial" | "probe_length" | "probe_new" if on_sensor => Some(Move::MachinePosition),
+            _ => None,
+        }
+    }
+
     /// Moves X or Y: waits while the position is not trusted.
     fn sideways(self) -> bool {
         match self {
@@ -157,6 +189,20 @@ fn lift_known(m: &MachineState) -> bool {
 }
 
 impl App {
+    /// The move an agent's `op` with `args` asks for (`Move::from_op`;
+    /// `Move::from_tc_step` for `toolchange_step`, which the daemon runs
+    /// with the tool-change strategy in its settings).
+    pub(super) fn agent_move(&self, op: &str, args: &Value) -> Option<Move> {
+        if op != "toolchange_step" {
+            return Move::from_op(op, args);
+        }
+        let cfg = self.cfg();
+        // Settings not read yet: the step may go to the sensor.
+        let on_sensor = cfg["toolchange"]["strategy"].as_str().is_none_or(|s| s == "fixed_sensor");
+        // A request without a step moves nothing: the daemon refuses it.
+        Move::from_tc_step(args["step"].as_str().unwrap_or(""), on_sensor)
+    }
+
     /// Follows the mark for this frame (see `PositionTrust`).
     pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
         self.trust.track(m.as_ref());

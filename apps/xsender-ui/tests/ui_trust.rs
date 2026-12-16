@@ -12,7 +12,8 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use serde_json::{json, Value};
-use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason};
+use xsender_core::state::{AlarmInfo, ConnState, JobState, MachineState, PauseReason, PositionAlarms};
+use xsender_core::config::{Config, TcStrategy, ToolChangeConfig};
 use xsender_ui::app::{App, Tab, APPROVAL_ARM};
 use xsender_ui::theme::{layout as metrics, ty};
 
@@ -536,4 +537,115 @@ fn emphasised_lines_use_the_semibold_family() {
     let fam = families_of(&h, still);
     assert!(!fam.is_empty(), "the warning is drawn");
     assert!(fam.iter().all(|f| *f == ty::semibold()), "{fam:?}");
+}
+
+// ---- Alarms the window never sees as a state ---------------------------------
+
+/// The TTC450 stopped while it homes: `ALARM:8`, then the board unlocks
+/// itself and reports Idle at a position nobody knows. No frame shows the
+/// Alarm state; the daemon's count of alarms that may lose the position
+/// (`position_alarms`) is what sets the mark.
+#[test]
+fn an_alarm_the_board_unlocks_by_itself_marks_the_position() {
+    let mut h = harness(Tab::Control, status(&idle(true, 1)));
+    set_status(&mut h, status(&idle(true, 1)));
+    assert_eq!(pill(&h), "Idle");
+    let mut after = idle(false, 1);
+    after.interruptions = 1;
+    after.position_alarms = PositionAlarms { count: 1, last: Some(8) };
+    set_status(&mut h, status(&after));
+    assert_eq!(pill(&h), "Idle · not homed", "alarm 8 came and went between two frames");
+    assert!(h.query_all_by_label_contains("After alarm 8").next().is_some(), "the banner names the alarm");
+    let mut homed = after.clone();
+    homed.status.homed = true;
+    homed.full_homings = 2;
+    set_status(&mut h, status(&homed));
+    assert_eq!(pill(&h), "Idle", "a full homing clears it");
+    set_status(&mut h, status(&homed));
+    assert_eq!(pill(&h), "Idle", "the same count again is no new alarm");
+}
+
+/// Classic Grbl (the TTC450) homes straight from Alarm and says nothing
+/// while it homes: the first frame after the `ok` can still show the
+/// alarm from before, with the count of full homings already up. That
+/// frame ends the mark; it must not set it again and use up the rise.
+#[test]
+fn a_silent_board_homing_from_alarm_clears_the_mark() {
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&alarm(2, 4)));
+    let mut stale = alarm(2, 5);
+    stale.status.homed = true;
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle", "the homing ended the old alarm's mark");
+
+    // The other order: the count rises on the first Idle frame.
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&alarm(2, 4)));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle", "the count rose on an Idle frame");
+}
+
+/// After that homing a new alarm still sets the mark: one that comes
+/// after the board left the Alarm state, and one that comes before any
+/// Idle frame (the board counts a new interruption).
+#[test]
+fn a_new_alarm_after_a_homing_from_alarm_marks_again() {
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    let mut stale = alarm(2, 5);
+    stale.status.homed = true;
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle");
+    set_status(&mut h, status(&alarm(1, 5)));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle · not homed", "a new alarm after the board left Alarm");
+
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&stale));
+    let mut again = alarm(1, 5);
+    again.interruptions = 1;
+    set_status(&mut h, status(&again));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle · not homed", "a new alarm before any Idle frame");
+}
+
+// ---- Agent tool-change steps that move to a machine X/Y ----------------------
+
+/// Whether Allow is on for the agent's `toolchange_step` `step` on a homed,
+/// idle machine with tool-change strategy `strategy`, the mark on when
+/// `distrusted`.
+fn allow_tc_step(strategy: TcStrategy, step: &str, distrusted: bool) -> bool {
+    let m = idle(true, 0);
+    let cfg = Config { toolchange: ToolChangeConfig { strategy, ..Default::default() }, ..test_config() };
+    let mut h = harness_with_config(Tab::Control, status(&m), 1600.0, 1000.0, cfg);
+    if distrusted {
+        distrust(&mut h, status(&m));
+    }
+    let mut st = status(&m);
+    st["approvals"] = json!([request(4, "toolchange_step", json!({ "step": step }))]);
+    set_status(&mut h, st);
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    !disabled(&h, "Allow")
+}
+
+/// The daemon's `manual_location` goes to the change position (G53 X Y),
+/// and with the fixed sensor every measuring step first goes to the sensor
+/// (G53 X Y): each is a machine position and waits for the mark. On a
+/// plate (Flexible) the measuring steps move only Z, and the plate and
+/// zero steps move nothing sideways: they stay open.
+#[test]
+fn allow_off_for_tool_change_steps_that_go_sideways_while_not_trusted() {
+    use TcStrategy::{FixedSensor, Flexible};
+    let sideways = [(FixedSensor, "manual_location"), (Flexible, "manual_location"), (FixedSensor, "probe_initial"), (FixedSensor, "probe_length"), (FixedSensor, "probe_new")];
+    for (strategy, step) in sideways {
+        assert!(!allow_tc_step(strategy, step, true), "{strategy:?} {step}: Allow off while not trusted");
+        assert!(allow_tc_step(strategy, step, false), "{strategy:?} {step}: Allow on when trusted");
+    }
+    let z_only = [(Flexible, "probe_initial"), (Flexible, "probe_new"), (FixedSensor, "probe_plate"), (FixedSensor, "zero_here"), (FixedSensor, "change")];
+    for (strategy, step) in z_only {
+        assert!(allow_tc_step(strategy, step, true), "{strategy:?} {step}: no sideways move, Allow stays on");
+    }
 }
