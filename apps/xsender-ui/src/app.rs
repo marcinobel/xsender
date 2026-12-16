@@ -756,6 +756,7 @@ impl eframe::App for App {
         self.track_accessories(&machine);
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
+        self.guarded_write_tick(machine.as_ref());
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);

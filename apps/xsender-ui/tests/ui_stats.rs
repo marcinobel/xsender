@@ -33,7 +33,10 @@ fn page(name: &str) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
 }
 
 // Plan D6: "Info pages: Machine, Jobs (Statistics + History), Maintenance,
-// About; \"Machine setup\" block moves to Info › Machine".
+// About; \"Machine setup\" block moves to Info › Machine". The page is
+// "Overview", not "Machine": the lead's commit 6de937f, "After the tab
+// rename (D6b) two tabs were named Machine (the main tab and the Info
+// page)". The owner did not name it; it waits for the owner.
 #[test]
 fn statistics_show_totals_split_per_machine_and_setup() {
     let h = page("Jobs");

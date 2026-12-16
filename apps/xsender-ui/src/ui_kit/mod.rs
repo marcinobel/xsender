@@ -456,8 +456,8 @@ fn segmented_w<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>) -> f32 {
 /// `segmented` stretched over the full width with equal segments, for
 /// switches between steps (Rotary Setup / Zero / Make a job). Labels are
 /// small and truncate instead of wrapping, so the row never grows a second
-/// line. Returns true when the value changed. The pages of a tab (Tools
-/// today calls this) belong in `subnav`.
+/// line. Returns true when the value changed. The Rotary steps use it; the
+/// pages of a tab use `subnav`.
 pub fn segmented_fill<V: PartialEq + Clone>(ui: &mut Ui, value: &mut V, options: &[(V, &str)]) -> bool {
     let picked = fill_row(ui, value, options).into_iter().zip(options).find(|(r, (v, _))| r.clicked() && v != value);
     if let Some((_, (v, _))) = picked {
@@ -882,9 +882,8 @@ pub const BADGE_EDGE: f32 = 0.7;
 /// piece, so in a wrapping row it moves to the next line instead of breaking
 /// its text.
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let rich = RichText::new(text).color(T.text).strong().text_style(egui::TextStyle::Small);
-    let galley = WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small);
-    let pad = vec2(space::S, space::XXS);
+    let galley = badge_galley(ui, text);
+    let pad = BADGE_PAD;
     let (rect, r) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -893,6 +892,21 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     }
     r.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, text));
     r
+}
+
+/// The width a `badge` showing `text` takes, for layouts that place
+/// things around one.
+pub fn badge_width(ui: &Ui, text: &str) -> f32 {
+    badge_galley(ui, text).size().x + 2.0 * BADGE_PAD.x
+}
+
+/// Padding inside a badge.
+const BADGE_PAD: egui::Vec2 = vec2(space::S, space::XXS);
+
+/// A badge's text: small, semibold, in the text colour.
+fn badge_galley(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    let rich = RichText::new(text).color(T.text).family(ty::semibold()).text_style(egui::TextStyle::Small);
+    WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small)
 }
 
 /// What the user did with a `confirm_modal` this frame.
@@ -1039,4 +1053,33 @@ pub fn undo_toast(ui: &mut Ui, t: &UndoToast, width: f32, undo: &crate::app::gat
 /// expires.
 pub fn undo_left(t: &UndoToast, now: Instant) -> f32 {
     (1.0 - now.duration_since(t.at).as_secs_f32() / UNDO_SECS).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_widths;
+
+    /// Review R2-m3: the three branches of `segment_widths`.
+    #[test]
+    fn segment_widths_equal_when_every_label_fits_a_share() {
+        assert_eq!(segment_widths(300.0, &[40.0, 60.0, 90.0]), vec![100.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn segment_widths_give_a_long_label_its_need_while_the_row_has_room() {
+        // 120 does not fit a share of 100; the needs (240) fit the row, and
+        // the 60 left is shared out equally.
+        assert_eq!(segment_widths(300.0, &[40.0, 80.0, 120.0]), vec![60.0, 100.0, 140.0]);
+    }
+
+    #[test]
+    fn segment_widths_equal_again_when_the_needs_do_not_fit() {
+        assert_eq!(segment_widths(300.0, &[100.0, 100.0, 150.0]), vec![100.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn segment_widths_never_under_24() {
+        assert_eq!(segment_widths(30.0, &[10.0, 10.0, 10.0]), vec![24.0, 24.0, 24.0]);
+        assert_eq!(segment_widths(0.0, &[]), Vec::<f32>::new());
+    }
 }

@@ -37,11 +37,24 @@ fn row(ui: &mut egui::Ui, k: &str, v: String) {
     ui.end_row();
 }
 
-/// A change to the maintenance list that Undo can take back: the list as it
-/// was before.
+/// A change to one maintenance task that Undo can take back: the task as it
+/// was, and its place in the list.
 pub(super) struct MaintenanceUndo {
     toast: ui_kit::UndoToast,
-    before: Vec<Value>,
+    task: Value,
+    at: usize,
+}
+
+/// `current` with `task` put back as it was: in place of the task of the
+/// same name, or at `at` (or the end) when that task is gone. The other
+/// tasks stay as they are now – hours counted since are kept (R1-M8).
+fn put_back(current: &[Value], task: &Value, at: usize) -> Vec<Value> {
+    let mut tasks = current.to_vec();
+    match tasks.iter().position(|t| t["name"] == task["name"]) {
+        Some(i) => tasks[i] = task.clone(),
+        None => tasks.insert(at.min(tasks.len()), task.clone()),
+    }
+    tasks
 }
 
 impl App {
@@ -185,8 +198,7 @@ impl App {
 
     fn page_maintenance(&mut self, ui: &mut egui::Ui) {
         let list = self.slot("maint", "maintenance_list", json!({})).and_then(|l| l.as_array().cloned()).unwrap_or_default();
-        let before: Vec<Value> = list.iter().map(|t| t["task"].clone()).collect();
-        let mut tasks = before.clone();
+        let mut tasks: Vec<Value> = list.iter().map(|t| t["task"].clone()).collect();
         section(ui, "Maintenance");
         ui.label(RichText::new("Cutting hours count up after each job. You get a message when a task is due.").small().color(T.dim));
         let mut changed = false;
@@ -201,7 +213,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&name).strong());
                 if t["due"] == json!(true) {
-                    ui.label(RichText::new("Due").color(T.warn).strong());
+                    ui.label(RichText::new("Due").color(T.warn).family(crate::theme::ty::semibold()));
                 }
                 if let Some(d) = task["description"].as_str().filter(|d| !d.is_empty()) {
                     ui.label(RichText::new(d).small().color(T.dim));
@@ -214,7 +226,7 @@ impl App {
                 let r = ui_kit::btn_sm(ui, "Done", true);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Done: {name}")));
                 if r.clicked() {
-                    self.offer_maintenance_undo(format!("Marked done: {name}"), before.clone());
+                    self.offer_maintenance_undo(format!("Marked done: {name}"), task.clone(), i);
                     self.be.call_then("maintenance_reset", json!({ "name": name }), None, Some(|s: &mut Shared, _: &Value| {
                         s.slots.remove("maint");
                     }));
@@ -240,7 +252,7 @@ impl App {
         }
         if let Some(i) = delete {
             let name = tasks[i]["name"].as_str().unwrap_or("").to_string();
-            self.offer_maintenance_undo(format!("Task deleted: {name}"), before.clone());
+            self.offer_maintenance_undo(format!("Task deleted: {name}"), tasks[i].clone(), i);
             tasks.remove(i);
             changed = true;
         }
@@ -275,11 +287,11 @@ impl App {
         }));
     }
 
-    /// Offers Undo for a change to the task list; `before` is the whole list
-    /// as it was, so Undo puts back the task, its place and its hours. A newer
-    /// change replaces the offer.
-    fn offer_maintenance_undo(&mut self, text: String, before: Vec<Value>) {
-        self.maint_undo = Some(MaintenanceUndo { toast: ui_kit::UndoToast::new(text), before });
+    /// Offers Undo for a change to one task; `task` is that task as it was
+    /// and `at` its place, so Undo puts back the task, its place and its
+    /// hours. A newer change replaces the offer.
+    fn offer_maintenance_undo(&mut self, text: String, task: Value, at: usize) {
+        self.maint_undo = Some(MaintenanceUndo { toast: ui_kit::UndoToast::new(text), task, at });
     }
 
     /// The undo toast under the task list, until it is used, closed or
@@ -291,10 +303,14 @@ impl App {
             return;
         }
         ui.ctx().request_repaint();
-        match ui_kit::undo_toast(ui, &u.toast, ui.available_width() - 2.0 * space::M, &gate::Gate::open()) {
+        // Undo puts the task back into the list as it is now; while the list
+        // is loaded again after the change, there is nothing to put it into.
+        let now: Option<Vec<Value>> = self.be.shared.lock().unwrap().slots.get("maint").and_then(|l| l.as_array().map(|a| a.iter().map(|t| t["task"].clone()).collect()));
+        let undo = if now.is_some() { gate::Gate::open() } else { gate::Gate::closed("Loading the task list…") };
+        match ui_kit::undo_toast(ui, &u.toast, ui.available_width() - 2.0 * space::M, &undo) {
             ui_kit::UndoAction::Undo => {
-                if let Some(u) = self.maint_undo.take() {
-                    self.save_maintenance(u.before);
+                if let (Some(u), Some(now)) = (self.maint_undo.take(), now) {
+                    self.save_maintenance(put_back(&now, &u.task, u.at));
                 }
             }
             ui_kit::UndoAction::Dismiss => self.maint_undo = None,

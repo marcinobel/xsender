@@ -755,13 +755,3 @@ pub fn section(ui: &mut egui::Ui, text: &str) {
 pub fn axis_color(i: usize) -> Color32 {
     T.axis.get(i).copied().unwrap_or(if i == 3 { T.axis_a } else { T.dim })
 }
-
-pub fn state_color(state: &str) -> Color32 {
-    match state {
-        "Idle" => T.ok,
-        "Run" | "Jog" | "Home" => T.accent,
-        "Hold" | "Door" | "Tool" | "Sleep" | "Check" => T.warn,
-        "Alarm" => T.err,
-        _ => T.dim,
-    }
-}

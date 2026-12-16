@@ -284,8 +284,7 @@ impl App {
     /// "3D background" choice; shared by the Display settings and the view
     /// options menu.
     pub(super) fn view_background_picker(&mut self, ui: &mut egui::Ui, c: &Value) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("3D background");
+        super::prefs::choice_row(ui, "3D background", |ui| {
             let bg = ViewBackground::from_cfg(c);
             for (v, t) in ViewBackground::ALL {
                 let r = ui_kit::choice(ui, bg == v, t);
@@ -303,8 +302,7 @@ impl App {
     pub(super) fn display_settings(&mut self, ui: &mut egui::Ui, c: &Value) {
         self.settings_group(ui, "Display", |me, ui| {
             if me.row_shown(ui, "Look") {
-                ui.horizontal(|ui| {
-                    ui.label("Look");
+                super::prefs::choice_row(ui, "Look", |ui| {
                     let light = c["ui_light"].as_bool().unwrap_or(false);
                     for (v, t) in [(false, "Dark"), (true, "Light")] {
                         if ui_kit::choice(ui, light == v, t).on_hover_text("Colours of the whole window. Default: Dark").clicked() {
@@ -314,8 +312,7 @@ impl App {
                 });
             }
             if me.row_shown(ui, "Size") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Size");
+                super::prefs::choice_row(ui, "Size", |ui| {
                     let scale = c["ui_scale"].as_f64().unwrap_or(1.0);
                     for v in SCALES {
                         let r = ui_kit::choice(ui, (scale - v).abs() < 0.01, &format!("{:.0}%", v * 100.0))
@@ -327,8 +324,7 @@ impl App {
                 });
             }
             if me.row_shown(ui, "Density") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Density");
+                super::prefs::choice_row(ui, "Density", |ui| {
                     let forced = crate::theme::density_override();
                     let d = forced.unwrap_or_else(|| Density::from_key(c["ui_density"].as_str().unwrap_or("")));
                     for v in Density::ALL {
@@ -345,8 +341,7 @@ impl App {
                 me.view_background_picker(ui, c);
             }
             if me.row_shown(ui, "Layout") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Layout");
+                super::prefs::choice_row(ui, "Layout", |ui| {
                     let l = c["ui_layout"].as_str().unwrap_or("auto").to_string();
                     for (v, t) in [("auto", "Auto"), ("wide", "Side by side"), ("narrow", "Stacked (tablet, portrait)")] {
                         if ui_kit::choice(ui, l == v, t).on_hover_text("Auto stacks the panels when the window is narrow. Default: Auto").clicked() {
@@ -366,8 +361,7 @@ impl App {
                 }
             }
             if me.row_shown(ui, "Screen reader: announce progress every") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Screen reader: announce progress every");
+                super::prefs::choice_row(ui, "Screen reader: announce progress every", |ui| {
                     let step = c["announce_step"].as_u64().unwrap_or(10);
                     for (v, t) in [(0u64, "Off"), (5, "5%"), (10, "10%"), (25, "25%")] {
                         if ui_kit::choice(ui, step == v, t).on_hover_text("Default: 10%").clicked() {
