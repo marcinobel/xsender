@@ -62,15 +62,16 @@ impl PositionTrust {
             self.homed_in_alarm = None;
         }
         let alarms_before = self.alarms_seen.replace(m.position_alarms.count);
-        if alarms_before.is_some_and(|b| m.position_alarms.count > b) {
-            if let Some(code) = m.position_alarms.last {
-                self.mark = Some(code);
-            }
+        if alarms_before.is_some_and(|b| m.position_alarms.count > b)
+            && let Some(code) = m.position_alarms.last
+        {
+            self.mark = Some(code);
         }
-        if in_alarm && self.homed_in_alarm != Some(m.interruptions) {
-            if let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c)) {
-                self.mark = Some(code);
-            }
+        if in_alarm
+            && self.homed_in_alarm != Some(m.interruptions)
+            && let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c))
+        {
+            self.mark = Some(code);
         }
     }
 
