@@ -137,7 +137,12 @@ fn narrow(i: LayoutInput, top_bar: Rect, rail: Rect, status_bar: Rect, view: Rec
     let m = metrics::of(i.density);
     let (f, g) = (i.full, m.gutter);
     let action_bar = Rect::from_min_max(pos2(f.min.x, status_bar.min.y - m.action_bar_h), pos2(f.max.x, status_bar.min.y));
-    let split = (f.min.y + (f.height() * NARROW_SPLIT).max(NARROW_SPLIT_MIN)).min(action_bar.min.y - g);
+    // The program row keeps its height when the bars above it grow (Shop
+    // floor's top bar is taller), so its current-line row is not cut
+    // (plan B2d); the machine card gives the room.
+    let desk = metrics::of(Density::Comfortable);
+    let taller_bars = (m.bar_h + m.rail_h - desk.bar_h - desk.rail_h).max(0.0);
+    let split = (f.min.y + (f.height() * NARROW_SPLIT).max(NARROW_SPLIT_MIN) + taller_bars).min(action_bar.min.y - g);
     let program_w = super::display::narrow_program_width(f) - g;
     let program = Rect::from_min_max(pos2(f.min.x + g, top), pos2(f.min.x + g + program_w, split - g / 2.0));
     let lower = split + g / 2.0;
@@ -202,8 +207,9 @@ pub fn card_body<R>(ui: &mut egui::Ui, id_salt: &str, add: impl FnOnce(&mut egui
     out.inner
 }
 
-/// Height of the fade at the bottom of a scroll body that has more below.
-const FADE_H: f32 = 24.0;
+/// Height of the fade at the bottom of a scroll body that has more below;
+/// a row under it reads as cut.
+pub const FADE_H: f32 = 24.0;
 /// Steps of the fade (alpha bands).
 const FADE_STEPS: usize = 8;
 

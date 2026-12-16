@@ -97,19 +97,26 @@ const MM_PER_POINT: f32 = 25.4 / 96.0;
 /// The gloved finger: 19 mm (audit E2, touch-target research).
 const GLOVE_MM: f32 = 19.0;
 
-/// The safety buttons part of plan E2. The Control screen sizes of E2 (jog
-/// key 88×80, motion height and step width 72, override step 72×56, step
-/// gap 12) wait for an owner decision: with them the jog pad leaves the
-/// machine card while a job runs (`ui_layout.rs`
+/// Plan E2 and, for the Control screen sizes, E2b (wave 2, S8): the
+/// safety buttons, the jog keys, the motion buttons, the step gap and the
+/// override steps at the gloved sizes the card sets. The jog step width of
+/// 72 waits for an owner decision: with it each step ladder takes two rows
+/// and the jog pad leaves the machine card while a job runs (`ui_layout.rs`
 /// `running_job_keeps_the_overrides_in_view_and_shop_floor_the_jog_pad`).
 #[test]
 fn shop_floor_safety_buttons_at_least_19mm_at_100_percent() {
     let s = layout::of(Density::ShopFloor);
     // The gloved minimum the plan's card E2 sets, in points.
     assert!(s.safety_btn.x >= 160.0 && s.safety_btn.y >= 72.0, "safety button {:?} under 160×72", s.safety_btn);
-    // Hold, Stop job and Stop now are 19 mm both ways.
-    let side = s.safety_btn.min_elem();
-    assert!(side * MM_PER_POINT >= GLOVE_MM - 0.5, "safety button: {side} pt is {:.1} mm, needs {GLOVE_MM} mm", side * MM_PER_POINT);
+    assert!(s.jog_key.x >= 88.0 && s.jog_key.y >= 80.0, "jog key {:?} under 88×80", s.jog_key);
+    assert!(s.motion_h >= 72.0, "motion height {} under 72", s.motion_h);
+    assert!(s.override_step.x >= 72.0 && s.override_step.y >= 56.0, "override step {:?} under 72×56", s.override_step);
+    assert!(s.step_gap >= 12.0, "gap between jog steps {} under 12", s.step_gap);
+    // Hold, Stop job and Stop now, the jog keys and the motion buttons are
+    // 19 mm both ways.
+    for (what, side) in [("safety button", s.safety_btn.min_elem()), ("jog key", s.jog_key.min_elem()), ("motion button", s.motion_h)] {
+        assert!(side * MM_PER_POINT >= GLOVE_MM - 0.5, "{what}: {side} pt is {:.1} mm, needs {GLOVE_MM} mm", side * MM_PER_POINT);
+    }
     // Comfortable keeps its desk size.
     assert_eq!(layout::of(Density::Comfortable).safety_btn, egui::vec2(112.0, 40.0));
 }
