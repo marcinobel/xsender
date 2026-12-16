@@ -270,6 +270,12 @@ pub struct App {
     /// Scroll the Control tab's jog pad into view on its next frame (the
     /// alarm banner's "Unlock and jog away", plan B2).
     reveal_jog_pad: bool,
+    /// Scroll the Control tab to its top, where Set 0 is, on its next frame
+    /// (the fit check's "Move work zero", plan C3b).
+    reveal_set_zero: bool,
+    /// The fit check's "Move work zero" was clicked: its hint shows while
+    /// the program still passes the travel.
+    move_zero_hint: bool,
     /// The console's starting fold was set from the window height
     /// (`console::fold_console_on_short_window`).
     console_fold_set: bool,
@@ -532,6 +538,8 @@ impl App {
             console_popout: false,
             off_said: None,
             reveal_jog_pad: false,
+            reveal_set_zero: false,
+            move_zero_hint: false,
             console_fold_set: false,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
             surf_ghost: None,
@@ -920,6 +928,9 @@ impl App {
             }
             let disconnected = m.connection.state != ConnState::Connected;
             layout::card_body(ui, "machine_scroll", |ui| {
+                if self.tab == Tab::Control && std::mem::take(&mut self.reveal_set_zero) {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
                 if disconnected {
                     self.connect_card(ui);
                 }

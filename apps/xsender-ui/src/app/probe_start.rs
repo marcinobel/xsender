@@ -1,8 +1,9 @@
 //! The one probe-start step behind every probe button: the Probe tab, the
-//! tool-change card and the Rotary page. A probe button opens "Before
-//! probing" in its place: a checklist, Test circuit and its result, then
-//! Start – one click after a passed test, two deliberate steps without one.
-//! Without a passed test a missed touch drives the bit into the plate for the
+//! tool-change card, the Rotary page and Settings › Tool change's "Measure
+//! tool length now". A probe button opens "Before probing" in its place: a
+//! checklist, Test circuit and its result, then Start – one click after a
+//! passed test, two deliberate steps without one. Without a passed test a
+//! missed touch drives the bit into the plate or the tool sensor for the
 //! whole search distance (hazard H45).
 
 use super::gate::Gate;
@@ -31,6 +32,48 @@ pub(super) enum ProbeAt {
     RotaryOnAxis,
     /// Rotary › Zero: "Find the rotary centre".
     RotaryCentre,
+    /// Settings › Tool change: "Measure tool length now" (on the fixed
+    /// tool sensor).
+    ToolLength,
+}
+
+/// What the probe touches, for the step's words. A fixed tool sensor is
+/// wired, not clipped on: its circuit is tested by pressing it by hand
+/// (owner decision 2026-12-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touch {
+    Plate,
+    Sensor,
+}
+
+impl Touch {
+    fn not_tested(self) -> &'static str {
+        match self {
+            Touch::Plate => "! Circuit not tested yet – press Test circuit and touch the plate to the bit first.",
+            Touch::Sensor => "! Circuit not tested yet – press Test circuit and press the sensor by hand first.",
+        }
+    }
+
+    fn closed(self) -> &'static str {
+        match self {
+            Touch::Plate => "Circuit closed – the plate works",
+            Touch::Sensor => "Circuit closed – the sensor works",
+        }
+    }
+
+    fn open(self) -> &'static str {
+        match self {
+            Touch::Plate => "Circuit open – touch the plate to the bit to test",
+            Touch::Sensor => "Circuit open – press the sensor by hand to test",
+        }
+    }
+
+    fn untested_risk(self) -> &'static str {
+        match self {
+            Touch::Plate => "Start without a tested circuit? If the clip is off, the bit drives into the plate.",
+            Touch::Sensor => "Start without a tested circuit? If the sensor does not switch, the bit drives into it.",
+        }
+    }
 }
 
 /// What the person did in the start step this frame.
@@ -47,6 +90,9 @@ const STEP_SCOPE: &str = "probe_start_step";
 /// Checklist lines shared by the plate routines.
 pub(super) const CLIP_ON: &str = "Attach the clip to the bit.";
 pub(super) const BIT_ABOVE: &str = "Jog the bit a few mm above the plate.";
+/// Checklist of a probe on the fixed tool sensor; the machine moves the
+/// tool over the sensor itself.
+pub(super) const SENSOR_CHECKLIST: [&str; 2] = ["Clear the tool sensor: nothing on it or around it.", "Press the sensor by hand when you test the circuit."];
 
 impl App {
     /// Whether the start step of `at` is open. The Probe tab's step wins:
@@ -79,6 +125,17 @@ impl App {
     pub(super) fn close_tool_change_probe_start(&mut self) {
         if matches!(self.probe_start, Some(ProbeAt::ToolChange { .. })) {
             self.probe_start = None;
+        }
+    }
+
+    /// What the open start step's probe touches: the fixed tool sensor for
+    /// "Measure tool length now" and the measuring steps of a fixed-sensor
+    /// tool change (`tc_on_sensor`), a plate otherwise.
+    fn open_touch(&self, m: &MachineState) -> Touch {
+        match self.probe_start.as_ref().filter(|_| !self.probe_confirm) {
+            Some(ProbeAt::ToolLength) => Touch::Sensor,
+            Some(ProbeAt::ToolChange { step, .. }) if self.tc_on_sensor(m, step) => Touch::Sensor,
+            _ => Touch::Plate,
         }
     }
 
@@ -126,6 +183,7 @@ impl App {
     fn probe_start_body(&mut self, ui: &mut egui::Ui, m: &MachineState, gate: &Gate, checklist: &[&str]) -> StepAnswer {
         let connected = m.connection.state == ConnState::Connected;
         let passed = self.probe_circuit_ok();
+        let touch = self.open_touch(m);
         ui.label(RichText::new("Before probing").strong());
         for line in checklist {
             ui.label(RichText::new(format!("• {line}")).text_style(egui::TextStyle::Small));
@@ -133,7 +191,7 @@ impl App {
         if btn(ui, "Test circuit", connected) {
             self.be.fetch(PROBE_TEST, PROBE_TEST, json!({}));
         }
-        self.circuit_line(ui);
+        self.circuit_line(ui, touch);
         let mut answer = StepAnswer::Waiting;
         ui.horizontal_wrapped(|ui| {
             if passed {
@@ -146,7 +204,7 @@ impl App {
                     self.probe_untested_ask = true;
                 }
             } else {
-                ui.label(RichText::new("Start without a tested circuit? If the clip is off, the bit drives into the plate.").text_style(egui::TextStyle::Small).color(T.err));
+                ui.label(RichText::new(touch.untested_risk()).text_style(egui::TextStyle::Small).color(T.err));
                 if gate.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, gate.allowed())).clicked() {
                     answer = StepAnswer::Start;
                 }
@@ -163,8 +221,8 @@ impl App {
 
     /// The circuit test's state on a line of its own that wraps in a narrow
     /// card (plan F5): passed, failed (or the board hides its probe input),
-    /// or not tested yet.
-    fn circuit_line(&self, ui: &mut egui::Ui) {
+    /// or not tested yet, in the words of what the probe `touch`es.
+    fn circuit_line(&self, ui: &mut egui::Ui, touch: Touch) {
         let tested = self.be.shared.lock().unwrap().slots.get(PROBE_TEST).cloned().filter(|t| t.is_object());
         let small = |t: &str| RichText::new(t).text_style(egui::TextStyle::Small);
         let r = match &tested {
@@ -173,14 +231,14 @@ impl App {
                     let size = egui::TextStyle::Small.resolve(ui.style()).size;
                     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
                     ui_kit::icons::paint(ui.painter(), rect, Icon::Check, T.ok);
-                    ui.add(egui::Label::new(small("Circuit closed – the plate works").color(T.ok)).wrap())
+                    ui.add(egui::Label::new(small(touch.closed()).color(T.ok)).wrap())
                 })
                 .inner,
             Some(t) => match t["note"].as_str().filter(|_| t["board_reports_probe"] == json!(false)) {
                 Some(note) => ui.add(egui::Label::new(small(note).color(T.warn)).wrap()),
-                None => ui.add(egui::Label::new(small("Circuit open – touch the plate to the bit to test").color(T.warn)).wrap()),
+                None => ui.add(egui::Label::new(small(touch.open()).color(T.warn)).wrap()),
             },
-            None => ui.add(egui::Label::new(small("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.").color(T.warn)).wrap()),
+            None => ui.add(egui::Label::new(small(touch.not_tested()).color(T.warn)).wrap()),
         };
         ui_kit::a11y::live(&r, false);
     }

@@ -146,12 +146,7 @@ fn control_order_is_the_same_in_every_state() {
             for (name, m) in [("idle", machine("Idle")), ("running", running()), ("alarm", alarm(2))] {
                 cases.push((format!("{w}×{hh} {density} {name}"), window(&m, w, hh, density)));
             }
-            // The tool-change card itself asks egui for a negative size in
-            // the stacked Shop floor layout (a debug-build panic, outside
-            // this card: reported to the lead), so that one case waits.
-            if !(w < 900.0 && density == "shop_floor") {
-                cases.push((format!("{w}×{hh} {density} tool change"), tool_change_window(w, hh, density)));
-            }
+            cases.push((format!("{w}×{hh} {density} tool change"), tool_change_window(w, hh, density)));
         }
     }
     for (what, h) in &cases {

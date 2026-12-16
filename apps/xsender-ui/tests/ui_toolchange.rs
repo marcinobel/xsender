@@ -217,7 +217,14 @@ fn settings_choose_strategy_positions_first_tool_and_code() {
     h.get_by_label("Offer a move to a handy change spot").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "toolchange": { "move_to_manual": true } } }));
+    // Plan 2026-12-16 A1b: "Settings › Tool change 'Measure tool length
+    // now' goes through the same step" – the "Before probing" step first.
     h.get_by_label("Measure tool length now").click_accesskit();
+    h.run_steps(2);
+    assert!(calls(&h, "tool_length_probe").is_empty(), "the start step opens first");
+    h.get_by_label("Start without testing…").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Yes, start probing").click_accesskit();
     h.run_steps(2);
     assert_eq!(calls(&h, "tool_length_probe").len(), 1);
     assert!(h.query_by_label("Do not wait for me (pause: no message; code: run both parts at once)").is_none());

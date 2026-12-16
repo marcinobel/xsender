@@ -2,7 +2,7 @@
 
 use super::control::right_aligned;
 use super::gate::{self, Gate};
-use super::probe_start::{ProbeAt, BIT_ABOVE, CLIP_ON};
+use super::probe_start::{ProbeAt, BIT_ABOVE, CLIP_ON, SENSOR_CHECKLIST};
 use super::App;
 use crate::backend::Shared;
 use crate::theme::{card_frame, elevation, space, ty, Tone, T};
@@ -111,12 +111,25 @@ fn step_probes(step: &str) -> bool {
     matches!(step, "probe_initial" | "probe_new" | "probe_length" | "set_z")
 }
 
-/// The "Before probing" lines for a helper step that probes.
-fn tc_checklist(step: &str) -> &'static [&'static str] {
+/// The "Before probing" lines for a helper step that probes on a plate.
+fn tc_plate_checklist(step: &str) -> &'static [&'static str] {
     if step == "set_z" {
         &["Place the plate on the work, under the bit.", CLIP_ON, BIT_ABOVE]
     } else {
-        &["Put the touch plate in its place for measuring the tool, or clear the tool sensor.", CLIP_ON]
+        &["Put the touch plate in its place for measuring the tool.", CLIP_ON]
+    }
+}
+
+/// Whether an agent's `op` with `args` needs a position the window trusts:
+/// a run, or a move to a work or machine place that goes sideways (X or Y).
+/// Z alone, a jog and homing stay open: they are the way to get clear and
+/// home. `goto_zero` without axes means XY, as in the daemon.
+fn needs_trusted_position(op: &str, args: &Value) -> bool {
+    match op {
+        "job_run" | "goto_corner" | "park" => true,
+        "goto" => !args["x"].is_null() || !args["y"].is_null(),
+        "goto_zero" => args["axes"].as_str().unwrap_or("XY").to_uppercase().contains(['X', 'Y']),
+        _ => false,
     }
 }
 
@@ -352,6 +365,18 @@ impl App {
         Gate::open()
     }
 
+    /// Whether helper step `step` of the current tool change measures on
+    /// the fixed tool sensor: every measuring step of the Fixed sensor
+    /// strategy does (the daemon moves the tool over the sensor).
+    pub(super) fn tc_on_sensor(&self, m: &MachineState, step: &str) -> bool {
+        step_probes(step) && step != "set_z" && self.tc_status(m).is_some_and(|t| self.tc_strategy(&t) == "fixed_sensor")
+    }
+
+    /// The "Before probing" lines for helper step `step`.
+    fn tc_checklist(&self, m: &MachineState, step: &str) -> &'static [&'static str] {
+        if self.tc_on_sensor(m, step) { &SENSOR_CHECKLIST } else { tc_plate_checklist(step) }
+    }
+
     /// The strategy of the current tool change: the helper's own answer,
     /// else a measuring strategy when its steps measure, else the setting.
     pub(super) fn tc_strategy(&self, t: &Value) -> String {
@@ -412,15 +437,21 @@ impl App {
         }
     }
 
-    /// Whether a person may allow an agent's `op` now: the same gate as the
-    /// window's own button for it (`resume`). Going on from a pause uses
-    /// `go_on`, so a tool change goes on only through the helper, once its
-    /// steps are done, and a rejected line still takes the two-step skip
-    /// question; anything else needs a free machine.
-    pub(super) fn approval_gate(&self, op: &str, m: &MachineState) -> Gate {
+    /// Whether a person may allow an agent's `op` with `args` now: the
+    /// same gate as the window's own button for it (`resume`). Going on
+    /// from a pause uses `go_on`, so a tool change goes on only through the
+    /// helper, once its steps are done, and a rejected line still takes the
+    /// two-step skip question. A run or a sideways move to a place
+    /// (`needs_trusted_position`) also waits while the window does not trust the
+    /// position (owner decision Q1, window only: the daemon does not
+    /// change); anything else needs a free machine.
+    pub(super) fn approval_gate(&self, op: &str, args: &Value, m: &MachineState) -> Gate {
         let goes_on = matches!(op, "job_resume" | "cycle_start" | "toolchange_continue");
+        if !goes_on {
+            let free = gate::machine_free(m);
+            return if free.allowed() && needs_trusted_position(op, args) { self.position_gate() } else { free };
+        }
         match self.go_on(m) {
-            _ if !goes_on => gate::machine_free(m),
             GoOn::ToolChange(g) if op == "toolchange_continue" => g,
             // A plain resume here would skip the helper, and with it the code after the change.
             GoOn::ToolChange(_) => Gate::closed(TC_AGENT_CONTINUE),
@@ -540,8 +571,11 @@ impl App {
             let pad = space::L;
             let frame = card_frame().shadow(elevation::e3()).stroke(egui::Stroke::new(1.5, T.warn)).inner_margin(egui::Margin::same(pad as i8));
             let r = frame.show(ui, |ui| {
-                ui.set_width(w - 2.0 * pad);
-                ui.set_max_height(max_h - 2.0 * pad);
+                // A region lower than the padding (the stacked Shop floor
+                // layout under a banner) leaves the steps no room, never a
+                // negative one: the pinned step and foot still show.
+                ui.set_width((w - 2.0 * pad).max(0.0));
+                ui.set_max_height((max_h - 2.0 * pad).max(0.0));
                 self.toolchange_body(ui, m, tool, line, short);
             });
             let rect = r.response.rect;
@@ -619,7 +653,7 @@ impl App {
     fn tc_step_row(&mut self, ui: &mut egui::Ui, m: &MachineState, s: &str, tool: u32, step_gate: &Gate, compact: bool) {
         if step_probes(s) && self.probe_start_open(&tc_probe_at(s, false)) {
             let g = self.tc_main_gate(m, s, step_gate);
-            if self.probe_start_step(ui, m, &g, tc_checklist(s)) {
+            if self.probe_start_step(ui, m, &g, self.tc_checklist(m, s)) {
                 self.tc_run_step(s);
             }
             return;
@@ -747,7 +781,7 @@ impl App {
             let redo = tc_probe_at(&step, true);
             if step_probes(&step) && self.probe_start_open(&redo) {
                 // A measurement done again probes again: the same start step.
-                if self.probe_start_step(ui, m, &step_gate, tc_checklist(&step)) {
+                if self.probe_start_step(ui, m, &step_gate, self.tc_checklist(m, &step)) {
                     self.tc_run_step(&step);
                 }
             } else {
@@ -802,7 +836,7 @@ impl App {
         let plate = if step_gate.allowed() { self.tc_plate_gate(m) } else { step_gate.clone() };
         let at = tc_probe_at("set_z", false);
         if self.probe_start_open(&at) {
-            if self.probe_start_step(ui, m, &plate, tc_checklist("set_z")) {
+            if self.probe_start_step(ui, m, &plate, self.tc_checklist(m, "set_z")) {
                 self.tc_probe_plate(false);
             }
             return;
@@ -1002,6 +1036,21 @@ impl App {
         });
     }
 
+    /// "Measure tool length now": it probes the fixed tool sensor, so it
+    /// opens the same "Before probing" step as every other probe button
+    /// (owner decision 2026-12-16), and measures from there.
+    fn measure_tool_length_now(&mut self, ui: &mut egui::Ui, m: Option<&MachineState>) {
+        const TEXT: &str = "Measure tool length now";
+        let Some(m) = m else {
+            super::control::gated_btn(ui, TEXT, &Gate::closed("Connect a machine first"));
+            return;
+        };
+        let free = gate::machine_free(m);
+        if self.probe_button(ui, m, ProbeAt::ToolLength, &free, &SENSOR_CHECKLIST, |ui| super::control::gated_btn(ui, TEXT, &free)) {
+            self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
+        }
+    }
+
     pub(super) fn toolchange_settings(&mut self, ui: &mut egui::Ui, c: &Value, m: Option<&MachineState>) {
         let tc = &c["toolchange"];
         let strategy = tc["strategy"].as_str().unwrap_or("pause").to_string();
@@ -1080,10 +1129,7 @@ impl App {
                     pos_row(me, ui, "manual_position", "Change spot (machine)");
                 }
                 if me.row_shown(ui, "Measure tool length now") {
-                    let free = m.map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
-                    if super::control::gated_btn(ui, "Measure tool length now", &free).clicked() {
-                        me.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
-                    }
+                    me.measure_tool_length_now(ui, m);
                 }
                 if in_inches {
                     ui_kit::off_line(ui, "\"Use current position\" is off", super::REPORTS_INCHES);

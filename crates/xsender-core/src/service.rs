@@ -1441,11 +1441,7 @@ impl Service {
     }
 
     fn limits(&self, st: &MachineState) -> Option<xsender_gcode::Bounds> {
-        let homing = st.setting_f64(22).map(|v| v != 0.0).unwrap_or(false);
-        if homing && !st.status.homed {
-            return None;
-        }
-        safety::machine_limits(st)
+        safety::jog_limits(st)
     }
 
     /// Machine Z for "safe height", if travel is known.

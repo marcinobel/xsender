@@ -32,6 +32,8 @@ const GCODE_ROW_H: f32 = 16.0;
 const CURRENT_BAR_W: f32 = 3.0;
 /// Outline style picker width.
 const OUTLINE_STYLE_W: f32 = 84.0;
+/// What to do after the fit check's "Move work zero".
+const MOVE_ZERO_HINT: &str = "Jog to the new start, then Set 0";
 /// Fit-check rows shown before "See all".
 const DRY_ROWS: usize = 4;
 /// Default size of the G-code editor window.
@@ -567,6 +569,10 @@ impl App {
         } else {
             ui.label(RichText::new(blocking_text(blocking.len())).small().color(T.err));
         }
+        let past_travel = blocking.iter().any(|i| i["id"].as_str().is_some_and(|id| id.starts_with("out_of_bounds")));
+        if !past_travel {
+            self.move_zero_hint = false;
+        }
         for i in &blocking {
             let id = i["id"].as_str().unwrap_or("");
             let msg = i["message"].as_str().unwrap_or("");
@@ -588,6 +594,59 @@ impl App {
                     });
                 }
             }
+        }
+        if past_travel {
+            self.past_travel_fixes(ui);
+        }
+    }
+
+    /// The fixes for a program that passes the travel, once for the whole
+    /// list (UI plan C3b): "Go to start" is Control's Go to XY0, with its
+    /// gate, so the person sees where the program starts; "Move work zero"
+    /// only shows the way to Set 0 (owner decision 2026-12-16: no new kind
+    /// of motion). Last, quiet, the setting that turns the travel check off
+    /// for every job.
+    fn past_travel_fixes(&mut self, ui: &mut egui::Ui) {
+        let go = match self.frame_machine.as_ref() {
+            Some(m) => self.corner_gate(m, &gate::machine_free(m)),
+            None => Gate::closed("Connect a machine first"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            let r = go.explain(ui_kit::btn_sm(ui, "Go to start", go.allowed()));
+            let r = if go.allowed() { ui_kit::tip(r, "Rapid to work X0 Y0 at safe height: where the program starts") } else { r };
+            if r.clicked() {
+                self.be.call("goto_zero", json!({ "axes": "XY" }));
+            }
+            if ui_kit::tip(ui_kit::btn_sm(ui, "Move work zero", true), "Show Set 0 on the Control tab").clicked() {
+                self.show_set_zero();
+            }
+        });
+        if self.move_zero_hint {
+            ui_kit::help(ui, MOVE_ZERO_HINT);
+        }
+        // On one line: wrapped, its click box would span two lines and
+        // miss the click.
+        let link = ui.scope(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.link(RichText::new("Open Safety settings").small())
+        });
+        if link.inner.clicked() {
+            self.panel_hidden = false;
+            self.switch_tab(Tab::Settings);
+            if self.tab == Tab::Settings {
+                self.settings_page = "Safety";
+            }
+        }
+    }
+
+    /// "Move work zero": the Control tab, scrolled up to Set 0, with the
+    /// hint of what to do there.
+    fn show_set_zero(&mut self) {
+        self.panel_hidden = false;
+        self.switch_tab(Tab::Control);
+        if self.tab == Tab::Control {
+            self.reveal_set_zero = true;
+            self.move_zero_hint = true;
         }
     }
 
@@ -617,6 +676,8 @@ impl App {
     }
 
     /// The direct fix for a blocking fit-check problem, if there is one.
+    /// A program past the travel gets its fixes once, after the whole list
+    /// (`past_travel_fixes`).
     fn fit_fix(&mut self, ui: &mut egui::Ui, id: &str) {
         let m = self.frame_machine.clone();
         if matches!(id, "not_homed" | "alarm") {
@@ -628,21 +689,6 @@ impl App {
             let g = m.as_ref().map(gate::can_home).unwrap_or_else(|| Gate::closed("Connect a machine first"));
             if g.explain(ui_kit::btn_sm(ui, "Home now", g.allowed())).clicked() {
                 self.be.call("home", json!({}));
-            }
-        } else if id.starts_with("out_of_bounds") {
-            // Quiet: the setting turns the travel check off for every job
-            // (UI plan C3). On one line: wrapped after the message, its
-            // click box would span two lines and miss the click.
-            let link = ui.scope(|ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                ui.link(RichText::new("Open Safety settings").small())
-            });
-            if link.inner.clicked() {
-                self.panel_hidden = false;
-                self.switch_tab(Tab::Settings);
-                if self.tab == Tab::Settings {
-                    self.settings_page = "Safety";
-                }
             }
         } else if id.starts_with("rotary") && ui_kit::btn_sm(ui, "Open Rotary", true).clicked() {
             self.panel_hidden = false;
@@ -874,7 +920,8 @@ impl App {
     /// B5). The run button names a start line chosen in the fold.
     fn run_details(&mut self, ui: &mut egui::Ui, m: &MachineState, file: &Value) {
         let active = gate::job_active(m);
-        // The outline moves the machine: the same rule as Tools › Outline.
+        // The outline moves the machine: it needs a free machine, like the
+        // other motion buttons.
         let outline_gate = gate::machine_free(m);
         if !outline_gate.allowed() && !active && !self.outline_shares_run_reason(m) {
             ui_kit::off_line(ui, "Outline is off", outline_gate.reason());

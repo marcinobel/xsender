@@ -662,7 +662,7 @@ impl App {
             ctx.request_repaint_after(APPROVAL_ARM - since);
         }
         let op = a["op"].as_str().unwrap_or("");
-        let free = m.as_ref().map(|m| self.approval_gate(op, m)).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
+        let free = m.as_ref().map(|m| self.approval_gate(op, &a["args"], m)).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
         let can_allow = armed && free.allowed();
         let title = if MOVE_OPS.contains(&op) { "Agent wants to move the machine".to_string() } else { format!("Agent wants to: {}", crate::backend::op_label(op)) };
 

@@ -1223,7 +1223,7 @@ impl App {
     /// Park, the corners and Go to XY0 are machine positions or move
     /// sideways: they need a free machine, homing, and a position the
     /// window trusts (owner decision Q1, `position_gate`).
-    fn corner_gate(&self, m: &MachineState, free: &Gate) -> Gate {
+    pub(super) fn corner_gate(&self, m: &MachineState, free: &Gate) -> Gate {
         if !free.allowed() {
             free.clone()
         } else if !m.status.homed {
