@@ -138,7 +138,8 @@ fn info_tab_is_machine_info_and_links_the_motor_setting() {
     let mut m = machine("Idle");
     m.settings.insert(1, "25".into());
     let mut h = harness(Tab::Info, status(&m));
-    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Machine info");
+    // Changed by plan 2026-12-16, D6b: 'Tab "Machine" in both layouts'.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Machine");
     // The motor hold moved to Settings › Machine; Machine info links to it.
     h.get_by_label("Motors power down when idle");
     h.get_by_label("Motor settings…").click();

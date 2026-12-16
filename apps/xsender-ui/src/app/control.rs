@@ -178,14 +178,16 @@ pub(super) const AXES: [&str; 4] = ["X", "Y", "Z", "A"];
 pub(super) const Y_PORT_A: &str = "A (Y port)";
 /// How long a DRO row stays highlighted after its value was changed.
 const FLASH_SECS: f32 = 1.2;
-/// Integer digits the DRO always shows; the leading zeros are dimmed.
-const DRO_INT_DIGITS: usize = 3;
 /// DRO columns: axis letter, machine value, the Set 0 button.
 const DRO_LETTER_W: f32 = 18.0;
 const DRO_MACHINE_W: f32 = 66.0;
-/// Widest work-value column: fits −000.0000 at `ty::DRO`. In a wide window
-/// the row packs left instead of pushing the value far from its letter.
-const DRO_VALUE_MAX_W: f32 = 200.0;
+/// The widest common work value: a sign and three whole digits. The
+/// machine value sits on the row only when this fits beside it at full
+/// size, and the work column never grows past it (plus the edit pencil), so
+/// the digits stay next to their letter.
+const DRO_SAMPLE: f64 = -888.888;
+/// Big DRO digits against the density's DRO size (44 to 28 at the desk).
+const BIG_DRO_SCALE: f32 = ty::DRO_LG / ty::DRO;
 /// Width of the state-colour edge on the DRO block.
 const DRO_EDGE_W: f32 = 3.0;
 /// Go to fields.
@@ -199,21 +201,14 @@ const WCS_COMBO_W: f32 = 78.0;
 /// Icon size inside buttons.
 const BTN_ICON: f32 = 14.0;
 
-/// Width of the work-value column in a row whose space after the axis
-/// letter is `avail`: what is left after the machine value and Set 0,
-/// capped so the value stays next to its letter.
-/// Opacity of a stale DRO's padding zeros (on `dim`), so they stay a step
-/// quieter than its digits.
-const STALE_PAD_ALPHA: f32 = 0.55;
 /// Badge and accessible-name words for positions read before the link
 /// dropped.
 pub(super) const LAST_KNOWN: &str = "Last known";
+/// Why the positions are wrong on a machine that reports in inches, and
+/// where the way out is.
+const INCH_HINT: &str = "The machine reports in inches, so these positions are wrong and it will not move. Use Send $13=0 on the banner.";
 /// What a folded group says when the tab already gave its reason.
 const FOLDED_OFF: &str = "Off";
-
-fn dro_value_w(avail: f32, gap: f32, cap: f32) -> f32 {
-    (avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap).clamp(60.0, cap)
-}
 
 /// "Set 0" button size for the density: a zero action, so never below the
 /// motion floor (32 / 44).
@@ -255,21 +250,74 @@ pub(super) fn parse_num(s: &str) -> Result<Option<f64>, ()> {
     t.parse::<f64>().ok().filter(|v| v.is_finite()).map(Some).ok_or(())
 }
 
-/// The DRO number as a layout job: sign, the integer part padded to three
-/// digits with the padding zeros dimmed, then the decimals. A `stale` value
-/// (the last known position while disconnected) is dimmed as a whole.
+/// The DRO number as a layout job: a sign slot (a minus, or a space so the
+/// digits of every row line up), then the value with no leading zeros
+/// (owner decision Q4). A `stale` value (the last known position while
+/// disconnected) is dimmed.
 fn dro_job(v: f64, dec: usize, font: FontId, stale: bool) -> LayoutJob {
     let s = format!("{:.*}", dec, v.abs());
     let negative = v < 0.0 && s.chars().any(|c| c.is_ascii_digit() && c != '0');
-    let int_len = s.find('.').unwrap_or(s.len());
-    let pad = DRO_INT_DIGITS.saturating_sub(int_len);
     let mut job = LayoutJob::default();
-    let fmt = |c: Color32| TextFormat { font_id: font.clone(), color: c, ..Default::default() };
-    let (digits, padding) = if stale { (T.dim, T.dim.gamma_multiply(STALE_PAD_ALPHA)) } else { (T.text, T.dim) };
-    job.append(if negative { "−" } else { " " }, 0.0, fmt(digits));
-    job.append(&"0".repeat(pad), 0.0, fmt(padding));
-    job.append(&s, 0.0, fmt(digits));
+    let color = if stale { T.dim } else { T.text };
+    job.append(&format!("{}{s}", if negative { "−" } else { " " }), 0.0, TextFormat { font_id: font, color, ..Default::default() });
     job
+}
+
+/// Padding inside the DRO block; the left one holds the state-colour edge.
+fn dro_margin() -> egui::Margin {
+    egui::Margin { left: (space::S + DRO_EDGE_W) as i8, right: space::S as i8, top: space::XS as i8, bottom: space::S as i8 }
+}
+
+/// A DRO column caption ("WORK", "MACHINE").
+fn dro_caption(text: &str) -> RichText {
+    RichText::new(text).text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6)
+}
+
+/// The work position face: IBM Plex Mono SemiBold (plan E1c).
+fn dro_font(size: f32) -> FontId {
+    FontId::new(size, ty::mono_semibold())
+}
+
+/// The DRO number at `size`, or – when it is wider than `width` – only as
+/// much smaller as it must be to fit, never under `ty::DRO_SM`.
+fn dro_galley(ui: &Ui, v: f64, dec: usize, size: f32, width: f32, stale: bool) -> std::sync::Arc<egui::Galley> {
+    let g = ui.painter().layout_job(dro_job(v, dec, dro_font(size), stale));
+    if g.size().x <= width {
+        return g;
+    }
+    let fit = (size * width / g.size().x).floor().max(ty::DRO_SM);
+    ui.painter().layout_job(dro_job(v, dec, dro_font(fit), stale))
+}
+
+/// How far the first baseline of `g` is below its top.
+fn first_baseline(g: &egui::Galley) -> f32 {
+    g.rows.first().map_or(0.0, |r| r.pos.y + r.row.glyphs.first().map_or(r.row.size.y, |gl| gl.pos.y))
+}
+
+/// One DRO row's height and where its baseline is, from the row's top:
+/// the axis letter, the work value and the machine value all sit on it
+/// (plan E8, UIV-9).
+#[derive(Clone, Copy)]
+struct RowLine {
+    h: f32,
+    base: f32,
+}
+
+impl RowLine {
+    /// `g` centred in a row of height `h`.
+    fn centred(h: f32, g: &egui::Galley) -> RowLine {
+        RowLine { h, base: (h - g.size().y) / 2.0 + first_baseline(g) }
+    }
+}
+
+/// The DRO's columns after the axis letter.
+#[derive(Clone, Copy)]
+struct DroCols {
+    /// Width of the work value.
+    value_w: f32,
+    /// The machine value sits on the row; otherwise it gets a line under
+    /// the rows (Shop floor, where the digits are double size).
+    machine_inline: bool,
 }
 
 /// A neutral button at the density's control height that is enabled by
@@ -742,8 +790,7 @@ impl App {
     pub(super) fn tab_control(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         self.off_said = None;
         self.position_header(ui, m);
-        self.dro_block(ui, m);
-        self.coordinate_row(ui, m);
+        self.position_block(ui, m);
         for b in CONTROL_BLOCKS {
             match b {
                 Block::Jog => {
@@ -830,26 +877,14 @@ impl App {
         }
     }
 
-    /// "POSITION", the Big DRO toggle, and the work offset
-    /// picker whose options show each stored offset.
+    /// "POSITION", the work offset picker whose options show each stored
+    /// offset, and the Big DRO toggle – one row, so the jog pad starts
+    /// higher (plan B2b).
     fn position_header(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
-        ui.horizontal(|ui| {
-            section(ui, "Position");
-            right_aligned(ui, "position_header", |ui| {
-                let r = ui_kit::choice(ui, self.big_dro, "Big DRO");
-                if ui_kit::tip(r, "Show the work position in large digits").clicked() {
-                    self.big_dro = !self.big_dro;
-                }
-            });
-        });
-        if xsender_core::safety::reports_inches(m) {
-            ui.label(RichText::new("The machine reports in inches, so these positions are wrong and it will not move. Type $13=0 in the console.").color(T.warn));
-        } else if m.units_changed {
-            ui.label(RichText::new(super::UNITS_CHANGED).color(T.warn));
-        }
         let wcs = xsender_core::service::active_wcs(m).unwrap_or_else(|| "G54".into());
         ui.horizontal(|ui| {
+            section(ui, "Position");
             let combo = ui.add_enabled_ui(free.allowed(), |ui| {
                 egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(WCS_COMBO_W).show_ui(ui, |ui| {
                     for (i, n) in ["G54", "G55", "G56", "G57", "G58", "G59"].iter().enumerate() {
@@ -867,14 +902,73 @@ impl App {
                 })
             });
             free.explain(combo.inner.response);
+            right_aligned(ui, "position_header", |ui| {
+                let r = ui_kit::choice(ui, self.big_dro, "Big DRO");
+                if ui_kit::tip(r, "Show the work position in large digits").clicked() {
+                    self.big_dro = !self.big_dro;
+                }
+            });
+        });
+        if xsender_core::safety::reports_inches(m) {
+            // The banner's "Send $13=0" is the way out (plan A7b).
+            ui.label(RichText::new(INCH_HINT).color(T.warn));
+        } else if m.units_changed {
+            ui.label(RichText::new(super::UNITS_CHANGED).color(T.warn));
+        }
+    }
+
+    /// The DRO and Zero all, which goes where it costs the least height,
+    /// so the jog pad starts high (plans B2b, E2b): on the machine-value
+    /// line when the DRO has one (Shop floor), beside the DRO when the row
+    /// has room after its columns (the stacked layout), else under it.
+    fn position_block(&mut self, ui: &mut Ui, m: &MachineState) {
+        let cols = self.dro_cols(ui, self.dro_decimals(), ui.available_width() - dro_margin().sum().x);
+        if !cols.machine_inline && !self.big_dro {
+            self.dro_block(ui, m, true);
+            return;
+        }
+        let dro_w = self.dro_natural_w(ui);
+        let gap = ui.spacing().item_spacing.x;
+        if ui.available_width() - dro_w < gap + ZERO_ALL_W {
+            self.dro_block(ui, m, false);
+            self.coordinate_row(ui, m);
+            return;
+        }
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::left_to_right(egui::Align::Max), |ui| {
+            ui.allocate_ui_with_layout(vec2(dro_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_max_width(dro_w);
+                self.dro_block(ui, m, false);
+            });
+            self.coordinate_row(ui, m);
         });
     }
 
+    /// Decimals the DRO shows (1–4).
+    fn dro_decimals(&self) -> usize {
+        self.cfg()["dro_decimals"].as_u64().unwrap_or(3).clamp(1, 4) as usize
+    }
+
+    /// The DRO block's width when it takes only what its columns need; all
+    /// of the row with Big DRO.
+    fn dro_natural_w(&self, ui: &Ui) -> f32 {
+        if self.big_dro {
+            return ui.available_width();
+        }
+        let margin = dro_margin().sum().x;
+        let cols = self.dro_cols(ui, self.dro_decimals(), ui.available_width() - margin);
+        let gap = ui.spacing().item_spacing.x;
+        let machine = if cols.machine_inline { gap + DRO_MACHINE_W } else { 0.0 };
+        margin + DRO_LETTER_W + gap + cols.value_w + machine + gap + set0_size().x
+    }
+
     /// The DRO: axis letter | work value | machine value | Set 0, on the
-    /// field colour with the state colour as its left edge.
-    fn dro_block(&mut self, ui: &mut Ui, m: &MachineState) {
+    /// field colour with the state colour as its left edge. The work value
+    /// is the density's DRO size (plan E1b); where that leaves no room for
+    /// the machine value on the row, the machine values get a line under
+    /// the rows, which also holds Zero all when `zero_all_inside`.
+    fn dro_block(&mut self, ui: &mut Ui, m: &MachineState, zero_all_inside: bool) {
         let cfg = self.cfg();
-        let dec = cfg["dro_decimals"].as_u64().unwrap_or(3).clamp(1, 4) as usize;
+        let dec = self.dro_decimals();
         let y_port = super::rotary::y_port_active(&cfg, m);
         let n = if Self::has_a(m) && !y_port { 4 } else { 3 };
         let (_, tone) = gate::display_state(m);
@@ -882,7 +976,7 @@ impl App {
         let r = egui::Frame::new()
             .fill(T.field)
             .corner_radius(radius::MD)
-            .inner_margin(egui::Margin { left: (space::S + DRO_EDGE_W) as i8, right: space::S as i8, top: space::XS as i8, bottom: space::S as i8 })
+            .inner_margin(dro_margin())
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 // State badges on their own line, so the captions stay on
@@ -900,25 +994,31 @@ impl App {
                         }
                     });
                 }
+                let cols = self.dro_cols(ui, dec, ui.available_width());
                 // Column captions over the work and machine values, on the
                 // same columns as the rows below: WORK ends where the
                 // right-aligned digits end, MACHINE sits on its column.
-                ui.horizontal(|ui| {
-                    let caption = |t: &str| RichText::new(t).text_style(ty::caption()).color(T.dim).extra_letter_spacing(0.6);
-                    let gap = ui.spacing().item_spacing.x;
-                    ui.add_space(DRO_LETTER_W + gap);
-                    let value_w = if self.big_dro { ui.available_width() } else { dro_value_w(ui.available_width(), gap, self.dro_value_cap(ui, dec)) };
-                    let h = ui.text_style_height(&ty::caption());
-                    ui.allocate_ui_with_layout(vec2(value_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.set_min_width(value_w);
-                        ui.label(caption("WORK"));
+                // Without a machine column the line under the rows is
+                // captioned instead, and the large digits need no caption.
+                if cols.machine_inline || self.big_dro {
+                    ui.horizontal(|ui| {
+                        let gap = ui.spacing().item_spacing.x;
+                        ui.add_space(DRO_LETTER_W + gap);
+                        let h = ui.text_style_height(&ty::caption());
+                        ui.allocate_ui_with_layout(vec2(cols.value_w, h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.set_min_width(cols.value_w);
+                            ui.label(dro_caption("WORK"));
+                        });
+                        if cols.machine_inline {
+                            ui.add_sized(vec2(DRO_MACHINE_W, h), egui::Label::new(dro_caption("MACHINE")));
+                        }
                     });
-                    if !self.big_dro {
-                        ui.add_sized(vec2(DRO_MACHINE_W, h), egui::Label::new(caption("MACHINE")));
-                    }
-                });
+                }
                 for i in 0..n {
-                    self.dro_row(ui, m, i, dec);
+                    self.dro_row(ui, m, i, dec, cols);
+                }
+                if !cols.machine_inline && !self.big_dro {
+                    self.machine_line(ui, m, n, dec, zero_all_inside);
                 }
             });
         // The state colour as the block's left edge.
@@ -928,21 +1028,38 @@ impl App {
         ui.painter().rect_filled(edge, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, ui_kit::tone_color(tone));
     }
 
-    /// The widest the work-value column gets. In the stacked layout the row
-    /// has room to spare, so the column fits a value with a sign and three
-    /// whole digits at the current decimals, plus the edit pencil, and the
-    /// digits stay next to their letter (VD-11, VD L-6); longer values step
-    /// down a size, as in the side panel.
-    fn dro_value_cap(&self, ui: &Ui, dec: usize) -> f32 {
-        if !self.narrow {
-            return DRO_VALUE_MAX_W;
+    /// The work-value column and whether the machine value fits on the row.
+    /// The work column holds a value with a sign and three whole digits at
+    /// full size, plus the edit pencil, and grows no wider, so the digits
+    /// stay next to their letter (VD-11, VD L-6); longer values step down a
+    /// little (`dro_galley`).
+    /// `inner` is the width inside the DRO block's margins.
+    fn dro_cols(&self, ui: &Ui, dec: usize, inner: f32) -> DroCols {
+        let gap = ui.spacing().item_spacing.x;
+        let avail = inner - DRO_LETTER_W - gap;
+        let size = self.dro_size();
+        if self.big_dro {
+            return DroCols { value_w: avail, machine_inline: false };
         }
-        let galley = ui.painter().layout_job(dro_job(-0.5, dec, ty::dro().resolve(ui.style()), false));
-        (galley.size().x + BTN_ICON + 2.0 * space::XS).ceil().min(DRO_VALUE_MAX_W)
+        let need = ui.painter().layout_job(dro_job(DRO_SAMPLE, dec, dro_font(size), false)).size().x.ceil();
+        let cap = need + BTN_ICON + 2.0 * space::XS;
+        let beside_machine = avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap;
+        if beside_machine >= need {
+            DroCols { value_w: beside_machine.min(cap), machine_inline: true }
+        } else {
+            DroCols { value_w: (avail - set0_size().x - gap).min(cap), machine_inline: false }
+        }
+    }
+
+    /// The work position size: the density's (`Metrics.dro`), larger with
+    /// Big DRO.
+    fn dro_size(&self) -> f32 {
+        let size = metrics::current().dro;
+        if self.big_dro { size * BIG_DRO_SCALE } else { size }
     }
 
     /// One DRO row, or its editor while a value is being typed.
-    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize) {
+    fn dro_row(&mut self, ui: &mut Ui, m: &MachineState, i: usize, dec: usize, cols: DroCols) {
         let cfg = self.cfg();
         let ax = AXES[i];
         let zero = self.zero_gate_now(m, ax);
@@ -968,21 +1085,25 @@ impl App {
         let stale = m.connection.state != ConnState::Connected;
         let row = ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                self.axis_letter(ui, m, i);
                 if editing {
+                    self.axis_letter(ui, m, i, None);
                     self.dro_editor(ui, m, i, scale);
                     return;
                 }
-                let style = if self.big_dro { ty::dro_lg() } else { ty::dro() };
-                let font = style.resolve(ui.style());
-                let value_w = if self.big_dro {
-                    ui.available_width()
-                } else {
-                    dro_value_w(ui.available_width(), ui.spacing().item_spacing.x, self.dro_value_cap(ui, dec))
-                };
-                self.dro_value(ui, i, name, w / scale, dec, font, value_w, sfx, &typed, stale);
+                let size = self.dro_size();
+                let galley = dro_galley(ui, w / scale, dec, size, cols.value_w, stale);
+                // The digits' size plus a little, not the galley's line
+                // height (its gap above and below is empty), so the rows
+                // stay as tight as the Set 0 buttons allow.
+                let value_h = size + space::XS;
+                let h = if self.big_dro { value_h } else { value_h.max(set0_size().y) };
+                let line = RowLine::centred(h, &galley);
+                self.axis_letter(ui, m, i, Some(line));
+                self.dro_value(ui, i, name, w / scale, dec, galley, vec2(cols.value_w, h), sfx, &typed, stale);
                 if !self.big_dro {
-                    self.machine_value(ui, name, mp / scale, dec, sfx, stale);
+                    if cols.machine_inline {
+                        self.machine_value(ui, name, format!("{:.*}", dec, mp / scale), sfx, stale, Some(line));
+                    }
                     self.set0_btn(ui, m, ax, name, &zero);
                 }
             });
@@ -990,7 +1111,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(DRO_LETTER_W + ui.spacing().item_spacing.x);
                     ui.label(RichText::new("Machine").text_style(ty::caption()).color(T.dim));
-                    self.machine_value(ui, name, mp / scale, dec, sfx, stale);
+                    self.machine_value(ui, name, format!("{:.*}", dec, mp / scale), sfx, stale, None);
                     right_aligned(ui, &format!("big_set0_{i}"), |ui| self.set0_btn(ui, m, ax, name, &zero));
                 });
             }
@@ -1005,13 +1126,51 @@ impl App {
         }
     }
 
-    /// The axis letter in its colour. Right-click (or the context-menu key)
-    /// offers Home, Set 0 and Go to 0 for that axis.
-    fn axis_letter(&mut self, ui: &mut Ui, m: &MachineState, i: usize) {
+    /// The machine values under the rows, when the work digits leave them
+    /// no room on the rows (Shop floor): a caption and one short line per
+    /// axis, and Zero all beside them – under the Set 0 column – with
+    /// `zero_all`.
+    fn machine_line(&mut self, ui: &mut Ui, m: &MachineState, n: usize, dec: usize, zero_all: bool) {
+        let cfg = self.cfg();
+        ui.horizontal_top(|ui| {
+            ui.add_space(DRO_LETTER_W + ui.spacing().item_spacing.x);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(dro_caption("MACHINE"));
+                let stale = m.connection.state != ConnState::Connected;
+                for (i, &ax) in AXES.iter().enumerate().take(n) {
+                    let name = self.axis_label(m, i);
+                    let y_port_row = name != ax;
+                    let (v, sfx) = if i == 3 { (super::rotary::current_a(&cfg, m), "°") } else if y_port_row { (m.status.mpos[1], "°") } else { (m.status.mpos[i], "mm") };
+                    // Grows to its text, not to the control height.
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(if y_port_row { "A" } else { ax }).text_style(egui::TextStyle::Small).color(T.dim));
+                        self.machine_value(ui, name, format!("{:.*}", dec, v), sfx, stale, None);
+                    });
+                }
+            });
+            if zero_all {
+                right_aligned(ui, "machine_line_zero_all", |ui| self.coordinate_row(ui, m));
+            }
+        });
+    }
+
+    /// The axis letter in its colour, on the row's baseline (`line`; `None`
+    /// centres it at the Set 0 height, beside the editor). Right-click (or
+    /// the context-menu key) offers Home, Set 0 and Go to 0 for that axis.
+    fn axis_letter(&mut self, ui: &mut Ui, m: &MachineState, i: usize, line: Option<RowLine>) {
         let ax = AXES[i];
         let y_port_row = self.axis_label(m, i) != ax;
-        let (letter, color) = if y_port_row { ("A", T.accent) } else if i < 3 { (ax, T.axis[i]) } else { (ax, T.accent) };
-        let r = ui.add_sized(vec2(DRO_LETTER_W, 0.0), egui::Label::new(RichText::new(letter).text_style(ty::heading()).color(color)).sense(Sense::click()));
+        // A Y-port rotary turns A: its row is A, in the A colour (plan E8c).
+        let (letter, color) = if y_port_row { ("A", theme::axis_color(3)) } else { (ax, theme::axis_color(i)) };
+        let galley = ui.painter().layout_no_wrap(letter.to_string(), ty::heading().resolve(ui.style()), color);
+        let line = line.unwrap_or_else(|| RowLine::centred(set0_size().y, &galley));
+        let (rect, r) = ui.allocate_exact_size(vec2(DRO_LETTER_W, line.h), Sense::click());
+        if ui.is_rect_visible(rect) {
+            let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + line.base - first_baseline(&galley));
+            ui.painter().galley(pos, galley, color);
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, letter));
         let r = if y_port_row {
             ui_kit::tip(r, format!("{Y_PORT_A}: the Y motor turns the rotary. Right-click for Set 0 and Go to 0"))
         } else {
@@ -1035,18 +1194,12 @@ impl App {
         });
     }
 
-    /// The work value, right-aligned, leading zeros dimmed. Double-click (or
-    /// activate from the keyboard) to type a new value.
+    /// The work value `galley`, right-aligned in a slot of `size`. Double-
+    /// click (or activate from the keyboard) to type a new value.
     #[allow(clippy::too_many_arguments)]
-    fn dro_value(&mut self, ui: &mut Ui, i: usize, ax: &str, v: f64, dec: usize, font: FontId, width: f32, sfx: &str, zero: &Gate, stale: bool) {
-        let row_h = font.size + space::XS;
+    fn dro_value(&mut self, ui: &mut Ui, i: usize, ax: &str, v: f64, dec: usize, galley: std::sync::Arc<egui::Galley>, size: Vec2, sfx: &str, zero: &Gate, stale: bool) {
         let sense = if zero.allowed() { Sense::click() } else { Sense::hover() };
-        let (rect, r) = ui.allocate_exact_size(vec2(width, row_h), sense);
-        let mut galley = ui.painter().layout_job(dro_job(v, dec, font.clone(), stale));
-        if galley.size().x > rect.width() {
-            // Long values (four integer digits, four decimals) step down a size.
-            galley = ui.painter().layout_job(dro_job(v, dec, FontId::monospace(ty::DRO_SM), stale));
-        }
+        let (rect, r) = ui.allocate_exact_size(size, sense);
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
             if r.hovered() && zero.allowed() {
@@ -1076,9 +1229,19 @@ impl App {
         }
     }
 
-    fn machine_value(&self, ui: &mut Ui, ax: &str, v: f64, dec: usize, sfx: &str, stale: bool) {
-        let text = format!("{:.*}", dec, v);
-        let r = ui.add_sized(vec2(DRO_MACHINE_W, 0.0), egui::Label::new(RichText::new(&text).monospace().color(T.dim)));
+    /// The machine value `text` in the regular mono face: in its column on
+    /// the row's baseline (`line`), or at its own size.
+    fn machine_value(&self, ui: &mut Ui, ax: &str, text: String, sfx: &str, stale: bool, line: Option<RowLine>) {
+        let galley = ui.painter().layout_no_wrap(text.clone(), egui::TextStyle::Monospace.resolve(ui.style()), T.dim);
+        let size = match line {
+            Some(l) => vec2(DRO_MACHINE_W, l.h),
+            None => galley.size(),
+        };
+        let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let top = line.map_or(rect.top(), |l| rect.top() + l.base - first_baseline(&galley));
+            ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, top), galley, T.dim);
+        }
         let name = if stale { format!("{ax} last known machine position {text} {sfx}") } else { format!("{ax} machine position {text} {sfx}") };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
     }
@@ -1143,7 +1306,7 @@ impl App {
     }
 
     /// Zero all (always confirmed): a coordinate action, so it sits with the
-    /// DRO and looks like Set 0.
+    /// DRO (under it, or beside it – `position_block`) and looks like Set 0.
     /// At a tool change only Z may change, so Zero all is "Zero Z" there.
     /// Why it is off is said under the jog pad (`off_reasons`).
     fn coordinate_row(&mut self, ui: &mut Ui, m: &MachineState) {
@@ -1345,13 +1508,15 @@ mod tests {
     }
 
     #[test]
-    fn dro_pads_three_integer_digits_and_keeps_a_sign() {
+    fn dro_keeps_a_sign_without_leading_zeros() {
+        // Changed by plan 2026-12-16, E1b and owner decision Q4: "no
+        // leading zeros ("50.000")". Was `dro_pads_three_integer_digits_and_keeps_a_sign`.
         let text = |v: f64, d: usize| dro_job(v, d, FontId::monospace(12.0), false).text;
-        assert_eq!(text(5.0, 3), " 005.000");
-        assert_eq!(text(-12.4, 3), "−012.400");
+        assert_eq!(text(5.0, 3), " 5.000");
+        assert_eq!(text(-12.4, 3), "−12.400");
         assert_eq!(text(1234.5, 1), " 1234.5");
         // A tiny negative that rounds to zero has no minus.
-        assert_eq!(text(-0.0001, 3), " 000.000");
+        assert_eq!(text(-0.0001, 3), " 0.000");
     }
 
     #[test]

@@ -394,6 +394,10 @@ pub mod ty {
     pub fn semibold() -> egui::FontFamily {
         egui::FontFamily::Name(super::SEMIBOLD.into())
     }
+    /// IBM Plex Mono SemiBold: the work position digits (plan E1c).
+    pub fn mono_semibold() -> egui::FontFamily {
+        egui::FontFamily::Name(super::MONO_SEMIBOLD.into())
+    }
 }
 
 /// Spacing on a 4 px grid.
@@ -475,10 +479,11 @@ pub mod layout {
     use super::{density, Density};
     use egui::Vec2;
 
-    /// Shop floor sizes are for gloved hands (UI plan 2026-12-16, E2): the
-    /// safety buttons are 160×72 pt, 19 mm high at 100 % UI size on a 96 ppi
-    /// screen (`tests/ui_visual.rs`). The Control screen sizes of E2 wait for
-    /// room on that screen (see the test).
+    /// Shop floor sizes are for gloved hands (UI plan 2026-12-16, E2, E2b):
+    /// the safety buttons are 160×72 pt, 19 mm high at 100 % UI size on a
+    /// 96 ppi screen, the jog keys 88×80, the motion buttons and Set 0 72
+    /// high, the override steps 72×56 (`tests/ui_visual.rs`). The jog steps
+    /// stay narrower than the plan's 72 (see `step_w`).
     pub struct Metrics {
         /// Top bar height; holds a `safety_btn` with `space::XS` above and
         /// below.
@@ -488,10 +493,13 @@ pub mod layout {
         pub status_h: f32,
         /// Gap between cards and the window edge.
         pub gutter: f32,
-        /// Program card width.
+        /// Program card width. At the desk it leaves the tool-change card
+        /// room between the cards in a 1000 px window, beside the wider
+        /// machine card.
         pub left_w: f32,
         /// Machine card width; fits the X/Y keys and the Z column of the
-        /// jog pad inside the card padding.
+        /// jog pad inside the card padding, and the tab row on one line
+        /// with "Machine" (plan D6b).
         pub right_w: f32,
         /// Collapsed machine panel rail.
         pub rail_w: f32,
@@ -515,7 +523,10 @@ pub mod layout {
         pub card_pad: i8,
         /// The DRO's Set 0 button (its height is the motion floor).
         pub set0: Vec2,
-        /// Narrowest jog step button (Shop floor: a gloved finger).
+        /// Narrowest jog step button (Shop floor: a gloved finger). Shop
+        /// floor's 48 is the widest that keeps each step ladder on one row
+        /// in the machine card; the plan's 72 would put the jog pad out of
+        /// view while a job runs, and waits for the owner.
         pub step_w: f32,
         /// Gap between jog steps: wide in Shop floor, so a gloved finger
         /// cannot pick 50 for 5; tight at the desk, so each ladder fits one
@@ -524,10 +535,10 @@ pub mod layout {
         /// Radius of the selected jog step's check badge: larger in Shop
         /// floor, where everything else grows too (VD N-L2).
         pub step_mark_r: f32,
-        /// Work position text size in points (Plex Mono): `ty::DRO` at the
-        /// desk, double in Shop floor so it reads at 1–2 m (UI plan E1a).
-        /// Draw it with `FontId::monospace(m.dro)`. The `ty::dro()` text
-        /// style stays at `ty::DRO`, so a caller opts in.
+        /// Work position text size in points: `ty::DRO` at the desk,
+        /// double in Shop floor so it reads at 1–2 m (UI plan E1a). Draw it
+        /// with `FontId::new(m.dro, ty::mono_semibold())` (E1c). The
+        /// `ty::dro()` text style stays at `ty::DRO`, so a caller opts in.
         pub dro: f32,
     }
 
@@ -536,8 +547,8 @@ pub mod layout {
         rail_h: 4.0,
         status_h: 28.0,
         gutter: 12.0,
-        left_w: 320.0,
-        right_w: 344.0,
+        left_w: 312.0,
+        right_w: 364.0,
         rail_w: 40.0,
         action_bar_h: 64.0,
         control_h: 28.0,
@@ -562,21 +573,21 @@ pub mod layout {
         status_h: 32.0,
         gutter: 12.0,
         left_w: 340.0,
-        right_w: 372.0,
+        right_w: 416.0,
         rail_w: 48.0,
         action_bar_h: 88.0,
         control_h: 40.0,
         small_h: 32.0,
-        motion_h: 44.0,
-        jog_key: Vec2::new(64.0, 56.0),
+        motion_h: 72.0,
+        jog_key: Vec2::new(88.0, 80.0),
         safety_btn: Vec2::new(160.0, 72.0),
-        override_step: Vec2::new(48.0, 36.0),
+        override_step: Vec2::new(72.0, 56.0),
         control_stroke: 1.5,
         focus_stroke: 3.0,
         card_pad: 12,
-        set0: Vec2::new(72.0, 44.0),
-        step_w: 44.0,
-        step_gap: super::space::S,
+        set0: Vec2::new(72.0, 72.0),
+        step_w: 48.0,
+        step_gap: super::space::M,
         step_mark_r: 7.0,
         dro: 2.0 * super::ty::DRO,
     };
@@ -611,11 +622,14 @@ pub const MONO: &str = "plex-mono";
 /// How far egui fades a disabled plain widget.
 pub const DISABLED_ALPHA: f32 = 0.6;
 const SEMIBOLD: &str = "semibold";
+/// The work position face (`ty::mono_semibold`).
+const MONO_SEMIBOLD: &str = "plex-mono-semibold";
 
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let sans = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
     let mono = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+    let mono_semibold = include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf");
     let weight = |w: f32| {
         FontData::from_static(sans).tweak(egui::epaint::text::FontTweak {
             coords: egui::epaint::text::VariationCoords::new([(*b"wght", w)]),
@@ -625,11 +639,16 @@ pub fn apply(ctx: &egui::Context) {
     fonts.font_data.insert("plex".into(), Arc::new(weight(420.0)));
     fonts.font_data.insert("plex-semibold".into(), Arc::new(weight(600.0)));
     fonts.font_data.insert(MONO.into(), Arc::new(FontData::from_static(mono)));
+    fonts.font_data.insert(MONO_SEMIBOLD.into(), Arc::new(FontData::from_static(mono_semibold)));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "plex".into());
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, MONO.into());
     let mut semibold = vec!["plex-semibold".to_string()];
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().skip(1).cloned());
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    // The regular mono and its fallbacks for any glyph SemiBold lacks.
+    let mut mono_family = vec![MONO_SEMIBOLD.to_string()];
+    mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
+    fonts.families.insert(FontFamily::Name(MONO_SEMIBOLD.into()), mono_family);
     ctx.set_fonts(fonts);
     style(ctx);
 }

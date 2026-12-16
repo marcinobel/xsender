@@ -76,17 +76,16 @@ impl Tab {
             Tab::Macros => "Macros",
             Tab::Tools => "Tools",
             Tab::Settings => "Settings",
-            Tab::Info => "Machine info",
+            Tab::Info => "Machine",
             Tab::Console => "Console",
         }
     }
 
-    /// The label on a tab row that has no room for the full one.
+    /// The label on a tab row that has no room for the full one. Every tab
+    /// is one short word today, so it is the label (plan D6b: one name,
+    /// "Machine", in both layouts).
     pub fn short_label(self) -> &'static str {
-        match self {
-            Tab::Info => "Info",
-            t => t.label(),
-        }
+        self.label()
     }
 
     /// Icon for the collapsed panel's rail.
