@@ -8,7 +8,8 @@
 //!
 //! A circuit test counts only for the opening of the step it was made in,
 //! on the link it was made on: an answer that arrives after the step closed,
-//! or a test from before a lost link, a stop or a reset, does not count.
+//! or a test from before a lost link, a stop, a reset or a daemon restart,
+//! does not count.
 
 use super::gate::Gate;
 use super::{btn, App};
@@ -156,17 +157,31 @@ impl App {
 
     /// The answer of the circuit test that counts for the open step: made in
     /// this opening of the step, since the last interruption, and the link
-    /// is up. A test from before a lost link is forgotten for good: the
-    /// clip may be off by the time the link is back.
+    /// is up (`forget_unlinked` drops a test from an ended link for good).
     fn circuit_test(&self) -> Option<Value> {
-        let mut s = self.be.shared.lock().unwrap();
-        let machine = s.status.as_ref().map(|v| v["machine"].clone()).unwrap_or(Value::Null);
+        let s = self.be.shared.lock().unwrap();
+        let machine = s.status.as_ref().map(|v| &v["machine"]).unwrap_or(&Value::Null);
         if machine["connection"]["state"] != json!(CONNECTED) {
-            s.slots.remove(PROBE_TEST);
             return None;
         }
         let now = circuit_tag(self.probe_round, machine["interruptions"].as_u64().unwrap_or(0));
         s.slots.get(PROBE_TEST).filter(|t| t["for"] == now).map(|t| t["answer"].clone()).filter(Value::is_object)
+    }
+
+    /// Every frame, before anything is drawn: with no daemon, or its
+    /// machine link not up, forgets what held only for the link that ended –
+    /// the circuit test (the clip may be off by the time the link is back)
+    /// and the calibration helpers' last jog answer. A new daemon starts its
+    /// counts again, so after it the count of interruptions cannot tell an
+    /// old test or answer from a new one; and the pages that read them are
+    /// not drawn without a machine.
+    pub(super) fn forget_unlinked(&mut self, m: &Option<MachineState>) {
+        if m.as_ref().is_some_and(|m| m.connection.state == ConnState::Connected) {
+            return;
+        }
+        let mut s = self.be.shared.lock().unwrap();
+        s.slots.remove(PROBE_TEST);
+        super::calibrate::forget_jog_answer(&mut s);
     }
 
     /// Forgets an open tool-change start step (its tool change is over).

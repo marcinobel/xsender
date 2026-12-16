@@ -137,11 +137,14 @@ fn group_faults(h: &H, label: &str, options: &[&str]) -> Vec<String> {
 /// wide window.
 #[test]
 fn choice_rows_keep_their_group_whole() {
-    let general: [(&str, &[&str]); 6] = [
+    // Fix round 2 (review "Re-review UX" m5) asked for "a drop-down for
+    // Size" and "shorter labels ('Stacked' not 'Stacked (tablet,
+    // portrait)')": Size is no longer a group of chips, and Layout's last
+    // option is "Stacked" (tests/ui_fixes_round2.rs checks both).
+    let general: [(&str, &[&str]); 5] = [
         ("Look", &["Dark", "Light"]),
-        ("Size", &["85%", "100%", "115%", "130%", "150%", "175%", "200%"]),
         ("Density", &["Comfortable", "Shop floor"]),
-        ("Layout", &["Auto", "Side by side", "Stacked (tablet, portrait)"]),
+        ("Layout", &["Auto", "Side by side", "Stacked"]),
         ("Screen reader: announce progress every", &["Off", "5%", "10%", "25%"]),
         ("If the board does not say, assume", &["Grbl", "grblHAL"]),
     ];

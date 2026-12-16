@@ -17,6 +17,20 @@ fn running(line: usize) -> MachineState {
     m
 }
 
+/// Picks `label` in the Size drop-down. Fix round 2 (review "Re-review
+/// UX" m5) asked for "a drop-down for Size": seven chips did not fit the
+/// side panel. The pick and what it saves are as before.
+fn pick_size(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, label: &str) {
+    let size = h.query_all_by_role(Role::ComboBox).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Size: "))).expect("no Size drop-down");
+    size.click();
+    h.run_steps(2);
+    // The list scrolls: bring the size into view, then click it as a person
+    // would (the click also closes the list).
+    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no `{label}` in the Size list")).scroll_to_me();
+    h.run_steps(4);
+    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no `{label}` in the Size list")).click();
+}
+
 fn prefs(m: &MachineState) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
     let mut h = harness(Tab::Settings, status(m));
     settings_page(&mut h, "General");
@@ -29,7 +43,7 @@ fn look_size_motion_and_tooltips() {
     h.get_by_label("Light").click_accesskit();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_light": true } }));
-    h.get_by_label("130%").click_accesskit();
+    pick_size(&mut h, "130%");
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_scale": 1.3 } }));
     h.get_by_label("Reduce motion").click_accesskit();
@@ -264,7 +278,7 @@ fn density_and_3d_background_round_trip_to_config() {
 fn ui_size_choices_reach_200_percent_and_keyboard_zoom_is_saved() {
     let mut h = prefs(&machine("Idle"));
     for (label, v) in [("85%", 0.85), ("175%", 1.75), ("200%", 2.0)] {
-        h.get_by_label(label).click_accesskit();
+        pick_size(&mut h, label);
         h.run_steps(2);
         assert_eq!(last(&h, "config_set"), json!({ "patch": { "ui_scale": v } }));
     }
