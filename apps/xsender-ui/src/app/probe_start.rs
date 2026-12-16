@@ -22,7 +22,7 @@ use xsender_core::state::{ConnState, MachineState};
 
 /// Slot with the last circuit test's answer (`probe_test`), as
 /// `{ "for": <tag>, "answer": <answer> }`; the tag is `circuit_tag`.
-const PROBE_TEST: &str = "probe_test";
+const PROBE_TEST: &str = crate::backend::PROBE_TEST_SLOT;
 /// The daemon operation that reads the probe input.
 const PROBE_TEST_OP: &str = "probe_test";
 /// `ConnState::Connected` as the status carries it.

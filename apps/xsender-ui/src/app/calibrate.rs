@@ -37,7 +37,7 @@ const TUNING_SLOT: &str = "tuning";
 /// Slot with the link's count of interruptions and its status report count
 /// at the last helper jog's answer, as `[interruptions, seq]`: the position
 /// counts from a newer report (`ReportMark::newer`).
-const JOG_ANSWERED_AT: &str = "calibrate_jog_answered_at";
+const JOG_ANSWERED_AT: &str = crate::backend::JOG_ANSWERED_AT_SLOT;
 /// The busy key of every jog call.
 const JOG_OP: &str = "jog";
 
