@@ -183,21 +183,36 @@ fn alarm_3_marks_position_not_trusted() {
     }
 }
 
+/// Plan card F1 (`docs/ui-plan-2026-12-16.md` 8a): "The mark clears only
+/// on proof of a full homing: core keeps a counter of completed full
+/// homings (`$H` acknowledged, or a Home → Idle with the homed flag on
+/// grblHAL), exposed in status; the window clears when it goes up. A
+/// single-axis homing never clears it." The Home state and the homed flag
+/// alone no longer clear it (`ui_trust` has those cases).
 #[test]
 fn homing_clears_the_mark() {
+    let homed = |count: u64, flag: bool| {
+        let mut m = unlocked(flag);
+        m.full_homings = count;
+        m
+    };
     let mut h = harness(Tab::Control, status(&alarm(3, "Reset while in motion")));
-    set_status(&mut h, status(&unlocked(false)));
+    set_status(&mut h, status(&homed(0, false)));
     assert_eq!(pill(&h), "Idle · not homed");
-    set_status(&mut h, status(&machine("Home")));
-    set_status(&mut h, status(&machine("Idle")));
-    assert_eq!(pill(&h), "Idle", "a homing seen in the reports clears it");
-    // A classic Grbl board is silent while homing: the homed flag that
-    // comes back is the proof.
-    set_status(&mut h, status(&alarm(3, "Reset while in motion")));
-    set_status(&mut h, status(&unlocked(false)));
+    let mut home = homed(0, false);
+    home.status.state = "Home".into();
+    set_status(&mut h, status(&home));
+    set_status(&mut h, status(&homed(1, true)));
+    assert_eq!(pill(&h), "Idle", "a full homing seen in the reports clears it");
+    // A classic Grbl board is silent while homing: the daemon counts the
+    // `$H` that its `ok` ended.
+    let mut again = alarm(3, "Reset while in motion");
+    again.full_homings = 1;
+    set_status(&mut h, status(&again));
+    set_status(&mut h, status(&homed(1, false)));
     assert_eq!(pill(&h), "Idle · not homed");
-    set_status(&mut h, status(&unlocked(true)));
-    assert_eq!(pill(&h), "Idle", "the homed flag coming back clears it");
+    set_status(&mut h, status(&homed(2, true)));
+    assert_eq!(pill(&h), "Idle", "the count of full homings going up clears it");
 }
 
 #[test]
@@ -255,8 +270,11 @@ fn inch_machine_gates_motion() {
     let card = rect_of(&h, "Program panel");
     let lines: Vec<String> = h.query_all_by_label_contains("off: the machine reports in inches").filter(|n| card.contains_rect(n.rect())).map(|n| n.accesskit_node().value().unwrap_or_default().to_string()).collect();
     assert!(lines.iter().any(|l| l.starts_with("Run")), "Run says why: {lines:?}");
-    // Go to is off, so it folds to one row with no buttons (UI plan B1).
+    // Plan 2026-12-16, B1: "a group that is off folds to one line" – Go
+    // to is off, so it folds to one row with no buttons, and that row says
+    // why.
     assert!(h.query_by_label("Go to X0").is_none(), "Go to folds away");
+    h.get_by_label_contains("Go to, Park and Home are off: the machine reports in inches – send $13=0 first");
     assert_eq!(enabled_in(&h, "Machine panel", "Jog X plus"), Some(false), "jog");
     assert!(h.query_by_label_contains(&format!("Jogging is off: {why}")).is_some(), "jogging says why");
     assert_eq!(enabled_in(&h, "Top bar", "Home"), Some(false), "Home");
@@ -458,7 +476,9 @@ fn check_pill_explains_and_offers_exit() {
 #[test]
 fn sleep_pill_offers_reset() {
     let mut h = harness(Tab::Control, status(&machine("Sleep")));
-    assert_eq!(pill(&h), "Sleep – reset and home to go on");
+    // Plan card F1: 'Sleep wording "reset, then home (or unlock)"'; this
+    // machine homes ($22=1).
+    assert_eq!(pill(&h), "Sleep – reset, then home");
     click_in(&mut h, "Controller asleep", "Reset");
     assert_eq!(calls(&h, "soft_reset"), vec![json!({})]);
 }
@@ -528,7 +548,9 @@ fn run_is_off_until_home_or_override() {
     let mut h = job_window(&alarm(3, "Reset while in motion"));
     set_status(&mut h, with_file(&unlocked(false)));
     assert_eq!(enabled_in(&h, "Program panel", "Run"), Some(false), "Run waits for a homing");
-    assert!(h.query_by_label_contains("Run is off: home first").is_some(), "Run says why");
+    // Owner decision 2026-12-16 locks Outline too, for the same reason, so
+    // the Run line names both (`outline_shares_run_reason`).
+    assert!(h.query_by_label_contains("Run and Outline are off: home first").is_some(), "Run says why");
     node_in(&h, "Program panel", "Run").expect("Run").click();
     h.run_steps(2);
     chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Enter);

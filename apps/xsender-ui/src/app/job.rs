@@ -4,6 +4,7 @@
 use super::control::right_aligned;
 use super::gate::{self, Gate};
 use super::toolchange::GoOn;
+use super::trust::Move;
 use super::{btn, fmt_time, App, Tab};
 use crate::backend::Shared;
 use crate::theme::{card_frame, layout as metrics, radius, section, space, ty, Tone, T};
@@ -72,6 +73,15 @@ pub(super) fn progress_look(js: JobState) -> (&'static str, egui::Color32) {
         _ => ("Failed", T.err),
     }
 }
+
+/// A job is being sent (or stops): its state word follows the pill.
+fn live_job(js: JobState) -> bool {
+    matches!(js, JobState::Running | JobState::Paused | JobState::Stopping)
+}
+
+/// The fit line while the position may be wrong (an alarm, or the window's
+/// "position not trusted" mark).
+const FIT_UNSURE: &str = "Fit not checked – home first";
 
 /// "Running · line 63/118" and the times: on one row with the times at the
 /// right when both fit, else the times on a line of their own – never past
@@ -285,7 +295,7 @@ impl App {
             return g;
         }
         // Not homed since an alarm that may lose position (owner decision Q1).
-        let trust = self.position_gate();
+        let trust = self.move_gate(m, Move::Run);
         if !trust.allowed() {
             return trust;
         }
@@ -311,6 +321,7 @@ impl App {
         let Some(m) = m.as_ref().filter(|m| self.run_gate(m).allowed()) else {
             self.run_from_confirm = false;
             self.run_from_text = None;
+            self.restore_start_line();
             return;
         };
         let n = self.start_line;
@@ -321,13 +332,25 @@ impl App {
         let c = Confirm { id: "run_from", title: &title, body: &body, safe: "Cancel", risky: &risky, risky_tone: Tone::Ok };
         match ui_kit::confirm_modal(ctx, &c) {
             Choice::Open => {}
-            Choice::Safe => self.run_from_confirm = false,
+            Choice::Safe => {
+                self.run_from_confirm = false;
+                self.restore_start_line();
+            }
             Choice::Risky => {
                 self.run_from_confirm = false;
+                self.start_line_before_restart = None;
                 if self.run_gate(m).allowed() {
                     self.be.call("job_run", json!({ "start_line": n }));
                 }
             }
+        }
+    }
+
+    /// Puts back the start line the job summary's restart replaced, when
+    /// its question ends without a run.
+    fn restore_start_line(&mut self) {
+        if let Some(n) = self.start_line_before_restart.take() {
+            self.start_line = n;
         }
     }
 
@@ -555,7 +578,12 @@ impl App {
         let blocking: Vec<Value> = d["blocking"].as_array().cloned().unwrap_or_default();
         let warnings = d["warnings"].as_array().map(|a| a.len()).unwrap_or(0);
         let held = self.frame_machine.as_ref().is_some_and(|m| !self.run_gate(m).allowed());
-        if ok {
+        // The check used the position from before an alarm that may have
+        // lost it: no all-clear until a homing (or "I checked").
+        let unsure = self.trust.alarm().is_some() || self.frame_machine.as_ref().is_some_and(|m| m.status.state == "Alarm");
+        if ok && unsure {
+            ui.label(RichText::new(FIT_UNSURE).small().color(T.warn));
+        } else if ok {
             // "Fits the machine" green (dim while something else blocks the
             // run), the warning count after it in the warn colour: a
             // warning never reads as all-clear.
@@ -608,7 +636,7 @@ impl App {
     /// for every job.
     fn past_travel_fixes(&mut self, ui: &mut egui::Ui) {
         let go = match self.frame_machine.as_ref() {
-            Some(m) => self.corner_gate(m, &gate::machine_free(m)),
+            Some(m) => self.move_gate(m, Move::GotoXY),
             None => Gate::closed("Connect a machine first"),
         };
         ui.horizontal_wrapped(|ui| {
@@ -796,6 +824,15 @@ impl App {
         }
     }
 
+    /// The progress row's state word for a job being sent: the pill's word
+    /// (C1), so it never says "Running" with the link down or the door
+    /// open. A pause keeps the `plain` word ("Paused"): its banner above says
+    /// why.
+    fn progress_word(&self, m: &MachineState, plain: &str) -> String {
+        let (word, _) = self.with_trust(gate::state_word(m));
+        if word.starts_with("Paused") { plain.to_string() } else { word }
+    }
+
     /// Why the job is paused (a banner without buttons; the run row has
     /// them), and the progress bar.
     fn job_status(&mut self, ui: &mut egui::Ui, m: &MachineState) {
@@ -810,6 +847,7 @@ impl App {
         let total = m.job.total_lines.max(1);
         let f = m.job.current_line.min(total) as f32 / total as f32;
         let (word, color) = progress_look(js);
+        let word = if live_job(js) { self.progress_word(m, word) } else { word.to_string() };
         ui.add_space(space::XS);
         ui.add(egui::ProgressBar::new(f).desired_height(PROGRESS_H).fill(color).corner_radius(radius::PILL));
         // The time left and Big progress only mean something while the job
@@ -853,7 +891,7 @@ impl App {
         let reason = m.job.pause_reason.clone();
         ui_kit::inset(ui, Tone::Warn, |ui| {
             let title = |ui: &mut egui::Ui, t: String| {
-                let r = ui.label(RichText::new(t).strong().color(T.warn));
+                let r = ui.label(RichText::new(t).family(ty::semibold()).color(T.warn));
                 ui_kit::a11y::live(&r, false);
             };
             match reason {
@@ -911,7 +949,7 @@ impl App {
     /// connection): the Run line names both, and Outline has no line of its
     /// own.
     fn outline_shares_run_reason(&self, m: &MachineState) -> bool {
-        let (run, outline) = (self.run_gate(m), gate::machine_free(m));
+        let (run, outline) = (self.run_gate(m), self.move_gate(m, Move::Outline));
         !gate::job_active(m) && !run.allowed() && !outline.allowed() && run.reason() == outline.reason()
     }
 
@@ -920,9 +958,9 @@ impl App {
     /// B5). The run button names a start line chosen in the fold.
     fn run_details(&mut self, ui: &mut egui::Ui, m: &MachineState, file: &Value) {
         let active = gate::job_active(m);
-        // The outline moves the machine: it needs a free machine, like the
-        // other motion buttons.
-        let outline_gate = gate::machine_free(m);
+        // The outline moves the machine sideways: a free machine and a
+        // trusted position, like every sideways move.
+        let outline_gate = self.move_gate(m, Move::Outline);
         if !outline_gate.allowed() && !active && !self.outline_shares_run_reason(m) {
             ui_kit::off_line(ui, "Outline is off", outline_gate.reason());
         }
@@ -996,7 +1034,7 @@ impl App {
         };
         let restart = m.filter(|m| !gate::job_active(m)).zip(self.restart_line());
         ui_kit::inset(ui, tone, |ui| {
-            ui.label(RichText::new(title).strong().color(ui_kit::tone_color(tone)));
+            ui.label(RichText::new(title).family(ty::semibold()).color(ui_kit::tone_color(tone)));
             ui.label(RichText::new(detail).text_style(egui::TextStyle::Small));
             ui.horizontal_wrapped(|ui| {
                 if let Some((m, n)) = restart {
@@ -1005,7 +1043,7 @@ impl App {
                     let r = ui_kit::btn_sm(ui, format!("Run from line {n}…"), g.allowed());
                     let r = if g.allowed() { ui_kit::tip(r, format!("Start {RESTART_BACK} lines before the stop; asks first")) } else { g.explain(r) };
                     if r.clicked() {
-                        self.start_line = n;
+                        self.start_line_before_restart = Some(std::mem::replace(&mut self.start_line, n));
                         self.run_from_confirm = true;
                     }
                 }

@@ -334,8 +334,14 @@ fn a_reset_in_motion_says_to_home_and_keeps_saying_it() {
     set_status(&mut h, status(&idle));
     h.get_by_role_and_label(Role::Alert, "After alarm 3");
     h.get_by_label("The reset stopped a move, so the position may be lost. Home before running.");
+    // Plan card F1 (`docs/ui-plan-2026-12-16.md` 8a): "The mark clears
+    // only on proof of a full homing: core keeps a counter of completed full
+    // homings ... the window clears when it goes up." The homing shows as
+    // the Home state and the daemon's count going up.
     set_status(&mut h, status(&machine("Home")));
-    set_status(&mut h, status(&machine("Idle")));
+    let mut homed = machine("Idle");
+    homed.full_homings = 1;
+    set_status(&mut h, status(&homed));
     assert!(h.query_by_label("After alarm 3").is_none(), "homing ends the follow-up");
 
     // A hard limit: the top bar's Home and the Home key wait for Unlock.

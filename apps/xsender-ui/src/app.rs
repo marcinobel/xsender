@@ -37,6 +37,7 @@ mod probe;
 mod probe_start;
 mod settings;
 mod shell;
+mod trust;
 pub use alerts::APPROVAL_ARM;
 pub use info::modal_groups;
 pub use settings::{rules_off, SETTINGS_PAGES};
@@ -321,13 +322,8 @@ pub struct App {
     link: Option<(bool, Option<Value>)>,
     /// The connection dropped during a job: connect arguments to reconnect.
     lost_job: Option<Value>,
-    /// The "position not trusted" mark: the alarm that may have lost the
-    /// position; kept until a homing or "I checked – run anyway" (see
-    /// `alerts::track_limit`).
-    limit_follow: Option<u32>,
-    /// Last frame's homed flag while connected (a homing that sent no
-    /// status shows as the flag coming back).
-    homed_last: Option<bool>,
+    /// The "position not trusted" mark and how it clears (`trust`).
+    trust: trust::PositionTrust,
     /// "Switch the machine to millimetres?" ($13=0) waits for its answer.
     inch_ask: bool,
     /// Errors up to this id were dismissed from the banner.
@@ -349,6 +345,9 @@ pub struct App {
     dro_flash: Option<(Vec<usize>, Instant)>,
     /// "Run from line N" waits for its confirm dialog.
     run_from_confirm: bool,
+    /// The start line before the job summary's "Run from line N…" chose
+    /// its own; Cancel puts it back.
+    start_line_before_restart: Option<usize>,
     /// The fit check lists every problem, not only the first few.
     dry_all: bool,
     /// A console line that waits for "Send anyway" while a job runs.
@@ -572,8 +571,7 @@ impl App {
             approval_key: None,
             link: None,
             lost_job: None,
-            limit_follow: None,
-            homed_last: None,
+            trust: Default::default(),
             inch_ask: false,
             banner_error_seen: 0,
             tips_dismissed: vec![],
@@ -584,6 +582,7 @@ impl App {
             focus_last: false,
             dro_flash: None,
             run_from_confirm: false,
+            start_line_before_restart: None,
             dry_all: false,
             console_confirm: None,
             console_forgot: None,

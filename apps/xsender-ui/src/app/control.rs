@@ -5,6 +5,7 @@
 use crate::ui_kit::{self, icons::{self, Icon}, Choice, Confirm};
 use crate::viewport::Preview;
 use super::gate::{self, Gate};
+use super::trust::{Axis, Move};
 use super::App;
 use crate::theme::{self, layout as metrics, radius, section, space, ty, Tone, T};
 use egui::text::LayoutJob;
@@ -1110,7 +1111,7 @@ impl App {
             if self.big_dro && !editing {
                 ui.horizontal(|ui| {
                     ui.add_space(DRO_LETTER_W + ui.spacing().item_spacing.x);
-                    ui.label(RichText::new("Machine").text_style(ty::caption()).color(T.dim));
+                    ui.label(dro_caption("MACHINE"));
                     self.machine_value(ui, name, format!("{:.*}", dec, mp / scale), sfx, stale, None);
                     right_aligned(ui, &format!("big_set0_{i}"), |ui| self.set0_btn(ui, m, ax, name, &zero));
                 });
@@ -1177,6 +1178,7 @@ impl App {
             ui_kit::tip(r, format!("{ax} axis: right-click for Home, Set 0 and Go to 0"))
         };
         let free = gate::machine_free(m);
+        let go = Axis::from_letter(ax).map_or_else(|| free.clone(), |a| self.move_gate(m, Move::GotoAxis(a)));
         let zero = self.zero_gate_now(m, ax);
         r.context_menu(|ui| {
             if i < 3 && !y_port_row && free.explain(ui_kit::menu_item(ui, format!("Home {ax}"), free.allowed())).clicked() {
@@ -1187,7 +1189,7 @@ impl App {
                 self.zero_request(m, Some(ax));
                 ui.close();
             }
-            if free.explain(ui_kit::menu_item(ui, format!("Go to {ax}0"), free.allowed())).clicked() {
+            if go.explain(ui_kit::menu_item(ui, format!("Go to {ax}0"), go.allowed())).clicked() {
                 self.be.call("goto_zero", json!({ "axes": ax }));
                 ui.close();
             }
@@ -1332,7 +1334,6 @@ impl App {
     /// is off for the same reason, or stays on for Home all (`home_group`).
     fn goto_group(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
-        let corner = self.corner_gate(m, &free);
         if !free.allowed() {
             let what = if gate::can_home(m).allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
             let said = self.off_said.as_deref() == Some(free.reason());
@@ -1340,9 +1341,9 @@ impl App {
             return;
         }
         section(ui, "Go to");
+        let gates = [("X", Move::GotoAxis(Axis::X)), ("Y", Move::GotoAxis(Axis::Y)), ("Z", Move::GotoAxis(Axis::Z)), ("XY", Move::GotoXY)].map(|(ax, mv)| (ax, self.move_gate(m, mv)));
         ui.horizontal_wrapped(|ui| {
-            for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
-                let g = if ax == "XY" { &corner } else { &free };
+            for ((ax, g), (text, name)) in gates.iter().zip([("X0", "Go to X0"), ("Y0", "Go to Y0"), ("Z0", "Go to Z0"), ("XY0", "Go to XY0")]) {
                 let r = g.explain(icon_text_btn(ui, Icon::Target, text, name, g.allowed()));
                 let r = if g.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
                 if r.clicked() {
@@ -1354,6 +1355,14 @@ impl App {
                 self.goto_open = !self.goto_open;
             }
         });
+        // Why the sideways ones are off, in a line (not only on hover).
+        let off: Vec<&str> = gates.iter().filter(|(_, g)| !g.allowed()).map(|(ax, _)| *ax).collect();
+        if let Some((_, g)) = gates.iter().find(|(_, g)| !g.allowed()) {
+            let names: Vec<String> = off.iter().enumerate().map(|(i, ax)| if i == 0 { format!("Go to {ax}0") } else { format!("{ax}0") }).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let verb = if off.len() == 1 { "is" } else { "are" };
+            ui_kit::off_line(ui, &format!("{} {verb} off", and_list(&names)), g.reason());
+        }
         if self.goto_open {
             self.goto_panel(ui, m, &free);
         }
@@ -1383,24 +1392,11 @@ impl App {
         });
     }
 
-    /// Park, the corners and Go to XY0 are machine positions or move
-    /// sideways: they need a free machine, homing, and a position the
-    /// window trusts (owner decision Q1, `position_gate`).
-    pub(super) fn corner_gate(&self, m: &MachineState, free: &Gate) -> Gate {
-        if !free.allowed() {
-            free.clone()
-        } else if !m.status.homed {
-            Gate::closed("Home the machine first")
-        } else {
-            self.position_gate()
-        }
-    }
-
     /// Park, then the corners as a 2×2 grid laid out like the table (back
     /// row first), so the block never wraps unevenly. Park and the corners
     /// are machine positions: they need homing.
     fn park_and_corners(&mut self, ui: &mut Ui, m: &MachineState, free: &Gate) {
-        let corner = self.corner_gate(m, free);
+        let corner = self.move_gate(m, Move::MachinePosition);
         ui.horizontal_top(|ui| {
             if corner.explain(icon_text_btn(ui, Icon::Target, "Park", "Park", corner.allowed())).clicked() {
                 self.be.call("park", json!({}));
@@ -1436,9 +1432,10 @@ impl App {
         egui::Frame::new().fill(T.field).corner_radius(radius::MD).inner_margin(egui::Margin::same(space::S as i8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let fields = goto_fields(&self.goto_vals);
+            let mut go_off = None;
             ui.horizontal(|ui| {
                 for (i, ax) in ["X", "Y", "Z"].iter().enumerate() {
-                    ui.label(RichText::new(*ax).strong().color(T.axis[i]));
+                    ui.label(RichText::new(*ax).family(ty::semibold()).color(T.axis[i]));
                     let r = ui.add(egui::TextEdit::singleline(&mut self.goto_vals[i]).desired_width(GOTO_FIELD_W).hint_text("–").id_salt(("goto", i)));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Go to {ax}")));
                     if fields[i].is_err() {
@@ -1467,8 +1464,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.goto_relative, "Relative to here");
                 let any = fields.iter().any(|f| matches!(f, Ok(Some(_))));
-                let g = if !free.allowed() {
-                    free.clone()
+                let sideways = fields[..2].iter().any(|f| matches!(f, Ok(Some(_))));
+                let mv = self.move_gate(m, if sideways { Move::GotoXY } else { Move::ZOnly });
+                let g = if !mv.allowed() {
+                    mv.clone()
                 } else if !bad.is_empty() {
                     Gate::closed(format!("Fix the {} value first", and_list(&bad)))
                 } else if !any {
@@ -1476,6 +1475,7 @@ impl App {
                 } else {
                     Gate::open()
                 };
+                go_off = (free.allowed() && !mv.allowed()).then(|| mv.reason().to_string());
                 if gated_btn(ui, "Go", &g).clicked() {
                     let mut a = json!({ "relative": self.goto_relative });
                     for (i, k) in ["x", "y", "z"].iter().enumerate() {
@@ -1486,6 +1486,9 @@ impl App {
                     self.be.call("goto", a);
                 }
             });
+            if let Some(why) = &go_off {
+                ui_kit::off_line(ui, "Go is off", why);
+            }
             ui.add_space(space::XS);
             self.park_and_corners(ui, m, free);
         });

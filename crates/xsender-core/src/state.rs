@@ -166,6 +166,14 @@ pub struct MachineState {
     /// board restart or a lost link. Work that began at a lower count is over.
     #[serde(default)]
     pub interruptions: u64,
+    /// How many full homings (all axes) have ended well since the daemon
+    /// started: a `$H` the board answered `ok` without an alarm, or a homing
+    /// the board ran by itself that took its homed flag (`H:1`) from off to
+    /// on. A single-axis homing (`$HX`) never counts. It only grows, also
+    /// over a new link, so a front end can tell that a homing happened
+    /// between two looks.
+    #[serde(default)]
+    pub full_homings: u64,
 }
 
 /// G54..G59.3 (not G50/G51 scaling or G53 machine moves).

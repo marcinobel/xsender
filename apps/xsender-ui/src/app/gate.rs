@@ -47,15 +47,27 @@ const STOPPING: &str = "The machine is stopping";
 /// (hazard H34); every motion gate gives this reason and the alert banner
 /// has the way out.
 pub const REPORTS_INCHES: &str = "The machine reports in inches – send $13=0 first";
+/// Why nothing moves after `$13` changed, until the board has told its
+/// position and offsets again (hazard H34).
+pub const POSITIONS_NOT_IN_MM: &str = "Waiting for the machine to report its position in mm";
 
 fn connected(m: &MachineState) -> bool {
     m.connection.state == ConnState::Connected
 }
 
-/// Closes an otherwise open motion gate on a board that reports in inches:
-/// the daemon refuses every move there (hazard H34).
+/// Closes an otherwise open motion gate while the positions are not known
+/// in mm: a board in inches, or `$13` just changed and the board has not
+/// told its position again. The daemon refuses every move then (hazard
+/// H34). Only motion gates use this; what moves nothing (a setting) does
+/// not (`machine_free_any_units`).
 fn unless_inches(g: Gate, m: &MachineState) -> Gate {
-    if g.allowed() && xsender_core::safety::reports_inches(m) { Gate::closed(REPORTS_INCHES) } else { g }
+    if !g.allowed() || xsender_core::safety::positions_in_mm(m) {
+        g
+    } else if xsender_core::safety::reports_inches(m) {
+        Gate::closed(REPORTS_INCHES)
+    } else {
+        Gate::closed(POSITIONS_NOT_IN_MM)
+    }
 }
 
 /// A job is being sent: running, paused or stopping.
@@ -90,9 +102,15 @@ fn controller_busy(m: &MachineState) -> Option<String> {
     })
 }
 
-/// The machine may start a new motion of its own: connected, idle, and no job
-/// is being sent (not even a paused one).
+/// The machine may start a new motion of its own: connected, idle, no job
+/// is being sent (not even a paused one), and its positions are in mm.
 pub fn machine_free(m: &MachineState) -> Gate {
+    unless_inches(machine_free_any_units(m), m)
+}
+
+/// `machine_free` for what moves nothing (a setting such as `$13=0`, the
+/// way out of inches): the units do not matter.
+pub fn machine_free_any_units(m: &MachineState) -> Gate {
     if !connected(m) {
         return Gate::closed("Connect a machine first");
     }
@@ -101,7 +119,7 @@ pub fn machine_free(m: &MachineState) -> Gate {
         JobState::Running => Gate::closed("A job is running"),
         JobState::Paused => Gate::closed("A job is paused – stop it first"),
         JobState::Stopping => Gate::closed("The job is stopping"),
-        _ => unless_inches(controller_busy(m).map_or_else(Gate::open, Gate::closed), m),
+        _ => controller_busy(m).map_or_else(Gate::open, Gate::closed),
     }
 }
 
@@ -369,7 +387,9 @@ pub fn state_word(m: &MachineState) -> (String, Tone) {
         // The pill says what the state means (C6); the alert banner has
         // the way out.
         "Check" => ("Check mode – nothing moves".into(), Tone::Warn),
-        "Sleep" => ("Sleep – reset and home to go on".into(), Tone::Warn),
+        // Without homing switches unlocking is the way on (R5).
+        "Sleep" if m.setting_f64(22) == Some(0.0) => ("Sleep – reset, then unlock".into(), Tone::Warn),
+        "Sleep" => ("Sleep – reset, then home".into(), Tone::Warn),
         "Run" => ("Running".into(), Tone::Primary),
         "Jog" => ("Jogging".into(), Tone::Primary),
         "Home" => ("Homing".into(), Tone::Primary),
@@ -579,6 +599,29 @@ mod tests {
         assert!(machine_free(&inch).allowed() && can_jog(&inch).allowed());
     }
 
+    /// After `$13` changed the positions may still be in inches until the
+    /// board tells them again: the daemon moves nothing, and every motion
+    /// gate says so (`safety::positions_in_mm`).
+    #[test]
+    fn positions_not_yet_in_mm_close_every_motion_gate() {
+        let mut s = m("Idle", JobState::Loaded, None);
+        s.units_changed = true;
+        for (name, g) in [("free", machine_free(&s)), ("jog", can_jog(&s)), ("home", can_home(&s)), ("run", run_blocked(&s, None)), ("probe", can_probe(&s))] {
+            assert_eq!(g.reason(), POSITIONS_NOT_IN_MM, "{name}");
+        }
+        assert!(machine_quiet(&s).allowed());
+    }
+
+    /// What moves nothing stays open on a board in inches: `$13=0` is the
+    /// way out, and it must not wait for itself.
+    #[test]
+    fn a_still_machine_in_inches_may_take_settings() {
+        let mut inch = m("Idle", JobState::None, None);
+        inch.settings.insert(13, "1".into());
+        assert!(machine_free_any_units(&inch).allowed());
+        assert_eq!(machine_free_any_units(&m("Run", JobState::Running, None)).reason(), "A job is running");
+    }
+
     #[test]
     fn door_and_controller_states_read_in_words() {
         for (st, sub, word) in [("Door", Some(1), "Door open"), ("Door:1", None, "Door open"), ("Door", Some(2), "Door open"), ("Door", Some(0), "Door closed"), ("Door:0", None, "Door closed")] {
@@ -587,7 +630,13 @@ mod tests {
             assert_eq!(state_word(&d), (word.to_string(), Tone::Warn), "{st} {sub:?}");
         }
         assert_eq!(state_word(&m("Check", JobState::None, None)).0, "Check mode – nothing moves");
-        assert_eq!(state_word(&m("Sleep", JobState::None, None)).0, "Sleep – reset and home to go on");
+        // Plan card F1: 'Sleep wording "reset, then home (or unlock)"' –
+        // unlock where the machine has no homing ($22=0).
+        let mut sleep = m("Sleep", JobState::None, None);
+        sleep.settings.insert(22, "1".into());
+        assert_eq!(state_word(&sleep).0, "Sleep – reset, then home");
+        sleep.settings.insert(22, "0".into());
+        assert_eq!(state_word(&sleep).0, "Sleep – reset, then unlock");
     }
 
     #[test]

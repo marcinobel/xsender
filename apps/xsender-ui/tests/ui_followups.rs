@@ -403,7 +403,16 @@ fn toolchange_card_narrow_shop_floor_draws() {
     // banner comes in (here the "position not trusted" one) the card asked
     // egui for a negative height, a panic in debug builds.
     let h = narrow_shop_floor_tool_change(1000.0, true);
-    present(&h, "Tool change · T2 · line 3");
+    // The title shows in the card and in the program card's pause line.
+    assert!(h.query_all_by_label("Tool change · T2 · line 3").count() >= 1, "no `Tool change · T2 · line 3` in the window");
+    // With the banner the card is still drawn inside the window, with the
+    // one thing to do now (it keeps a least height).
+    assert!(h.query_by_label("Tool change card").is_some(), "with a banner the card is drawn");
+    let card = rect_of(&h, "Tool change card");
+    let window = h.ctx.content_rect();
+    assert!(window.contains_rect(card), "with a banner the card {card:?} is inside the window {window:?}");
+    let changed = get_within(&h, "Tool change card", "I changed the tool");
+    assert!(card.contains_rect(changed.rect()), "with a banner I changed the tool {:?} is inside the card {card:?}", changed.rect());
     // Without a banner the card is drawn, inside the window, with the one
     // thing to do now.
     let h = narrow_shop_floor_tool_change(900.0, false);
