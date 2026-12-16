@@ -1,6 +1,6 @@
 # xsender UI enhancement plan
 
-Status: applied and merged to `main` with PR #1 (2026-12-09). Covers all 159 findings from the UX flows, visual craft, accessibility and shop-floor reviews (ids are quoted as written in the review JSON).
+Status: applied and merged to `main` with PR #1 (2026-12-09). Superseded in part by `docs/ui-plan-2026-12-16.md`: sizes, colours and names that its E1, E2, E4, E7, E9 (Idle grey), D1, D5 and D6 changed follow that plan (DRO without leading zeros, gloved shop-floor sizes, choices in the text colour, shop-floor edges in the desk colours, no Tools › Tool page, the Rotary page switch only in Settings › Machine, the tab named Machine). Covers all 159 findings from the UX flows, visual craft, accessibility and shop-floor reviews (ids are quoted as written in the review JSON).
 
 | Package | Findings | Status | Open points (open core work: [`docs/core-followups.md`](core-followups.md)) |
 |---|---|---|---|
