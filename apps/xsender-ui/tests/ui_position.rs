@@ -222,6 +222,10 @@ fn zero_undo_restores_y_and_z_too() {
 #[test]
 fn goto_dialog_sends_absolute_and_relative_moves() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
+    // Plan 2026-12-16, B1: "One section order in every state" puts Go to
+    // and Home under the jog pad and the overrides, below the fold here:
+    // scroll to each control before the click, as a person would.
+    reveal(&mut h, "Go to…");
     h.get_by_label("Go to…").click();
     h.run_steps(2);
     for (ax, v) in [("Go to X", "10"), ("Go to Y", "-2.5")] {
@@ -230,15 +234,18 @@ fn goto_dialog_sends_absolute_and_relative_moves() {
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, ax).type_text(v);
         h.run_steps(1);
     }
+    reveal(&mut h, "Go");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto"), json!({ "relative": false, "x": 10.0, "y": -2.5 }));
     h.get_by_label("→ X 10.000  Y -2.500  Z –");
     h.get_by_label("Work coordinates, mm, absolute");
+    reveal(&mut h, "Relative to here");
     h.get_by_label("Relative to here").click();
     h.run_steps(2);
     h.get_by_label("Δ X 10.000  Y -2.500  Z –");
     h.get_by_label("Work coordinates, mm, relative to here");
+    reveal(&mut h, "Go");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto")["relative"], json!(true));
@@ -247,6 +254,10 @@ fn goto_dialog_sends_absolute_and_relative_moves() {
 #[test]
 fn goto_waits_for_valid_numbers_and_previews_the_target() {
     let mut h = harness(Tab::Control, status(&at([1.0, 2.0, 3.0], [-100.0; 3])));
+    // Plan 2026-12-16, B1: "One section order in every state" puts Go to
+    // and Home under the jog pad and the overrides, below the fold here:
+    // scroll to each control before the click, as a person would.
+    reveal(&mut h, "Go to…");
     h.get_by_label("Go to…").click();
     h.run_steps(2);
     assert!(h.get_by_label("Go").accesskit_node().is_disabled(), "nothing typed yet");
@@ -259,6 +270,7 @@ fn goto_waits_for_valid_numbers_and_previews_the_target() {
     h.run_steps(1);
     assert!(h.get_by_label("Go").accesskit_node().is_disabled(), "X is not a number");
     h.get_by_label("! X is not a number");
+    reveal(&mut h, "Go");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert!(calls(&h, "goto").is_empty());
@@ -276,6 +288,7 @@ fn goto_waits_for_valid_numbers_and_previews_the_target() {
     // The tool is below the safe height: the ghost path lifts, moves in X
     // and Y, then goes down – the way the daemon moves, not a straight line.
     assert_eq!(h.state().viewport().preview_points, 4, "lift, X and Y, then Z");
+    reveal(&mut h, "Go");
     h.get_by_label("Go").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto"), json!({ "relative": false, "x": 5.5, "y": 10.0 }));
@@ -284,6 +297,10 @@ fn goto_waits_for_valid_numbers_and_previews_the_target() {
 #[test]
 fn home_row_homes_single_axes_and_corners_rapid() {
     let mut h = harness(Tab::Control, status(&at([0.0; 3], [-100.0; 3])));
+    // Plan 2026-12-16, B1: "One section order in every state" puts Go to
+    // and Home under the jog pad and the overrides, below the fold here:
+    // scroll to each control before the click, as a person would.
+    reveal(&mut h, "Home Y");
     h.get_by_label("Home Y").click();
     h.run_steps(2);
     assert_eq!(last(&h, "home"), json!({ "axes": "Y" }));
@@ -291,6 +308,7 @@ fn home_row_homes_single_axes_and_corners_rapid() {
     h.run_steps(2);
     assert_eq!(last(&h, "home"), json!({}));
     // The axis letter's context menu homes that axis too.
+    reveal(&mut h, "X");
     let letter = h.get_by_label("X").rect();
     h.get_by_label("X").click_secondary();
     h.run_steps(2);
@@ -299,12 +317,20 @@ fn home_row_homes_single_axes_and_corners_rapid() {
     item.click();
     h.run_steps(2);
     assert_eq!(last(&h, "home"), json!({ "axes": "X" }));
+    // Plan 2026-12-16, B2: "Park and the four corners move into the
+    // 'Go to…' pop-over".
+    reveal(&mut h, "Go to…");
+    h.get_by_label("Go to…").click();
+    h.run_steps(2);
+    reveal(&mut h, "Back left");
     h.get_by_label("Back left").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto_corner"), json!({ "corner": "back_left" }));
+    reveal(&mut h, "Park");
     h.get_by_label("Park").click();
     h.run_steps(2);
     last(&h, "park");
+    reveal(&mut h, "Go to XY0");
     h.get_by_label("Go to XY0").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto_zero"), json!({ "axes": "XY" }));
@@ -436,9 +462,16 @@ fn zero_controls_wait_while_a_job_runs() {
     m.status.state = "Run".into();
     m.job.state = xsender_core::state::JobState::Running;
     let mut h = harness(Tab::Control, status(&m));
-    for b in ["Set 0 X", "Set 0 Y", "Set 0 Z", "Zero all", "Go to X0", "Go to XY0", "Go to…", "Park", "Back left", "Home X", "Home all"] {
+    for b in ["Set 0 X", "Set 0 Y", "Set 0 Z", "Zero all"] {
         assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} is disabled while a job runs");
     }
+    // Plan 2026-12-16, B1: "a group that is off folds to one line" – Go to
+    // and Home are off while a job runs, so their buttons are not offered;
+    // B2: Park and the corners live in the Go to… pop-over.
+    for b in ["Go to X0", "Go to XY0", "Go to…", "Park", "Back left", "Home X", "Home all"] {
+        assert!(h.query_by_label(b).is_none(), "{b} is folded away while a job runs");
+    }
+    h.get_by_label_contains("Go to, Park and Home are off: a job is running");
     // The read-out cannot be clicked into edit mode.
     double_click(&mut h, "X work position 5.000 mm");
     assert_eq!(h.query_all_by_value("5.000").count(), 0, "no edit field opens");
@@ -527,7 +560,12 @@ fn park_waits_for_homing_like_the_corners() {
     // (UX-M11).
     let mut m = machine("Idle");
     m.status.homed = false;
-    let h = harness(Tab::Control, status(&m));
+    let mut h = harness(Tab::Control, status(&m));
+    // Plan 2026-12-16, B2: "Park and the four corners move into the
+    // 'Go to…' pop-over"; B1 puts it below the fold.
+    reveal(&mut h, "Go to…");
+    h.get_by_label("Go to…").click();
+    h.run_steps(2);
     assert!(h.get_by_label("Park").accesskit_node().is_disabled());
     h.get_by_label_contains("Park and corners are off");
 }

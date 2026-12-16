@@ -6,7 +6,7 @@ use crate::ui_kit::{self, icons::{self, Icon}, Choice, Confirm};
 use crate::viewport::Preview;
 use super::gate::{self, Gate};
 use super::App;
-use crate::theme::{self, layout as metrics, radius, section, space, ty, Density, Tone, T};
+use crate::theme::{self, layout as metrics, radius, section, space, ty, Tone, T};
 use egui::text::LayoutJob;
 use egui::{pos2, vec2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2};
 use serde_json::{json, Value};
@@ -208,6 +208,8 @@ const STALE_PAD_ALPHA: f32 = 0.55;
 /// Badge and accessible-name words for positions read before the link
 /// dropped.
 pub(super) const LAST_KNOWN: &str = "Last known";
+/// What a folded group says when the tab already gave its reason.
+const FOLDED_OFF: &str = "Off";
 
 fn dro_value_w(avail: f32, gap: f32, cap: f32) -> f32 {
     (avail - DRO_MACHINE_W - set0_size().x - 2.0 * gap).clamp(60.0, cap)
@@ -219,38 +221,23 @@ fn set0_size() -> Vec2 {
     metrics::current().set0
 }
 
-/// What the Control tab shows under the DRO, in order.
+/// What the Control tab shows under the position read-out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Block {
-    Overrides,
+    /// The jog pad, why zero and jogging are off, the custom steps and feed.
     Jog,
-    /// Go to, Park, corners and Home.
-    Motion,
+    Overrides,
+    /// Go to 0, Go to… (with Park and the corners).
+    GoTo,
+    Home,
+    /// Spindle or laser, and coolant.
+    Spindle,
 }
 
-/// The Control tab's order. While a job is being sent the overrides come
-/// first (the control a running job needs); in Shop floor and the stacked
-/// layout the jog pad comes before Go to, so it is in view without
-/// scrolling. Shop floor keeps the jog pad first even during a job.
-pub(super) fn control_blocks(job_active: bool, shop_floor: bool, narrow: bool) -> Vec<Block> {
-    let mut v = vec![];
-    if job_active && !shop_floor {
-        v.push(Block::Overrides);
-    }
-    if shop_floor || narrow {
-        v.push(Block::Jog);
-        if !v.contains(&Block::Overrides) {
-            v.push(Block::Overrides);
-        }
-    }
-    v.push(Block::Motion);
-    for b in [Block::Jog, Block::Overrides] {
-        if !v.contains(&b) {
-            v.push(b);
-        }
-    }
-    v
-}
+/// The Control tab's order, the same in every state, density and layout
+/// (plan 2026-12-16, B1): a hand that knows where the jog pad is finds it
+/// there during a job too.
+pub(super) const CONTROL_BLOCKS: [Block; 5] = [Block::Jog, Block::Overrides, Block::GoTo, Block::Home, Block::Spindle];
 
 /// A position (mm) for a toast: the DRO's decimals and a real minus sign.
 fn fmt_pos(mm: f64, dec: usize) -> String {
@@ -732,9 +719,10 @@ impl App {
     }
 
     /// Where the Go to panel would move, for the ghost target in the view:
-    /// only while it is open and every typed value is a number.
+    /// only while it is shown – open, and not folded away because the
+    /// machine is busy (`goto_group`) – and every typed value is a number.
     pub(super) fn goto_preview(&self, m: &Option<MachineState>) -> Option<Preview> {
-        let m = m.as_ref().filter(|m| self.goto_open && m.connection.state == ConnState::Connected)?;
+        let m = m.as_ref().filter(|m| self.goto_open && gate::machine_free(m).allowed())?;
         let f = goto_fields(&self.goto_vals);
         if f.iter().any(|v| v.is_err()) || f.iter().all(|v| matches!(v, Ok(None))) {
             return None;
@@ -752,12 +740,38 @@ impl App {
     }
 
     pub(super) fn tab_control(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        // Set 0, Go to, Home, jogging and the spindle switch all off for one
-        // reason (an alarm): say it once, here, not under each group (UX-L7).
-        // Disconnected, the Connect card above already says it.
+        self.off_said = None;
+        self.position_header(ui, m);
+        self.dro_block(ui, m);
+        self.coordinate_row(ui, m);
+        for b in CONTROL_BLOCKS {
+            match b {
+                Block::Jog => {
+                    self.jog_panel(ui, m);
+                    self.off_reasons(ui, m);
+                    self.jog_fields(ui, m);
+                }
+                Block::Overrides => self.overrides_panel(ui, m),
+                Block::GoTo => self.goto_group(ui, m),
+                Block::Home => self.home_group(ui, m),
+                Block::Spindle => {
+                    self.spindle_panel(ui, m);
+                    self.coolant_panel(ui, m);
+                }
+            }
+        }
+        self.off_said = None;
+    }
+
+    /// Why Set 0, Zero all and jogging are off. Under the jog pad, so a
+    /// reason that comes or goes with the machine state never moves the
+    /// pad under a hand (plan A4). When Set 0, Go to, Home, jogging and the
+    /// spindle switch are all off for one reason (an alarm), it is said
+    /// once, here, and the groups below do not repeat it (UX-L7).
+    /// Disconnected, the Connect card above already says it.
+    fn off_reasons(&mut self, ui: &mut Ui, m: &MachineState) {
         let (zero, free, jog) = (gate::can_set_zero(m), gate::machine_free(m), gate::can_jog(m));
         let shared = [&zero, &free, &jog].iter().all(|g| !g.allowed() && g.reason() == free.reason());
-        self.off_said = None;
         if shared {
             if m.connection.state == ConnState::Connected {
                 // In an alarm homing clears, Home all stays on (`can_home`).
@@ -770,20 +784,38 @@ impl App {
             }
             self.off_said = Some(free.reason().to_string());
         }
-        self.position_header(ui, m);
-        self.dro_block(ui, m);
-        self.coordinate_row(ui, m);
-        let shop_floor = theme::density() == Density::ShopFloor;
-        for b in control_blocks(gate::job_active(m), shop_floor, self.narrow) {
-            match b {
-                Block::Overrides => self.overrides_panel(ui, m),
-                Block::Jog => self.jog_panel(ui, m),
-                Block::Motion => self.motion_rows(ui, m),
-            }
+        // The reason for Set 0 and Zero all, readable without hover
+        // (touch, gloves).
+        let tool_change = gate::tool_change_pause(m);
+        let zero_all = self.zero_all_gate(m);
+        if !zero_all.allowed() {
+            let what = if tool_change { "Set 0 and Zero Z are off" } else { "Set 0 and Zero all are off" };
+            self.off_line_once(ui, what, zero_all.reason());
+        } else if tool_change {
+            ui_kit::off_line(ui, "Set 0 for X and Y is off", gate::ONLY_Z_AT_TOOL_CHANGE);
         }
-        self.spindle_panel(ui, m);
-        self.coolant_panel(ui, m);
-        self.off_said = None;
+        if !jog.allowed() {
+            self.off_line_once(ui, "Jogging is off", jog.reason());
+        }
+    }
+
+    /// A group that is off, folded to one row: its caption and `why` –
+    /// (what is off, the reason) – or only "Off" when the reason was said
+    /// already (plan B1). The reason is cut to the row; the cut text is its
+    /// tooltip and its accessible name.
+    fn folded_section(ui: &mut Ui, caption: &str, why: Option<(&str, &str)>) {
+        ui.horizontal(|ui| {
+            section(ui, caption);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            match why {
+                Some((what, reason)) => {
+                    ui_kit::off_line(ui, what, reason);
+                }
+                None => {
+                    ui.label(RichText::new(FOLDED_OFF).text_style(egui::TextStyle::Small).color(T.dim));
+                }
+            }
+        });
     }
 
     /// `ui_kit::off_line`, unless the Control tab already gave this reason
@@ -1095,18 +1127,24 @@ impl App {
         }
     }
 
+    /// Whether Zero all (Zero Z at a tool change) may run: as every zero, and
+    /// at a tool change it also waits for a running step and for the tool
+    /// to be changed.
+    fn zero_all_gate(&self, m: &MachineState) -> Gate {
+        match gate::can_set_zero(m) {
+            g if g.allowed() && gate::tool_change_pause(m) => self.zero_gate_now(m, "Z"),
+            g if g.allowed() => self.tc_probe_or_zero_gate(m),
+            g => g,
+        }
+    }
+
     /// Zero all (always confirmed): a coordinate action, so it sits with the
     /// DRO and looks like Set 0.
     /// At a tool change only Z may change, so Zero all is "Zero Z" there.
+    /// Why it is off is said under the jog pad (`off_reasons`).
     fn coordinate_row(&mut self, ui: &mut Ui, m: &MachineState) {
         let tool_change = gate::tool_change_pause(m);
-        // As every zero: at a tool change it also waits for a running step
-        // and for the tool to be changed.
-        let zero = match gate::can_set_zero(m) {
-            g if g.allowed() && tool_change => self.zero_gate_now(m, "Z"),
-            g if g.allowed() => self.tc_probe_or_zero_gate(m),
-            g => g,
-        };
+        let zero = self.zero_all_gate(m);
         ui.horizontal(|ui| {
             let size = vec2(ZERO_ALL_W, set0_size().y);
             let (text, tip) = if tool_change {
@@ -1120,28 +1158,20 @@ impl App {
                 self.zero_request(m, None);
             }
         });
-        // The reason, readable without hover (touch, gloves).
-        if !zero.allowed() {
-            let what = if tool_change { "Set 0 and Zero Z are off" } else { "Set 0 and Zero all are off" };
-            self.off_line_once(ui, what, zero.reason());
-        } else if tool_change {
-            ui_kit::off_line(ui, "Set 0 for X and Y is off", gate::ONLY_Z_AT_TOOL_CHANGE);
-        }
     }
 
-    /// Motion actions, apart from the zero actions: Go to 0 per axis, Go to…,
-    /// Park, the corners and Home.
-    fn motion_rows(&mut self, ui: &mut Ui, m: &MachineState) {
+    /// Go to 0 per axis and Go to…, whose panel also holds Park and the
+    /// corners. Off, it folds to one row that says why – for Home too, which
+    /// is off for the same reason, or stays on for Home all (`home_group`).
+    fn goto_group(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
-        // Home all follows the same rule as the top bar's Home, the alarm
-        // banner and the Home key (it clears some alarms); Home X, Y or Z
-        // needs a free machine.
-        let home_all = gate::can_home(m);
-        section(ui, "Go to");
         if !free.allowed() {
-            let what = if home_all.allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
-            self.off_line_once(ui, what, free.reason());
+            let what = if gate::can_home(m).allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
+            let said = self.off_said.as_deref() == Some(free.reason());
+            Self::folded_section(ui, "Go to", (!said).then_some((what, free.reason())));
+            return;
         }
+        section(ui, "Go to");
         ui.horizontal_wrapped(|ui| {
             for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
                 let r = free.explain(icon_text_btn(ui, Icon::Target, text, name, free.allowed()));
@@ -1156,11 +1186,38 @@ impl App {
             }
         });
         if self.goto_open {
-            self.goto_panel(ui, &free);
+            self.goto_panel(ui, m, &free);
         }
-        // Park, then the corners as a 2×2 grid laid out like the table
-        // (back row first), so the block never wraps unevenly.
-        // Park and the corners are machine positions: they need homing.
+    }
+
+    /// Home X, Y, Z and all. Home all follows the same rule as the top bar's
+    /// Home, the alarm banner and the Home key (it clears some alarms); Home
+    /// X, Y or Z needs a free machine. With Home all off too the group folds
+    /// to one row; Go to's row above already says why.
+    fn home_group(&mut self, ui: &mut Ui, m: &MachineState) {
+        let free = gate::machine_free(m);
+        let home_all = gate::can_home(m);
+        if !home_all.allowed() {
+            Self::folded_section(ui, "Home", None);
+            return;
+        }
+        // Every section caption on its own line above its group (VD-18).
+        section(ui, "Home");
+        ui.horizontal_wrapped(|ui| {
+            for (axes, text, name) in [("X", "X", "Home X"), ("Y", "Y", "Home Y"), ("Z", "Z", "Home Z"), ("", "All", "Home all")] {
+                let g = if axes.is_empty() { &home_all } else { &free };
+                let r = g.explain(icon_text_btn(ui, Icon::Home, text, name, g.allowed()));
+                if r.clicked() {
+                    self.be.call("home", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
+                }
+            }
+        });
+    }
+
+    /// Park, then the corners as a 2×2 grid laid out like the table (back
+    /// row first), so the block never wraps unevenly. Park and the corners
+    /// are machine positions: they need homing.
+    fn park_and_corners(&mut self, ui: &mut Ui, m: &MachineState, free: &Gate) {
         let corner = if free.allowed() && !m.status.homed { Gate::closed("Home the machine first") } else { free.clone() };
         ui.horizontal_top(|ui| {
             if corner.explain(icon_text_btn(ui, Icon::Target, "Park", "Park", corner.allowed())).clicked() {
@@ -1188,22 +1245,12 @@ impl App {
                 }
             });
         });
-        // Every section caption on its own line above its group (VD-18).
-        section(ui, "Home");
-        ui.horizontal_wrapped(|ui| {
-            for (axes, text, name) in [("X", "X", "Home X"), ("Y", "Y", "Home Y"), ("Z", "Z", "Home Z"), ("", "All", "Home all")] {
-                let g = if axes.is_empty() { &home_all } else { &free };
-                let r = g.explain(icon_text_btn(ui, Icon::Home, text, name, g.allowed()));
-                if r.clicked() {
-                    self.be.call("home", if axes.is_empty() { json!({}) } else { json!({ "axes": axes }) });
-                }
-            }
-        });
     }
 
     /// Go to: three validated fields, a summary of the move, and Go – which
-    /// waits for at least one value and no field that is not a number.
-    fn goto_panel(&mut self, ui: &mut Ui, free: &Gate) {
+    /// waits for at least one value and no field that is not a number. Under
+    /// them Park and the corners, the other places to go (plan B2).
+    fn goto_panel(&mut self, ui: &mut Ui, m: &MachineState, free: &Gate) {
         egui::Frame::new().fill(T.field).corner_radius(radius::MD).inner_margin(egui::Margin::same(space::S as i8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let fields = goto_fields(&self.goto_vals);
@@ -1257,6 +1304,8 @@ impl App {
                     self.be.call("goto", a);
                 }
             });
+            ui.add_space(space::XS);
+            self.park_and_corners(ui, m, free);
         });
     }
 }
@@ -1296,22 +1345,11 @@ mod tests {
     #[test]
     fn control_blocks_put_what_the_moment_needs_first() {
         use Block::*;
-        // (job active, shop floor, narrow) → order.
-        assert_eq!(control_blocks(false, false, false), vec![Motion, Jog, Overrides], "idle: set up first");
-        assert_eq!(control_blocks(true, false, false), vec![Overrides, Motion, Jog], "running: overrides in view");
-        assert_eq!(control_blocks(false, true, false), vec![Jog, Overrides, Motion], "shop floor: the jog pad in view");
-        assert_eq!(control_blocks(true, true, false), vec![Jog, Overrides, Motion]);
-        assert_eq!(control_blocks(false, false, true), vec![Jog, Overrides, Motion]);
-        assert_eq!(control_blocks(true, false, true), vec![Overrides, Jog, Motion]);
-        // Every block, once, in every case.
-        for a in [false, true] {
-            for b in [false, true] {
-                for c in [false, true] {
-                    let mut v = control_blocks(a, b, c);
-                    v.sort_by_key(|x| *x as u8);
-                    assert_eq!(v, vec![Overrides, Jog, Motion]);
-                }
-            }
-        }
+        // Changed by plan 2026-12-16, B1: "One section order in every
+        // state, density and layout: Position → Jog → Overrides → Go to →
+        // Home → Spindle". Position sits above the blocks; the window test
+        // `ui_control_layout::control_order_is_the_same_in_every_state`
+        // checks the order on screen.
+        assert_eq!(CONTROL_BLOCKS, [Jog, Overrides, GoTo, Home, Spindle]);
     }
 }

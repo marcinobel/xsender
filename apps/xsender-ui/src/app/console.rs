@@ -14,8 +14,23 @@ const SEND_W: f32 = 64.0;
 const CARET: f32 = 14.0;
 /// Default size of the popped-out console window.
 const POPOUT_SIZE: [f32; 2] = [620.0, 360.0];
+/// A window shorter than this (points) starts with the console folded, so
+/// the view keeps its room (a 1366×768 laptop, plan B2).
+const SHORT_WINDOW_H: f32 = 900.0;
+/// Size of the icon before the job note.
+const NOTE_ICON: f32 = 12.0;
 use serde_json::{json, Value};
+use std::ops::Range;
 use xsender_core::state::{ConnState, MachineState};
+
+/// The log rows wholly inside the visible part `view_top..view_bottom` of
+/// a list of `total` rows, `pitch` apart. A row cut by the top edge is left
+/// out, so no half row shows under the lines above the log.
+fn whole_rows(view_top: f32, view_bottom: f32, pitch: f32, row_h: f32, total: usize) -> Range<usize> {
+    let first = ((view_top / pitch).ceil().max(0.0) as usize).min(total);
+    let fit = (((view_bottom - row_h) / pitch).floor() + 1.0).max(0.0) as usize;
+    first..fit.clamp(first, total)
+}
 
 /// What the console may send right now.
 pub(super) struct ConsoleGate {
@@ -52,6 +67,17 @@ fn changes_machine(line: &str) -> bool {
 }
 
 impl App {
+    /// The console starts folded on a short window. Decided once, from the
+    /// first frame's size; after that only its caret folds it.
+    pub(super) fn fold_console_on_short_window(&mut self, full: Rect) {
+        if !self.console_fold_set {
+            self.console_fold_set = true;
+            if full.height() < SHORT_WINDOW_H {
+                self.console_open = false;
+            }
+        }
+    }
+
     pub(super) fn console_card(&mut self, ctx: &egui::Context, _full: Rect, m: &Option<MachineState>) {
         let idle = ConsoleGate::of(m.as_ref());
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
@@ -100,7 +126,13 @@ impl App {
             return;
         }
         // The state as the pill says it: a paused job is not "running".
-        ui.label(RichText::new(format!("A job is active ({}): commands run between job lines.", g.job_state)).small().color(T.warn));
+        // Information, so dim with an icon: amber is kept for the question
+        // below, which needs an answer (plan E3b).
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(NOTE_ICON, NOTE_ICON), egui::Sense::hover());
+            icons::paint(ui.painter(), rect, Icon::Info, T.dim);
+            ui.label(RichText::new(format!("A job is active ({}): commands run between job lines.", g.job_state)).small().color(T.dim));
+        });
         let Some(line) = self.console_confirm.clone() else { return };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Send {line} now?")).small().color(T.warn));
@@ -183,18 +215,29 @@ impl App {
         let pitch = row_h + ui.spacing().item_spacing.y;
         let rows = ((list_h + ui.spacing().item_spacing.y) / pitch).floor().max(1.0);
         let list_h = rows * pitch - ui.spacing().item_spacing.y;
-        egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(list_h).show_rows(ui, row_h, lines.len(), |ui, range| {
-            for (dir, text) in &lines[range] {
+        let spacing = ui.spacing().item_spacing.y;
+        // Exactly `list_h`: egui's least height for a list that scrolls
+        // (64) would push the command line out of the docked card.
+        egui::ScrollArea::vertical()
+            .id_salt("console")
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .min_scrolled_height(list_h)
+            .show_viewport(ui, |ui, view| {
+            ui.set_height((pitch * lines.len() as f32 - spacing).max(0.0));
+            let top = ui.max_rect().top();
+            for i in whole_rows(view.min.y, view.max.y, pitch, row_h, lines.len()) {
+                let (dir, text) = &lines[i];
                 let (pre, c) = match dir.as_str() {
                     "out" => ("›", T.accent),
                     _ if text.starts_with("error") || text.starts_with("ALARM") => ("‹", T.err),
                     _ => ("‹", T.dim),
                 };
-                // Every row takes exactly `row_h`: `show_rows` places rows by
-                // that height, and a taller row (`ui.horizontal` is at least
-                // the control height) made the list jump every frame while it
-                // stuck to the bottom.
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
+                // Every row takes exactly `row_h` at its fixed place: a
+                // taller row (`ui.horizontal` is at least the control height)
+                // made the list jump every frame while it stuck to the bottom.
+                let rect = Rect::from_min_size(egui::pos2(ui.max_rect().left(), top + i as f32 * pitch), vec2(ui.max_rect().width(), row_h));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                     ui.label(RichText::new(pre).monospace().size(ty::MONO).color(c));
                     ui.add(egui::Label::new(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim })).truncate());

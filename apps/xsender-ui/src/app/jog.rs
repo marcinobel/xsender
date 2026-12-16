@@ -12,7 +12,8 @@ use xsender_core::state::{ConnState, MachineState};
 
 /// Step ladder in mm.
 const STEPS_MM: [f64; 7] = [0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0];
-/// Steps this long (mm) or longer are painted in the warn colour.
+/// Steps this long (mm) or longer are long moves: set apart and in the
+/// semibold face.
 const BIG_STEP_MM: f64 = 10.0;
 /// Width of the label column in the jog and override rows.
 const ROW_LABEL_W: f32 = 52.0;
@@ -139,13 +140,16 @@ impl App {
         for (label, is_z) in [("XY", false), ("Z", true)] {
             self.step_ladder(ui, label, is_z, ladder);
         }
-        let jog = gate::can_jog(m);
-        if !jog.allowed() {
-            self.off_line_once(ui, "Jogging is off", jog.reason());
-        }
-        self.jog_pad(ui, m, jog.allowed(), has_a && !y_port, y_port);
-        // Any other value: typed, never dragged (a drag on a step is a
-        // surprise move later). Under the pad, so the pad stays high.
+        // Why jogging is off is said under the pad (`off_reasons`), so the
+        // pad does not move when a jog or a job starts (plan A4).
+        self.jog_pad(ui, m, gate::can_jog(m).allowed(), has_a && !y_port, y_port);
+    }
+
+    /// The custom steps and the jog feed. Any other value: typed, never
+    /// dragged (a drag on a step is a surprise move later). Under the pad,
+    /// so the pad stays high.
+    pub(super) fn jog_fields(&mut self, ui: &mut Ui, m: &MachineState) {
+        let has_a = Self::has_a(m) || super::rotary::y_port_active(&self.cfg(), m);
         ui.horizontal_wrapped(|ui| {
             row_label(ui, "Custom", ui.spacing().interact_size.y);
             for (name, is_z) in [("XY step", false), ("Z step", true)] {
@@ -176,7 +180,7 @@ impl App {
     }
 
     /// One step ladder: the short steps, then – after a wider gap – the long
-    /// ones in the warn colour. Each step has a fixed width (`step_chip_w`):
+    /// ones in the semibold face. Each step has a fixed width (`step_chip_w`):
     /// at least the density's step width (32 / 44) and room for its label
     /// with the check mark, so nothing moves when the selection changes, and
     /// the XY and Z ladders (the same values) line up by column. One width
@@ -214,15 +218,27 @@ impl App {
         });
     }
 
+    /// The step buttons. A long step is marked by weight, not amber: amber
+    /// is kept for what needs action (plan E3a).
     fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64]) {
         let cur = if is_z { self.z_step } else { self.step };
         for &mm in steps {
             let on = (cur - mm).abs() < SAME * mm.max(1.0);
-            let color = if mm >= BIG_STEP_MM { T.warn } else { T.dim };
-            let r = ui_kit::step_choice(ui, on, &short(mm), color, vec2(step_chip_w(ui, mm), metrics::current().small_h));
+            let long = mm >= BIG_STEP_MM;
+            let size = vec2(step_chip_w(ui, mm), metrics::current().small_h);
+            let r = ui
+                .scope(|ui| {
+                    if long {
+                        // The button text's size, in the semibold face.
+                        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+                        ui.style_mut().override_font_id = Some(egui::FontId::new(size, ty::semibold()));
+                    }
+                    ui_kit::step_choice(ui, on, &short(mm), T.dim, size)
+                })
+                .inner;
             let name = format!("{label} step {} mm", short(mm));
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
-            let tip = if mm >= BIG_STEP_MM { format!("{name} – a long move; check the path is clear") } else { name.clone() };
+            let tip = if long { format!("{name} – a long move; check the path is clear") } else { name.clone() };
             if ui_kit::tip(r, tip).clicked() {
                 if is_z { self.z_step = mm } else { self.step = mm }
             }
@@ -241,7 +257,7 @@ impl App {
         let gap = space::XS;
         // Stop jog works while a jog runs, from here or from anywhere else.
         let jogging = m.connection.state == ConnState::Connected && (m.status.state == "Jog" || self.jog_hold.is_some());
-        ui.horizontal(|ui| {
+        let pad = ui.horizontal(|ui| {
             egui::Grid::new("jogpad").spacing(vec2(pad_gap, pad_gap)).show(ui, |ui| {
                 for row in &PAD {
                     for key in row {
@@ -270,6 +286,11 @@ impl App {
                 });
             }
         });
+        // Asked for by the alarm banner's "Unlock and jog away" (plan B2):
+        // the next step is a jog, so the pad scrolls into view once.
+        if std::mem::take(&mut self.reveal_jog_pad) {
+            ui.scroll_to_rect(pad.response.rect, None);
+        }
     }
 
     /// One jog key: tap = step, press and hold = continuous while the pointer
