@@ -348,6 +348,9 @@ pub struct App {
     dry_all: bool,
     /// A console line that waits for "Send anyway" while a job runs.
     console_confirm: Option<String>,
+    /// The saved console command forgotten last, while Undo can bring it
+    /// back (plan F8b).
+    console_forgot: Option<console::ForgottenCommand>,
     /// "Skip this line and continue" waits for its second click, for this
     /// rejected line.
     skip_ask: Option<usize>,
@@ -576,6 +579,7 @@ impl App {
             run_from_confirm: false,
             dry_all: false,
             console_confirm: None,
+            console_forgot: None,
             skip_ask: None,
             recent_asked: false,
             probe_before: None,
@@ -952,8 +956,7 @@ impl App {
         if !pages.iter().any(|(p, _)| *p == self.tool_page) {
             self.tool_page = TOOL_PAGES[0];
         }
-        let mut page = self.tool_page;
-        if ui_kit::segmented_fill(ui, &mut page, &pages) {
+        if let Some(page) = ui_kit::subnav(ui, "Tools pages", &self.tool_page, &pages) {
             self.tool_page = page;
         }
         ui.add_space(space::XS);

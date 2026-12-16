@@ -230,7 +230,8 @@ fn info(page: &str) -> H {
         ]));
         s.slots.insert("canned:maintenance_list".into(), maintenance_list());
     }
-    h.get_by_role_and_label(Role::Button, page).click();
+    // Plan E5b: "Tools, Info and Settings page switches use `ui_kit::subnav`".
+    h.get_by_role_and_label(Role::TabList, "Info pages").get_by_role_and_label(Role::Tab, page).click();
     h.run_steps(4);
     h
 }

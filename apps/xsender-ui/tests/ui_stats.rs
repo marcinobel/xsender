@@ -26,7 +26,8 @@ fn page(name: &str) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
             { "task": { "name": "Check belts", "description": "", "interval_hours": 50.0, "hours_since_reset": 5.0 }, "due": false }
         ]));
     }
-    h.get_by_role_and_label(Role::Button, name).click();
+    // Plan E5b: "Tools, Info and Settings page switches use `ui_kit::subnav`".
+    h.get_by_role_and_label(Role::TabList, "Info pages").get_by_role_and_label(Role::Tab, name).click();
     h.run_steps(4);
     h
 }

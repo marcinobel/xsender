@@ -124,6 +124,8 @@ const TIP_NOT_HOMED: &str = "The machine is not homed. Positions and limits are 
 const TIP_ALL_GOOD: &str = "All good. Shortcuts are listed in Settings → Keyboard.";
 /// Tips that another part of the window already covers.
 const COVERED_TIPS: [&str; 7] = [TIP_NOT_CONNECTED, TIP_HOME_FIRST, TIP_LIMIT, TIP_ALARM, TIP_DOOR, TIP_HOLD, TIP_ALL_GOOD];
+/// Tips the empty program card covers while it shows.
+const COVERED_BY_EMPTY_CARD_TIPS: [&str; 1] = [TIP_NO_PROGRAM];
 
 /// Plain help for an alarm, for the alert banner.
 pub fn alarm_help(code: u32) -> &'static str {
@@ -162,6 +164,12 @@ pub fn tips(m: &MachineState, status: &Option<Value>, light_level_off: bool) -> 
         t.push(TIP_ALL_GOOD);
     }
     t
+}
+
+/// Whether the empty program card, while it shows, already says `tip`, so
+/// the hint banner skips it (plan F3).
+pub fn covered_by_empty_program_card(tip: &str) -> bool {
+    COVERED_BY_EMPTY_CARD_TIPS.contains(&tip)
 }
 
 /// The first tip worth a dismissible hint banner, skipping tips another part
@@ -390,4 +398,17 @@ fn keep_awake_process() -> Option<std::process::Child> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let c: std::io::Result<std::process::Child> = Err(std::io::Error::other("not supported"));
     c.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_no_program_tip_is_covered_by_the_empty_card() {
+        assert!(covered_by_empty_program_card(TIP_NO_PROGRAM), "the empty card says it");
+        for t in [TIP_NOT_CONNECTED, TIP_HOME_FIRST, TIP_LIMIT, TIP_ALARM, TIP_DOOR, TIP_HOLD, TIP_VIEW_OFF, TIP_NOT_HOMED, TIP_ALL_GOOD] {
+            assert!(!covered_by_empty_program_card(t), "the empty card does not say: {t}");
+        }
+    }
 }

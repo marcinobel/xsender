@@ -61,15 +61,12 @@ impl App {
     }
 
     pub(super) fn info_pages(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.horizontal_wrapped(|ui| {
-            for p in INFO_PAGES {
-                if ui_kit::choice(ui, self.info_page == p, p).clicked() && self.info_page != p {
-                    self.info_page = p;
-                    self.drop_slots(&["stats", "history", "maint", "msummary"]);
-                }
-            }
-        });
-        ui.separator();
+        let pages = INFO_PAGES.map(|p| (p, p));
+        if let Some(p) = ui_kit::subnav(ui, "Info pages", &self.info_page, &pages) {
+            self.info_page = p;
+            self.drop_slots(&["stats", "history", "maint", "msummary"]);
+        }
+        ui.add_space(space::XS);
         match self.info_page {
             "Jobs" => {
                 self.page_stats(ui);
