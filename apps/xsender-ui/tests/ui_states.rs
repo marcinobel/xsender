@@ -260,11 +260,9 @@ fn inch_machine_gates_motion() {
     assert_eq!(enabled_in(&h, "Machine panel", "Jog X plus"), Some(false), "jog");
     assert!(h.query_by_label_contains(&format!("Jogging is off: {why}")).is_some(), "jogging says why");
     assert_eq!(enabled_in(&h, "Top bar", "Home"), Some(false), "Home");
-    for (label, op) in [("Jog X plus", "jog")] {
-        h.get_by_label(label).click();
-        h.run_steps(2);
-        assert!(calls(&h, op).is_empty(), "{label} sends nothing");
-    }
+    h.get_by_label("Jog X plus").click();
+    h.run_steps(2);
+    assert!(calls(&h, "jog").is_empty(), "Jog X plus sends nothing");
     get_within(&h, "Top bar", "Home").click();
     h.run_steps(2);
     assert!(calls(&h, "home").is_empty() && calls(&h, "job_run").is_empty());
