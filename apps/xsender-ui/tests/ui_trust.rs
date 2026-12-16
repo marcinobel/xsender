@@ -563,3 +563,49 @@ fn an_alarm_the_board_unlocks_by_itself_marks_the_position() {
     set_status(&mut h, status(&homed));
     assert_eq!(pill(&h), "Idle", "the same count again is no new alarm");
 }
+
+/// Classic Grbl (the TTC450) homes straight from Alarm and says nothing
+/// while it homes: the first frame after the `ok` can still show the
+/// alarm from before, with the count of full homings already up. That
+/// frame ends the mark; it must not set it again and use up the rise.
+#[test]
+fn a_silent_board_homing_from_alarm_clears_the_mark() {
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&alarm(2, 4)));
+    let mut stale = alarm(2, 5);
+    stale.status.homed = true;
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle", "the homing ended the old alarm's mark");
+
+    // The other order: the count rises on the first Idle frame.
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&alarm(2, 4)));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle", "the count rose on an Idle frame");
+}
+
+/// After that homing a new alarm still sets the mark: one that comes
+/// after the board left the Alarm state, and one that comes before any
+/// Idle frame (the board counts a new interruption).
+#[test]
+fn a_new_alarm_after_a_homing_from_alarm_marks_again() {
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    let mut stale = alarm(2, 5);
+    stale.status.homed = true;
+    set_status(&mut h, status(&stale));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle");
+    set_status(&mut h, status(&alarm(1, 5)));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle · not homed", "a new alarm after the board left Alarm");
+
+    let mut h = harness(Tab::Control, status(&alarm(2, 4)));
+    set_status(&mut h, status(&stale));
+    let mut again = alarm(1, 5);
+    again.interruptions = 1;
+    set_status(&mut h, status(&again));
+    set_status(&mut h, status(&idle(true, 5)));
+    assert_eq!(pill(&h), "Idle · not homed", "a new alarm before any Idle frame");
+}

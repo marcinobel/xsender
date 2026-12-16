@@ -36,10 +36,16 @@ pub(super) struct PositionTrust {
     homings_seen: Option<u64>,
     /// The count of alarms that may lose position seen last on this link.
     alarms_seen: Option<u64>,
+    /// A homing cleared the mark in a frame that still showed the Alarm
+    /// from before it (a silent board homes straight from Alarm): its count
+    /// of interruptions. Frames with that count show the same old alarm,
+    /// not a new one, until the state leaves Alarm.
+    homed_in_alarm: Option<u64>,
 }
 
 impl PositionTrust {
-    /// Follows one frame's machine state.
+    /// Follows one frame's machine state. A homing is looked at first, so
+    /// the alarm it ends cannot set the mark again in the same frame.
     pub(super) fn track(&mut self, m: Option<&MachineState>) {
         let Some(m) = m else { return };
         if m.connection.state != ConnState::Connected {
@@ -47,17 +53,22 @@ impl PositionTrust {
             self.alarms_seen = None;
             return;
         }
-        let before = self.homings_seen.replace(m.full_homings);
-        let alarms_before = self.alarms_seen.replace(m.position_alarms.count);
-        if m.status.state == "Alarm" {
-            if let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c)) {
-                self.mark = Some(code);
-            }
-        } else if before.is_some_and(|b| m.full_homings > b) {
+        let in_alarm = m.status.state == "Alarm";
+        let homings_before = self.homings_seen.replace(m.full_homings);
+        if homings_before.is_some_and(|b| m.full_homings > b) {
             self.mark = None;
+            self.homed_in_alarm = in_alarm.then_some(m.interruptions);
+        } else if !in_alarm {
+            self.homed_in_alarm = None;
         }
+        let alarms_before = self.alarms_seen.replace(m.position_alarms.count);
         if alarms_before.is_some_and(|b| m.position_alarms.count > b) {
             if let Some(code) = m.position_alarms.last {
+                self.mark = Some(code);
+            }
+        }
+        if in_alarm && self.homed_in_alarm != Some(m.interruptions) {
+            if let Some(code) = m.alarm.as_ref().map(|a| a.code).filter(|c| loses_position(*c)) {
                 self.mark = Some(code);
             }
         }
