@@ -116,7 +116,8 @@ When rules conflict: safety, then correctness, then simplicity, then speed.
   home from the start.
 - **Composition; Law of Demeter.** Join small parts. Ask an object, do not reach in.
 - **Fail fast.** Parse input once, at the edge, into types that cannot hold a wrong
-  state. Give mm and inch, work and machine position their own types in new code.
+  state. Give work and machine position their own types in new code. Lengths are
+  always in mm.
 - **Errors are values.** Never turn one into a default or nothing (`.ok()`,
   `unwrap_or_default()`, `let _ =`) without a comment that says why it is safe. A
   missing file may mean defaults; a broken file is an error the person sees.
@@ -199,4 +200,4 @@ does not depend on it. Ask when:
 - the next step touches the real machine, commits, pushes, publishes or flashes
   firmware without the owner's go-ahead in this session.
 
-Decide the rest yourself and note it in one line. Never commit secrets or `.mcp.json`.
+Decide the rest yourself and note it in one line. Never commit secrets.

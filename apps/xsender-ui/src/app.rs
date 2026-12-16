@@ -102,6 +102,11 @@ impl Tab {
     }
 }
 
+/// Why the position of the machine cannot be used, and the way out (hazard H34).
+const REPORTS_INCHES: &str = "The machine reports in inches. Type $13=0 in the console first.";
+/// `$13` changed and the board has not told its position again (hazard H34).
+const UNITS_CHANGED: &str = "The positions are not known in mm yet, so the machine will not move. Type $# in the console when it rests.";
+
 /// Pages of the Tools tab.
 pub const TOOL_PAGES: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
 /// Short labels of the Tools pages in their segmented switch (same order),
@@ -344,8 +349,6 @@ pub struct App {
     /// When the probe preview started its loop (window time), or `None` when
     /// it rests on the numbered steps.
     probe_play_from: Option<f64>,
-    /// A `set_position` waiting for the controller's units.
-    set_pos_pending: Option<control::PendingSetPos>,
     /// This frame's xsender settings (see `cfg`).
     frame_cfg: Arc<Value>,
     /// Until when a text box counts as just used: plain and Shift letter
@@ -549,7 +552,6 @@ impl App {
             frame_machine: None,
             probe_corner_synced: false,
             probe_play_from: Some(0.0),
-            set_pos_pending: None,
             frame_cfg: Arc::new(Value::Null),
             typed_until: None,
             typed_told: None,
@@ -704,7 +706,6 @@ impl eframe::App for App {
         self.track_accessories(&machine);
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
-        self.track_set_position(&ctx, &machine);
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);
@@ -875,7 +876,7 @@ impl App {
             });
             ui.separator();
             let Some(m) = m.as_ref() else {
-                let text = if daemon_down { "Waiting for the xsender daemon…" } else { "Starting…" };
+                let text = if self.daemon_ended() { "Not connected" } else if daemon_down { "Waiting for the xsender daemon…" } else { "Starting…" };
                 ui.label(RichText::new(text).color(T.dim));
                 return;
             };

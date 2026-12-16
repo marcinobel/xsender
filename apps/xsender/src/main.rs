@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 use xsender_core::rpc::{self, Client};
-use xsender_core::service::{catalog, Origin, Service};
+use xsender_core::service::{catalog, is_stop, Origin, Service};
 use xsender_core::Controller;
 
 #[derive(Parser)]
@@ -137,6 +137,49 @@ async fn client(origin: Origin) -> Result<Client> {
     rpc::connect_or_spawn(&exe, origin).await
 }
 
+/// The client for one operation. A stop starts no daemon: a new one has no link
+/// to the machine, so its answer would mean nothing.
+async fn client_for(op: &str) -> Result<Client> {
+    if !is_stop(op) {
+        return client(Origin::Cli).await;
+    }
+    Client::connect(&rpc::socket_path(), Origin::Cli).await.context("xsender is not running, so nothing was sent to the machine; if it moves or its spindle turns, use its emergency button")
+}
+
+/// Whether the starter of this process told it to ignore the hang-up signal, as
+/// `nohup` does. A handler of ours would undo that.
+fn hangup_is_ignored() -> bool {
+    const SIG_IGN: usize = 1;
+    unsafe extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    let hup = tokio::signal::unix::SignalKind::hangup().as_raw_value();
+    // SAFETY: `signal` is the C library's own, with its real signature (a handler
+    // is a pointer). Both calls only read and put back how this one signal is
+    // handled, before any handler of ours is set.
+    unsafe {
+        let before = signal(hup, SIG_IGN);
+        if before != SIG_IGN {
+            signal(hup, before);
+        }
+        before == SIG_IGN
+    }
+}
+
+/// Waits until somebody asks this process to end: Ctrl+C, a normal `kill`, or a
+/// terminal that closes.
+async fn asked_to_end(mind_hangup: bool) -> Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut hup = if mind_hangup { Some(signal(SignalKind::hangup())?) } else { None };
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+        _ = async { match &mut hup { Some(h) => h.recv().await, None => std::future::pending().await } } => {}
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
@@ -150,6 +193,7 @@ async fn run() -> Result<()> {
     match cli.cmd {
         Cmd::Daemon { socket, connect, firmware } => {
             tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
+            let mind_hangup = !hangup_is_ignored();
             let svc = Service::new(Controller::spawn());
             let path = socket.unwrap_or_else(rpc::socket_path);
             eprintln!("xsender daemon listening on {}", path.display());
@@ -177,12 +221,24 @@ async fn run() -> Result<()> {
                     let _ = s2.call("connect", json!({}), Origin::Cli).await;
                 });
             }
-            tokio::select! {
-                r = rpc::serve(svc, &path) => r?,
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            let _ = std::fs::remove_file(&path);
-            Ok(())
+            // Clients are served until the machine is at rest, so a stop from
+            // the window still gets through.
+            let served = tokio::select! {
+                r = rpc::serve(svc.clone(), &path) => r,
+                r = async {
+                    asked_to_end(mind_hangup).await?;
+                    // `eprintln!` panics when the terminal is gone, and then the
+                    // machine would run on. The message may get lost, the stop not.
+                    let _ = writeln!(std::io::stderr(), "xsender ends; a machine that moves is stopped first");
+                    svc.controller().disconnect().await
+                } => {
+                    let _ = std::fs::remove_file(&path);
+                    return r;
+                }
+            };
+            // The socket failed, so no stop can come in any more.
+            svc.controller().disconnect().await?;
+            served
         }
         Cmd::Mcp => {
             let exe = std::env::current_exe()?;
@@ -210,7 +266,7 @@ async fn run() -> Result<()> {
                 None => json!({}),
             };
             refuse_reserved(&op)?;
-            let c = client(Origin::Cli).await?;
+            let c = client_for(&op).await?;
             print(&c.call(&op, a).await?, cli.compact);
             Ok(())
         }
@@ -283,7 +339,7 @@ async fn run() -> Result<()> {
             }
             refuse_reserved(&op)?;
             let a = kv_args(rest)?;
-            let c = client(Origin::Cli).await?;
+            let c = client_for(&op).await?;
             print(&c.call(&op, a).await?, cli.compact);
             Ok(())
         }

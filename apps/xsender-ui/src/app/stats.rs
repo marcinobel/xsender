@@ -115,7 +115,6 @@ impl App {
                 row(ui, "Hard limits", yes(&m["hard_limits"]));
                 row(ui, "Homing", yes(&m["homing"]));
                 row(ui, "Home corner", m["home_corner"].as_str().unwrap_or("").to_string());
-                row(ui, "Reports in inches", yes(&m["report_inches"]));
             });
         }
     }

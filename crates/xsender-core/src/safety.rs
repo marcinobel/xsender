@@ -74,7 +74,19 @@ pub struct Preflight {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ZeroTracker {
     pub zeroed_since_home: [bool; 3],
+    /// The link broke in a job, and the machine was not homed since.
     pub connection_lost_during_job: bool,
+}
+
+impl ZeroTracker {
+    /// A new link: what was zeroed is not known, a lost link is not forgotten.
+    pub fn linked_again(&mut self) {
+        self.zeroed_since_home = [false; 3];
+    }
+    /// All axes are homed.
+    pub fn homed(&mut self) {
+        *self = ZeroTracker::default();
+    }
 }
 
 pub fn preflight(info: &FileInfo, st: &MachineState, policy: &MachinePolicy, zeros: &ZeroTracker) -> Preflight {
@@ -99,7 +111,9 @@ pub fn preflight(info: &FileInfo, st: &MachineState, policy: &MachinePolicy, zer
             warnings.push(issue("homing_disabled", "Homing is off ($22=0): xsender cannot check the job against machine travel."));
         }
     }
-    if zeros.connection_lost_during_job {
+    // Without homing switches, zeroing every axis again is all a person can do.
+    let found_again = !homing_enabled && zeros.zeroed_since_home == [true; 3];
+    if zeros.connection_lost_during_job && !found_again {
         warnings.push(issue("connection_lost", "The connection dropped during the last job. Re-home and check the work zero before running."));
     }
     let wco = st.status.wco;
@@ -209,10 +223,103 @@ pub enum Risk {
     Settings,
 }
 
+/// The first character that must not go out in a line, in words. The board takes
+/// `!`, `~`, control characters and every byte above 0x7E out of any line and
+/// acts on them at once, and a line break starts a second line that nobody checked.
+pub fn hidden_command(line: &str) -> Option<String> {
+    let bad = line.trim().chars().find(|c| matches!(c, '!' | '~') || !(' '..='~').contains(c) && *c != '\t')?;
+    Some(if matches!(bad, '\n' | '\r') { "a line break".into() } else { format!("the character {bad:?}") })
+}
+
+/// Refuses a program with a [`hidden_command`] in a line from `start` (1-based) on.
+pub fn check_program_text(lines: &[String], start: usize) -> anyhow::Result<()> {
+    for (i, raw) in lines.iter().enumerate().skip(start - 1) {
+        if let Some(bad) = hidden_command(&xsender_gcode::clean_line(raw)) {
+            anyhow::bail!("the job did not start, because {bad} in line {} would act as a command of its own; remove it", i + 1);
+        }
+    }
+    Ok(())
+}
+
+/// The line as the board reads it: capital letters, no spaces, no `/`, no
+/// comments. A comment ends at the first `)`, whatever came before it.
+pub fn board_text(line: &str) -> String {
+    let mut out = String::new();
+    let mut comment = None;
+    for c in line.trim().chars() {
+        match comment {
+            Some('(') if c == ')' => comment = None,
+            Some(_) => {}
+            None if matches!(c, '(' | ';') => comment = Some(c),
+            None if c.is_whitespace() || c == '/' => {}
+            None => out.push(c.to_ascii_uppercase()),
+        }
+    }
+    out
+}
+
+/// `$13`: the board reports in inches.
+pub const REPORT_INCHES: u32 = 13;
+
+/// The positions and speeds in the reports of this board are inches (`$13`
+/// is on), so they must not be used as mm.
+pub fn reports_inches(st: &MachineState) -> bool {
+    st.setting_f64(REPORT_INCHES).is_some_and(|v| v != 0.0)
+}
+
+/// No sign that the positions of this state are anything but mm.
+pub fn positions_in_mm(st: &MachineState) -> bool {
+    !reports_inches(st) && !st.units_changed
+}
+
+/// Number and value of a setting line such as `$13=0`. Boards read the number
+/// as a decimal, so `$013=0` is the same setting.
+fn setting_written(text: &str) -> Option<(u32, &str)> {
+    let (number, value) = text.strip_prefix('$')?.split_once('=')?;
+    number.parse::<f64>().ok().map(|n| (n as u32, value))
+}
+
+/// The line can change how the board reports: `$13=` or `$RST=`.
+pub fn changes_reports(line: &str) -> bool {
+    let text = board_text(line);
+    text.starts_with("$RST=") || setting_written(&text).is_some_and(|(number, _)| number == REPORT_INCHES)
+}
+
+/// The line has a length or a feed and leaves their units to the mode of the board.
+pub fn needs_units(line: &str) -> bool {
+    let text = board_text(line);
+    let code = if text.starts_with('$') { text.strip_prefix("$J=").unwrap_or("") } else { &text };
+    // Only the letter counts: grblHAL also takes a parameter as the value (`X#5221`).
+    code.contains(['X', 'Y', 'Z', 'I', 'J', 'K', 'R', 'F']) && !xsender_gcode::parse_line(code).has_code('G', 21.0)
+}
+
+/// The line would switch the board to inches: G20, also in a jog or a start
+/// line (`$N0=`), or reports in inches (`$13`).
+pub fn asks_for_inches(line: &str) -> bool {
+    let text = board_text(line);
+    if let Some((REPORT_INCHES, value)) = setting_written(&text) {
+        return value.parse::<f64>() != Ok(0.0);
+    }
+    let code = if text.starts_with('$') { text.split_once('=').map_or("", |(_, code)| code) } else { &text };
+    xsender_gcode::parse_line(code).has_code('G', 20.0)
+}
+
+/// Lines of older work that may still go out after a stop: questions and
+/// settings. Anything else could move, unlock or wake the machine.
+pub fn is_question_or_setting(line: &str) -> bool {
+    let l = board_text(line);
+    let Some(rest) = l.strip_prefix('$') else { return false };
+    matches!(rest, "" | "$" | "#" | "G" | "I" | "I+") || rest.starts_with(|c: char| c.is_ascii_digit() || c == 'E' || c == 'N') || rest.starts_with("RST=")
+}
+
 pub fn classify_line(line: &str) -> Risk {
-    let l = line.trim().to_ascii_uppercase();
+    let l = board_text(line);
+    if l == "~" {
+        return Risk::Motion;
+    }
     if l.starts_with('$') {
-        if l.starts_with("$H") || l.starts_with("$J=") {
+        // `$TPW` probes the tool, `$F=` runs a file from the card (grblHAL).
+        if (l.starts_with("$H") && !l.starts_with("$HELP")) || ["$J=", "$TP", "$F="].iter().any(|m| l.starts_with(m)) {
             return Risk::Motion;
         }
         if l.starts_with("$RST") || l.contains('=') && l[1..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
@@ -262,6 +369,18 @@ mod tests {
         assert_eq!(l.max, [0.0; 3]);
     }
 
+    /// A machine without homing switches can only be zeroed again by hand.
+    #[test]
+    fn the_lost_link_warning_ends_without_homing_once_all_axes_are_zeroed() {
+        let warned = |homing: &str, zeroed: [bool; 3]| {
+            let mut st = machine(false);
+            st.settings.insert(22, homing.into());
+            let zeros = ZeroTracker { zeroed_since_home: zeroed, connection_lost_during_job: true };
+            preflight(&info("G0 X1\n"), &st, &MachinePolicy::default(), &zeros).warnings.iter().any(|w| w.id == "connection_lost")
+        };
+        assert_eq!([warned("0", [true, true, false]), warned("0", [true; 3]), warned("1", [true; 3])], [true, false, true]);
+    }
+
     #[test]
     fn blocks_out_of_bounds() {
         let mut st = machine(true);
@@ -308,5 +427,37 @@ mod tests {
         assert_eq!(classify_line("$X"), Risk::Safe);
         assert_eq!(classify_line("G21"), Risk::Safe);
         assert_eq!(classify_line("M5"), Risk::Safe);
+    }
+
+    /// What the board makes of the line counts: it drops spaces and `/`, and ends
+    /// a comment at the first `)`.
+    #[test]
+    fn classify_reads_a_line_as_the_board_does() {
+        for (line, risk) in [
+            ("(a(b)G1X50F100(", Risk::Motion),
+            ("/$H", Risk::Motion),
+            ("(x)$H", Risk::Motion),
+            ("$ H", Risk::Motion),
+            ("$ J = G91 X1 F100", Risk::Motion),
+            ("/ G 0 X1", Risk::Motion),
+            ("$TPW", Risk::Motion),
+            ("$F=part.nc", Risk::Motion),
+            ("/$130=900", Risk::Settings),
+            ("(G0 X1)", Risk::Safe),
+            ("; G0 X1", Risk::Safe),
+            ("$ $", Risk::Safe),
+        ] {
+            assert_eq!(classify_line(line), risk, "{line}");
+        }
+    }
+
+    #[test]
+    fn only_questions_and_settings_go_out_after_a_stop() {
+        for l in ["$$", "$#", "$G", "$I", "$110=500", "$RST=$", "$ES"] {
+            assert!(is_question_or_setting(l), "{l}");
+        }
+        for l in ["$H", "$ H", "$ J=G91X1F100", "$TPW", "$F=part.nc", "$X", "$C", "$SLP", "G0 X1", "M5"] {
+            assert!(!is_question_or_setting(l), "{l}");
+        }
     }
 }

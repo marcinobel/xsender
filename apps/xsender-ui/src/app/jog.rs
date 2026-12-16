@@ -10,9 +10,8 @@ use egui::{pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, V
 use serde_json::json;
 use xsender_core::state::{ConnState, MachineState};
 
-/// Step ladders in display units: mm, and inch.
+/// Step ladder in mm.
 const STEPS_MM: [f64; 7] = [0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0];
-const STEPS_IN: [f64; 7] = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0];
 /// Steps this long (mm) or longer are painted in the warn colour.
 const BIG_STEP_MM: f64 = 10.0;
 /// Width of the label column in the jog and override rows.
@@ -92,17 +91,6 @@ fn y_port_key(k: &Key) -> Key {
     Key { dirs: [k.dirs[0], 0.0, k.dirs[2], k.dirs[1]], face }
 }
 
-/// Decimals of the jog feed field: whole mm/min, tenths of in/min.
-fn feed_decimals(inch: bool) -> usize {
-    if inch { 1 } else { 0 }
-}
-
-/// `v` rounded to `dec` decimals.
-fn round_to(v: f64, dec: usize) -> f64 {
-    let k = 10f64.powi(dec as i32);
-    (v * k).round() / k
-}
-
 /// A row's name in the fixed label column, as tall as the row's controls
 /// (`h`) and centred on them, so it sits level with the chips or fields.
 fn row_label(ui: &mut Ui, text: &str, h: f32) {
@@ -145,15 +133,11 @@ impl App {
                 }
             });
         });
-        let inch = self.inch();
-        let unit = self.unit();
-        let u = if inch { "in" } else { "mm" };
-        let ladder = if inch { STEPS_IN } else { STEPS_MM };
         // Shop floor drops the finest step, so a ladder of glove-sized
         // steps stays on one row (VD-13); Custom still takes any value.
-        let ladder = if theme::density() == Density::ShopFloor { &ladder[1..] } else { &ladder[..] };
+        let ladder = if theme::density() == Density::ShopFloor { &STEPS_MM[1..] } else { &STEPS_MM[..] };
         for (label, is_z) in [("XY", false), ("Z", true)] {
-            self.step_ladder(ui, label, is_z, ladder, unit, u);
+            self.step_ladder(ui, label, is_z, ladder);
         }
         let jog = gate::can_jog(m);
         if !jog.allowed() {
@@ -166,24 +150,21 @@ impl App {
             row_label(ui, "Custom", ui.spacing().interact_size.y);
             for (name, is_z) in [("XY step", false), ("Z step", true)] {
                 let v = if is_z { &mut self.z_step } else { &mut self.step };
-                let mut d = *v / unit;
-                let r = ui.add(egui::DragValue::new(&mut d).range(0.001..=1000.0).speed(0.0).max_decimals(3).suffix(format!(" {u}")));
+                let mut d = *v;
+                let r = ui.add(egui::DragValue::new(&mut d).range(0.001..=1000.0).speed(0.0).max_decimals(3).suffix(" mm"));
                 r.widget_info(|| egui::WidgetInfo::slider(true, d, format!("Custom {name}")));
                 if r.changed() {
-                    *v = d * unit;
+                    *v = d;
                 }
             }
         });
         ui.horizontal_wrapped(|ui| {
             row_label(ui, "Feed", ui.spacing().interact_size.y);
-            // Whole mm/min, or tenths of in/min: a converted value never
-            // shows a long tail of decimals.
-            let dec = feed_decimals(inch);
-            let mut f = round_to(self.jog_feed / unit, dec);
-            let r = ui.add(egui::DragValue::new(&mut f).range(0.4..=10000.0).speed(0.0).max_decimals(dec).suffix(format!(" {u}/min")));
+            let mut f = self.jog_feed.round();
+            let r = ui.add(egui::DragValue::new(&mut f).range(0.4..=10000.0).speed(0.0).max_decimals(0).suffix(" mm/min"));
             r.widget_info(|| egui::WidgetInfo::slider(true, f, "Jog feed"));
             if r.changed() {
-                self.jog_feed = round_to(f, dec) * unit;
+                self.jog_feed = f.round();
             }
             if has_a {
                 ui.label(RichText::new("A").text_style(egui::TextStyle::Small).color(T.dim));
@@ -204,10 +185,10 @@ impl App {
     /// wide, so a gloved finger cannot pick 50 for 5). The long steps move
     /// to a second row, under the short ones, when the row has no room for
     /// them; a row that still does not fit wraps at the ladder's indent.
-    fn step_ladder(&mut self, ui: &mut Ui, label: &str, is_z: bool, ladder: &[f64], unit: f64, u: &str) {
+    fn step_ladder(&mut self, ui: &mut Ui, label: &str, is_z: bool, ladder: &[f64]) {
         let h = metrics::current().small_h;
         let gap = metrics::current().step_gap;
-        let (short_steps, long_steps): (Vec<f64>, Vec<f64>) = ladder.iter().partition(|v| **v * unit < BIG_STEP_MM);
+        let (short_steps, long_steps): (Vec<f64>, Vec<f64>) = ladder.iter().partition(|v| **v < BIG_STEP_MM);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.spacing_mut().button_padding.x = space::XS;
@@ -217,30 +198,29 @@ impl App {
             ui.horizontal(|ui| {
                 row_label_w(ui, label, h, LADDER_LABEL_W);
                 ui.horizontal_wrapped(|ui| {
-                    self.step_buttons(ui, label, is_z, &short_steps, unit, u);
+                    self.step_buttons(ui, label, is_z, &short_steps);
                     if one_row {
                         ui.add_space(space::M - gap);
-                        self.step_buttons(ui, label, is_z, &long_steps, unit, u);
+                        self.step_buttons(ui, label, is_z, &long_steps);
                     }
                 });
             });
             if !one_row {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
-                    ui.horizontal_wrapped(|ui| self.step_buttons(ui, label, is_z, &long_steps, unit, u));
+                    ui.horizontal_wrapped(|ui| self.step_buttons(ui, label, is_z, &long_steps));
                 });
             }
         });
     }
 
-    fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64], unit: f64, u: &str) {
+    fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64]) {
         let cur = if is_z { self.z_step } else { self.step };
-        for &v in steps {
-            let mm = v * unit;
+        for &mm in steps {
             let on = (cur - mm).abs() < SAME * mm.max(1.0);
             let color = if mm >= BIG_STEP_MM { T.warn } else { T.dim };
-            let r = ui_kit::step_choice(ui, on, &short(v), color, vec2(step_chip_w(ui, v), metrics::current().small_h));
-            let name = format!("{label} step {} {u}", short(v));
+            let r = ui_kit::step_choice(ui, on, &short(mm), color, vec2(step_chip_w(ui, mm), metrics::current().small_h));
+            let name = format!("{label} step {} mm", short(mm));
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
             let tip = if mm >= BIG_STEP_MM { format!("{name} – a long move; check the path is clear") } else { name.clone() };
             if ui_kit::tip(r, tip).clicked() {
@@ -347,14 +327,12 @@ impl App {
 
     /// "X+ 5.0 mm at 3000 mm/min".
     fn jog_tip(&self, dirs: [f64; 4]) -> String {
-        let unit = self.unit();
-        let u = if unit == 1.0 { "mm" } else { "in" };
         let what = Self::dir_text(dirs);
         if dirs[3] != 0.0 {
-            return format!("{what} {:.1}° at {:.0} {u}/min", self.step_a, self.jog_feed / unit);
+            return format!("{what} {:.1}° at {:.0} mm/min", self.step_a, self.jog_feed);
         }
         let step = if dirs[2] != 0.0 { self.z_step } else { self.step };
-        format!("{what} {} {u} at {:.0} {u}/min", short(step / unit), self.jog_feed / unit)
+        format!("{what} {} mm at {:.0} mm/min", short(step), self.jog_feed)
     }
 
     /// The centre key: Stop jog, a red outline, live only while jogging.

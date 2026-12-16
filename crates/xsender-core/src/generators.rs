@@ -262,6 +262,12 @@ impl Corner {
     }
 }
 
+/// The G54..G59 offset that makes machine position `machine` read `work`,
+/// when the board also adds `shift` (its G92 offset plus tool length offset).
+pub fn wcs_offset(machine: f64, work: f64, shift: f64) -> f64 {
+    machine - work - shift
+}
+
 /// One step of a probing routine.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProbeStep {
@@ -280,7 +286,8 @@ pub enum ProbeStep {
 pub fn probe_steps(kind: ProbeKind, corner: Corner, c: &ProbeConfig) -> Vec<ProbeStep> {
     use crate::config::PlateKind;
     use ProbeStep::*;
-    let mut s = vec![Send("G91 G21".into())];
+    // G94: with G93 the feed would be a time, and the touch far too fast.
+    let mut s = vec![Send("G91 G21".into()), Send("G94".into())];
     // A 3D probe touches the stock itself: its tip is the "bit" and there is
     // no plate to subtract.
     let (r, z_top, wall) = match c.plate {

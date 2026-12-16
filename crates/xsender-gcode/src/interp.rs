@@ -30,13 +30,6 @@ pub enum Plane {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Units {
-    Mm,
-    Inch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub enum SpindleDir {
     Off,
     Cw,
@@ -48,7 +41,6 @@ pub enum SpindleDir {
 pub struct Modal {
     pub motion: Motion,
     pub plane: Plane,
-    pub units: Units,
     pub absolute: bool,
     pub arc_absolute: bool,
     pub inverse_time: bool,
@@ -68,7 +60,6 @@ impl Default for Modal {
         Modal {
             motion: Motion::Rapid,
             plane: Plane::XY,
-            units: Units::Mm,
             absolute: true,
             arc_absolute: false,
             inverse_time: false,
@@ -88,13 +79,12 @@ impl Modal {
     pub fn to_gcode(&self) -> Vec<String> {
         let mut v = vec![];
         v.push(format!("G{}", 53 + self.wcs as u32));
-        v.push(match self.units { Units::Mm => "G21".into(), Units::Inch => "G20".into() });
+        v.push("G21".into());
         v.push(match self.plane { Plane::XY => "G17".into(), Plane::ZX => "G18".into(), Plane::YZ => "G19".into() });
         v.push(if self.absolute { "G90".into() } else { "G91".into() });
         v.push(if self.inverse_time { "G93".into() } else { "G94".into() });
         if self.feed > 0.0 {
-            let f = match self.units { Units::Mm => self.feed, Units::Inch => self.feed / 25.4 };
-            v.push(format!("F{}", fmt_num(f)));
+            v.push(format!("F{}", fmt_num(self.feed)));
         }
         v
     }
@@ -187,7 +177,9 @@ pub struct FileInfo {
     pub estimated_seconds: f64,
     pub cut_distance_mm: f64,
     pub rapid_distance_mm: f64,
-    pub units: Option<Units>,
+    /// First line (1-based) that asks for inches (G20). Lengths are read as mm,
+    /// so the other numbers here are wrong then: do not run the program.
+    pub inches_at: Option<usize>,
     pub tools: Vec<u32>,
     /// 1-based lines that hold M6.
     pub tool_changes: Vec<usize>,
@@ -263,15 +255,9 @@ pub struct Effect {
     pub seconds: f64,
 }
 
-const MM_PER_INCH: f64 = 25.4;
-
 impl Interpreter {
     pub fn new(rapid_rate: f64) -> Self {
         Interpreter { modal: Modal::default(), pos: [0.0; 3], g92: [0.0; 3], rapid_rate, a: 0.0 }
-    }
-
-    fn to_mm(&self, v: f64) -> f64 {
-        match self.modal.units { Units::Mm => v, Units::Inch => v * MM_PER_INCH }
     }
 
     /// Work position including the G92 shift (what the visualizer shows).
@@ -293,7 +279,7 @@ impl Interpreter {
         // Feed / speed / tool first (order within a block does not matter in RS274).
         for w in &b.words {
             match w.letter {
-                'F' => self.modal.feed = self.to_mm(w.value),
+                'F' => self.modal.feed = w.value,
                 'S' => self.modal.speed = w.value,
                 'T' => t_seen = Some(w.value as u32),
                 _ => {}
@@ -316,8 +302,6 @@ impl Interpreter {
                         170 => self.modal.plane = Plane::XY,
                         180 => self.modal.plane = Plane::ZX,
                         190 => self.modal.plane = Plane::YZ,
-                        200 => self.modal.units = Units::Inch,
-                        210 => self.modal.units = Units::Mm,
                         900 => self.modal.absolute = true,
                         910 => self.modal.absolute = false,
                         901 => self.modal.arc_absolute = true,
@@ -339,6 +323,8 @@ impl Interpreter {
                         920 => { g92_set = true; non_modal = Some(92.0) }
                         921 | 922 => self.g92 = [0.0; 3],
                         923 => {}
+                        // mm is the only unit; `FileInfo::inches_at` reports G20.
+                        200 | 210 => {}
                         // Accepted but without effect on the toolpath.
                         400 | 430 | 431 | 491 | 610 | 640 | 980 | 990 | 330 | 760 | 811 | 820 | 830 | 730 => {}
                         591..=593 => {}
@@ -382,7 +368,7 @@ impl Interpreter {
                     let cur = self.pos;
                     for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
                         if let Some(v) = ax(b, *l) {
-                            self.g92[i] = self.to_mm(v) - cur[i];
+                            self.g92[i] = v - cur[i];
                         }
                     }
                 }
@@ -393,7 +379,7 @@ impl Interpreter {
                         let mut p = self.work_pos();
                         for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
                             if let Some(v) = ax(b, *l) {
-                                p[i] = if self.modal.absolute { self.to_mm(v) } else { p[i] + self.to_mm(v) };
+                                p[i] = if self.modal.absolute { v } else { p[i] + v };
                             }
                         }
                         eff.gsender_point = Some(p);
@@ -417,8 +403,7 @@ impl Interpreter {
         let mut target = start;
         for (i, l) in ['X', 'Y', 'Z'].iter().enumerate() {
             if let Some(v) = ax(b, *l) {
-                let mm = self.to_mm(v);
-                target[i] = if self.modal.absolute { mm - self.g92[i] } else { start[i] + mm };
+                target[i] = if self.modal.absolute { v - self.g92[i] } else { start[i] + v };
             }
         }
         let g = self.g92;
@@ -448,11 +433,11 @@ impl Interpreter {
                 };
                 let off_letters = ['I', 'J', 'K'];
                 let center = if let Some(r) = b.get('R') {
-                    arc_center_from_r(start, target, self.to_mm(r), cw, a0, a1)
+                    arc_center_from_r(start, target, r, cw, a0, a1)
                 } else {
                     let mut c = start;
                     for &ai in &[a0, a1] {
-                        let o = b.get(off_letters[ai]).map(|v| self.to_mm(v));
+                        let o = b.get(off_letters[ai]);
                         if self.modal.arc_absolute {
                             if let Some(o) = o { c[ai] = o - self.g92[ai]; }
                         } else {
@@ -566,7 +551,7 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
         estimated_seconds: 0.0,
         cut_distance_mm: 0.0,
         rapid_distance_mm: 0.0,
-        units: None,
+        inches_at: None,
         tools: vec![],
         tool_changes: vec![],
         spindle_range: None,
@@ -601,9 +586,8 @@ pub fn analyze(text: &str, opts: &AnalyzeOptions) -> Analysis {
             continue;
         }
         info.command_lines += 1;
-        if info.units.is_none() {
-            if b.has_code('G', 20.0) { info.units = Some(Units::Inch); }
-            if b.has_code('G', 21.0) { info.units = Some(Units::Mm); }
+        if info.inches_at.is_none() && b.has_code('G', 20.0) {
+            info.inches_at = Some(idx + 1);
         }
         if let Some(s) = b.get('S') {
             info.spindle_range = Some(match info.spindle_range { None => (s, s), Some((a, c)) => (a.min(s), c.max(s)) });
@@ -724,10 +708,9 @@ mod tests {
     }
 
     #[test]
-    fn inches_convert() {
-        let a = run("G20\nG1 X1 F10\n");
-        assert_eq!(a.info.bounds.unwrap().max[0], 25.4);
-        assert_eq!(a.info.units, Some(Units::Inch));
+    fn the_first_line_in_inches_is_named() {
+        assert_eq!(run("G21\nG0 X1\nG20\nG20\n").info.inches_at, Some(3));
+        assert_eq!(run("G21\nG2 X1 I1 F10 (G20)\n").info.inches_at, None);
     }
 
     #[test]
@@ -771,12 +754,11 @@ mod tests {
 
     #[test]
     fn state_before_line_works() {
-        let lines = split_lines("G20\nG91\nG1 X1 F10\nM3 S1000\nG1 X1\n");
+        let lines = split_lines("G21\nG91\nG1 X1 F10\nM3 S1000\nG1 X1\n");
         let (m, p) = state_before_line(&lines, 5);
-        assert_eq!(m.units, Units::Inch);
         assert!(!m.absolute);
         assert_eq!(m.spindle, SpindleDir::Cw);
-        assert!((p[0] - 25.4).abs() < 1e-9);
+        assert!((p[0] - 1.0).abs() < 1e-9);
     }
 }
 

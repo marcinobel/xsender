@@ -131,76 +131,11 @@ pub(super) struct PendingUndo {
     pub zero: ZeroUndo,
 }
 
-/// Slot prefix for the controller's parser state, asked for right before
-/// a `set_position`; each request has its own slot (`UNITS_SLOT:n`), so a
-/// late answer to an earlier request is never read for a newer one.
-const UNITS_SLOT: &str = "set_position_units";
-/// Numbers the requests' slots.
-static UNITS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// How long a `set_position` waits for the controller's units.
-const UNITS_WAIT: Duration = Duration::from_secs(3);
-const MM_PER_INCH: f64 = 25.4;
-/// Said when the controller's units could not be read.
-pub(super) const UNITS_UNKNOWN: &str = "The controller did not report its units (G20 or G21), so the position was not changed. Try again.";
-/// Said when the machine went away while its units were asked for.
-pub(super) const SET_POS_OFFLINE: &str = "Not connected, so the position was not changed.";
-/// Said when a newer position change replaces one still waiting.
-pub(super) const SET_POS_REPLACED: &str = "The earlier position change was not sent: the newer one replaces it.";
 /// Why a typed A value is refused: the daemon's `set_position` knows only
 /// X, Y and Z.
 pub(super) const TYPED_A_OFF: &str = "A cannot be set to a typed value yet – use Set 0 for A";
 /// Why Z cannot be typed at a tool change.
 pub(super) const TYPED_Z_AT_TOOL_CHANGE: &str = "A typed Z does not count at a tool change – use Set 0 Z or the tool-change card";
-
-/// What a waiting `set_position` sets.
-pub(super) enum SetPos {
-    /// A typed DRO value: the row and its value in mm (degrees for A).
-    Typed { row: usize, value_mm: f64 },
-    /// Undo of a zero change or a probe.
-    Undo(ZeroUndo),
-}
-
-/// A `set_position` waiting for the controller's units. `G10 L20` reads its
-/// numbers in the controller's current units (G20 inches or G21 mm) while
-/// the window works in mm, and the last known parser state can be stale
-/// (an inch program switches units without a report), so the units are
-/// asked for (`$G`) right before the values are sent.
-pub(super) struct PendingSetPos {
-    what: SetPos,
-    asked: Instant,
-    /// Where this request's `$G` answer lands.
-    slot: String,
-}
-
-/// The units in a `$G` reply (`console_send`): `Some(true)` for G20
-/// (inches), `Some(false)` for G21 (mm), `None` when the reply holds no
-/// parser state.
-pub(super) fn reply_inch(reply: &Value) -> Option<bool> {
-    let lines = reply["reply"].as_array()?;
-    lines.iter().filter_map(Value::as_str).find_map(|l| {
-        let body = l.trim().strip_prefix('[')?.strip_suffix(']')?;
-        let words: Vec<&str> = body.strip_prefix("GC:").unwrap_or(body).split_whitespace().collect();
-        if words.contains(&"G20") {
-            Some(true)
-        } else if words.contains(&"G21") {
-            Some(false)
-        } else {
-            None
-        }
-    })
-}
-
-/// `set_position` arguments (mm) in the controller's units.
-pub(super) fn in_controller_units(mut args: Value, inch: bool) -> Value {
-    if inch && let Some(o) = args.as_object_mut() {
-        for v in o.values_mut() {
-            if let Some(mm) = v.as_f64() {
-                *v = json!((mm / MM_PER_INCH * 1e6).round() / 1e6);
-            }
-        }
-    }
-    args
-}
 
 /// Whether zero may change on every axis in `axes` ("" = X, Y and Z, as
 /// the daemon reads `zero` without axes); the first closed gate says why.
@@ -317,10 +252,9 @@ pub(super) fn control_blocks(job_active: bool, shop_floor: bool, narrow: bool) -
     v
 }
 
-/// A position for a toast: display units, the DRO's decimals and a real
-/// minus sign.
-fn fmt_pos(mm: f64, unit: f64, dec: usize) -> String {
-    format!("{:.*}", dec, mm / unit).replace('-', "−")
+/// A position (mm) for a toast: the DRO's decimals and a real minus sign.
+fn fmt_pos(mm: f64, dec: usize) -> String {
+    format!("{:.*}", dec, mm).replace('-', "−")
 }
 
 /// Reads a typed number: point or comma decimals, a typographic minus is a
@@ -463,7 +397,7 @@ fn and_list(items: &[&str]) -> String {
     }
 }
 
-/// The parsed Go to fields: each axis is a value (display units), empty, or
+/// The parsed Go to fields: each axis is a value (mm), empty, or
 /// not a number.
 fn goto_fields(vals: &[String; 3]) -> [Result<Option<f64>, ()>; 3] {
     std::array::from_fn(|i| parse_num(&vals[i]))
@@ -480,15 +414,6 @@ impl App {
     /// Merges `patch` into xsender settings; the answer refreshes the cached copy.
     pub(super) fn cfg_set(&self, patch: Value) {
         self.be.fetch("config", "config_set", json!({ "patch": patch }));
-    }
-
-    pub(super) fn inch(&self) -> bool {
-        self.cfg()["units"].as_str() == Some("inch")
-    }
-
-    /// mm per display unit.
-    pub(super) fn unit(&self) -> f64 {
-        if self.inch() { 25.4 } else { 1.0 }
     }
 
     pub(super) fn has_a(m: &MachineState) -> bool {
@@ -673,9 +598,8 @@ impl App {
             return;
         }
         let dec = self.cfg()["dro_decimals"].as_u64().unwrap_or(3).clamp(1, 4) as usize;
-        let unit = self.unit();
         let names: Vec<&str> = was.iter().map(|(i, _)| AXES[*i]).collect();
-        let olds: Vec<String> = was.iter().map(|(_, v)| fmt_pos(*v, unit, dec)).collect();
+        let olds: Vec<String> = was.iter().map(|(_, v)| fmt_pos(*v, dec)).collect();
         let zero = ZeroUndo::new(m, was.iter().map(|(i, _)| *i).collect(), Some(wco_new), true);
         let toast = ui_kit::UndoToast::new(format!("{} {what} (was {})", and_list(&names), olds.join(", ")));
         self.undo.push(PendingUndo { toast, zero });
@@ -716,7 +640,7 @@ impl App {
         if self.undo_refused(z, m) {
             return;
         }
-        self.request_set_position(SetPos::Undo(z.clone()));
+        self.be.call("set_position", z.restore_args(m));
     }
 
     /// Says why an undo may not run now, or returns false when it may.
@@ -731,62 +655,6 @@ impl App {
         };
         self.be.shared.lock().unwrap().toast(why, true);
         true
-    }
-
-    /// Asks the controller for its units, then sends `what` in them (see
-    /// `PendingSetPos`). A newer request replaces a waiting one, and says
-    /// so.
-    pub(super) fn request_set_position(&mut self, what: SetPos) {
-        let slot = format!("{UNITS_SLOT}:{}", UNITS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        if let Some(old) = self.set_pos_pending.take() {
-            let mut s = self.be.shared.lock().unwrap();
-            s.slots.remove(&old.slot);
-            s.toast(SET_POS_REPLACED, false);
-        }
-        self.set_pos_pending = Some(PendingSetPos { what, asked: Instant::now(), slot: slot.clone() });
-        self.be.fetch(&slot, "console_send", json!({ "line": "$G" }));
-    }
-
-    /// Sends a waiting `set_position` once the controller's units are in, in
-    /// those units, after checking again that it may still happen. Gives up
-    /// with a message when no units come back. Runs every frame.
-    pub(super) fn track_set_position(&mut self, ctx: &egui::Context, m: &Option<MachineState>) {
-        let Some((asked, slot)) = self.set_pos_pending.as_ref().map(|p| (p.asked, p.slot.clone())) else { return };
-        let reply = {
-            let mut s = self.be.shared.lock().unwrap();
-            let reply = s.slots.remove(&slot);
-            if reply.is_some() {
-                // Late answers to replaced requests are never read.
-                s.slots.retain(|k, _| !k.starts_with(UNITS_SLOT));
-            }
-            reply
-        };
-        let Some(reply) = reply else {
-            if asked.elapsed() >= UNITS_WAIT {
-                self.set_pos_pending = None;
-                self.be.shared.lock().unwrap().toast(UNITS_UNKNOWN, true);
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-            return;
-        };
-        let Some(p) = self.set_pos_pending.take() else { return };
-        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
-            self.be.shared.lock().unwrap().toast(SET_POS_OFFLINE, true);
-            return;
-        };
-        let Some(inch) = reply_inch(&reply) else {
-            self.be.shared.lock().unwrap().toast(UNITS_UNKNOWN, true);
-            return;
-        };
-        match p.what {
-            SetPos::Typed { row, value_mm } => self.send_typed_position(m, row, value_mm, inch),
-            SetPos::Undo(z) => {
-                if !self.undo_refused(&z, m) {
-                    self.be.call("set_position", in_controller_units(z.restore_args(m), inch));
-                }
-            }
-        }
     }
 
     pub(super) fn flash_rows(&mut self, rows: Vec<usize>) {
@@ -842,8 +710,7 @@ impl App {
         }
     }
 
-    /// Sets a typed DRO value (mm, degrees for A) through `set_position`
-    /// once the controller's units are known (see `PendingSetPos`).
+    /// Sets a typed DRO value in mm through `set_position`, with an undo offer.
     fn set_position_from_dro(&mut self, m: &MachineState, row: usize, value_mm: f64) {
         let g = self.typed_gate(m, AXES[row]);
         if !g.allowed() {
@@ -854,29 +721,13 @@ impl App {
             self.be.shared.lock().unwrap().toast(TYPED_A_OFF, true);
             return;
         }
-        self.request_set_position(SetPos::Typed { row, value_mm });
-    }
-
-    /// Sends a typed DRO value in the controller's units, with an undo
-    /// offer – checked again, as the machine may have changed while the
-    /// units were asked for.
-    fn send_typed_position(&mut self, m: &MachineState, row: usize, value_mm: f64, inch: bool) {
-        let g = self.typed_gate(m, AXES[row]);
-        if !g.allowed() {
-            self.be.shared.lock().unwrap().toast(g.reason(), true);
-            return;
-        }
         let mut a = json!({});
         a[AXES[row].to_lowercase()] = json!(value_mm);
-        // A is in degrees, whatever the units.
-        let a = if row < 3 { in_controller_units(a, inch) } else { a };
         self.offsets_changed_here();
         self.be.call("set_position", a);
-        if row < 3 {
-            let mut wco_new = m.status.wco;
-            wco_new[row] = m.status.mpos[row] - value_mm;
-            self.offer_position_undo(m, &[(row, m.status.wpos[row])], wco_new, "changed");
-        }
+        let mut wco_new = m.status.wco;
+        wco_new[row] = m.status.mpos[row] - value_mm;
+        self.offer_position_undo(m, &[(row, m.status.wpos[row])], wco_new, "changed");
         self.flash_rows(vec![row]);
     }
 
@@ -888,11 +739,10 @@ impl App {
         if f.iter().any(|v| v.is_err()) || f.iter().all(|v| matches!(v, Ok(None))) {
             return None;
         }
-        let unit = self.unit();
         let w = m.status.wpos;
         let target = std::array::from_fn(|i| match f[i] {
-            Ok(Some(v)) if self.goto_relative => w[i] + v * unit,
-            Ok(Some(v)) => v * unit,
+            Ok(Some(v)) if self.goto_relative => w[i] + v,
+            Ok(Some(v)) => v,
             _ => w[i],
         });
         // Go to lifts to the safe height before X and Y, like the daemon.
@@ -944,26 +794,25 @@ impl App {
         }
     }
 
-    /// "POSITION", units (mm | in), the Big DRO toggle, and the work offset
+    /// "POSITION", the Big DRO toggle, and the work offset
     /// picker whose options show each stored offset.
     fn position_header(&mut self, ui: &mut Ui, m: &MachineState) {
-        let inch = self.inch();
         let free = gate::machine_free(m);
         ui.horizontal(|ui| {
             section(ui, "Position");
             right_aligned(ui, "position_header", |ui| {
-                let mut u = inch;
-                if ui_kit::segmented(ui, &mut u, &[(false, "mm"), (true, "in")]) {
-                    self.cfg_set(json!({ "units": if u { "inch" } else { "mm" } }));
-                }
                 let r = ui_kit::choice(ui, self.big_dro, "Big DRO");
                 if ui_kit::tip(r, "Show the work position in large digits").clicked() {
                     self.big_dro = !self.big_dro;
                 }
             });
         });
+        if xsender_core::safety::reports_inches(m) {
+            ui.label(RichText::new("The machine reports in inches, so these positions are wrong and it will not move. Type $13=0 in the console.").color(T.warn));
+        } else if m.units_changed {
+            ui.label(RichText::new(super::UNITS_CHANGED).color(T.warn));
+        }
         let wcs = xsender_core::service::active_wcs(m).unwrap_or_else(|| "G54".into());
-        let unit = self.unit();
         ui.horizontal(|ui| {
             let combo = ui.add_enabled_ui(free.allowed(), |ui| {
                 egui::ComboBox::from_label("Work offset").selected_text(&wcs).width(WCS_COMBO_W).show_ui(ui, |ui| {
@@ -971,7 +820,7 @@ impl App {
                         // Each option shows where its zero is, when the
                         // controller has reported it ($#).
                         let text = match m.offsets.get(*n) {
-                            Some(o) => format!("{n}  X{:.1} Y{:.1} Z{:.1}", o[0] / unit, o[1] / unit, o[2] / unit),
+                            Some(o) => format!("{n}  X{:.1} Y{:.1} Z{:.1}", o[0], o[1], o[2]),
                             None => n.to_string(),
                         };
                         if ui_kit::menu_option(ui, wcs == *n, text).clicked() {
@@ -1062,7 +911,6 @@ impl App {
         let ax = AXES[i];
         let zero = self.zero_gate_now(m, ax);
         let typed = self.typed_gate(m, ax);
-        let unit = self.unit();
         let name = self.axis_label(m, i);
         let (w, mp, scale, sfx) = if i == 3 {
             let a = super::rotary::current_a(&cfg, m);
@@ -1071,7 +919,7 @@ impl App {
             // Y-port rotary: the Y motor's position is the angle.
             (m.status.wpos[1], m.status.mpos[1], 1.0, "°")
         } else {
-            (m.status.wpos[i], m.status.mpos[i], unit, if self.inch() { "in" } else { "mm" })
+            (m.status.wpos[i], m.status.mpos[i], 1.0, "mm")
         };
         // Behind the row: the flash after a zero or a typed value.
         let flash_at = ui.painter().add(egui::Shape::Noop);
@@ -1356,8 +1204,6 @@ impl App {
     /// Go to: three validated fields, a summary of the move, and Go – which
     /// waits for at least one value and no field that is not a number.
     fn goto_panel(&mut self, ui: &mut Ui, free: &Gate) {
-        let unit = self.unit();
-        let u = if self.inch() { "in" } else { "mm" };
         egui::Frame::new().fill(T.field).corner_radius(radius::MD).inner_margin(egui::Margin::same(space::S as i8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let fields = goto_fields(&self.goto_vals);
@@ -1388,7 +1234,7 @@ impl App {
             let how = if self.goto_relative { "relative to here" } else { "absolute" };
             // Two short lines, so the summary never wraps and moves Go.
             ui.label(RichText::new(format!("{arrow} {}", parts.join("  "))).monospace().color(T.text));
-            ui.label(RichText::new(format!("Work coordinates, {u}, {how}")).text_style(egui::TextStyle::Small).color(T.dim));
+            ui.label(RichText::new(format!("Work coordinates, mm, {how}")).text_style(egui::TextStyle::Small).color(T.dim));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.goto_relative, "Relative to here");
                 let any = fields.iter().any(|f| matches!(f, Ok(Some(_))));
@@ -1405,7 +1251,7 @@ impl App {
                     let mut a = json!({ "relative": self.goto_relative });
                     for (i, k) in ["x", "y", "z"].iter().enumerate() {
                         if let Ok(Some(v)) = fields[i] {
-                            a[*k] = json!(v * unit);
+                            a[*k] = json!(v);
                         }
                     }
                     self.be.call("goto", a);

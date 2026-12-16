@@ -109,16 +109,16 @@ async fn window_settings_round_trip_through_config_set() {
 async fn preferences_export_import_reset_and_backup_schedule() {
     let (sim, svc) = sim_service(None, false).await;
     // Preferences file round trip; machine safety rules are kept.
-    svc.call("config_set", json!({ "patch": { "units": "inch", "dro_decimals": 2 } }), Origin::Ui).await.unwrap();
+    svc.call("config_set", json!({ "patch": { "dro_decimals": 2 } }), Origin::Ui).await.unwrap();
     call(&svc, "policy_set", json!({ "policy": { "agent_confirm_motion": false, "require_homing": false, "block_out_of_bounds": true, "agent_max_jog_mm": 50.0, "approval_timeout_s": 60 } })).await;
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("prefs.toml").to_string_lossy().to_string();
     call(&svc, "config_export", json!({ "path": p })).await;
     let c = svc.call("config_reset", json!({}), Origin::Ui).await.unwrap();
-    assert_eq!((c["units"].clone(), c["dro_decimals"].clone()), (json!("mm"), json!(3)));
+    assert_eq!(c["dro_decimals"], json!(3));
     assert_eq!(call(&svc, "policy_get", json!({})).await["policy"]["agent_max_jog_mm"], json!(50.0), "safety rules survive a reset");
     let c = svc.call("config_import", json!({ "path": p }), Origin::Ui).await.unwrap();
-    assert_eq!((c["units"].clone(), c["dro_decimals"].clone()), (json!("inch"), json!(2)));
+    assert_eq!(c["dro_decimals"], json!(2));
     // Agents cannot change preferences files.
     assert!(svc.call("config_reset", json!({}), Origin::Agent).await.is_err());
 

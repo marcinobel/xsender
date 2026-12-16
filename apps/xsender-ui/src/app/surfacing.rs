@@ -22,9 +22,9 @@ const MAX_VALUE: f64 = 100_000.0;
 /// How a surfacing field is shown and checked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
-    /// A length in mm, shown in the display unit.
+    /// A length in mm.
     Length,
-    /// A feed in mm/min, shown in the display unit per minute.
+    /// A feed in mm/min.
     Feed,
     /// Spindle speed.
     Rpm,
@@ -66,9 +66,8 @@ impl SurfCheck {
 }
 
 /// Checks the surfacing values (mm, fraction for the stepover). `max_rpm`
-/// is the controller's $30 when known; `unit` names the display unit for
-/// the messages.
-pub fn check_surfacing(v: &Value, max_rpm: Option<f64>, unit: &str) -> SurfCheck {
+/// is the controller's $30 when known.
+pub fn check_surfacing(v: &Value, max_rpm: Option<f64>) -> SurfCheck {
     let mut c = SurfCheck::default();
     let get = |k: &str| v[k].as_f64().unwrap_or(0.0);
     for (k, _, kind) in FIELDS {
@@ -79,7 +78,7 @@ pub fn check_surfacing(v: &Value, max_rpm: Option<f64>, unit: &str) -> SurfCheck
             Kind::Percent if x * 100.0 < 1.0 => c.errors.push((k, "At least 1 %".into())),
             Kind::Percent if x > 1.0 => c.errors.push((k, "At most 100 % of the bit".into())),
             Kind::Percent => {}
-            _ if x < MIN_VALUE => c.errors.push((k, format!("At least {MIN_VALUE} {}", match kind { Kind::Feed => format!("{unit}/min"), Kind::Rpm => "rpm".into(), _ => unit.to_string() }))),
+            _ if x < MIN_VALUE => c.errors.push((k, format!("At least {MIN_VALUE} {}", match kind { Kind::Feed => "mm/min", Kind::Rpm => "rpm", _ => "mm" }))),
             _ => {}
         }
     }
@@ -94,23 +93,20 @@ pub fn check_surfacing(v: &Value, max_rpm: Option<f64>, unit: &str) -> SurfCheck
 
 impl App {
     pub(super) fn surfacing_panel(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let inch = self.inch();
-        let unit = self.unit();
-        let u = if inch { "in" } else { "mm" };
-        let check = check_surfacing(&self.surf, m.setting_f64(30), u);
+        let check = check_surfacing(&self.surf, m.setting_f64(30));
         section(ui, "Surfacing");
         ui_kit::help(ui, "Flattens the stock. Check the ghost in the 3D view, then make the program and run it.");
 
         section(ui, "Size and bit");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             for (k, label, kind) in &FIELDS[..6] {
-                self.surf_field(ui, k, label, *kind, unit, u, &check);
+                self.surf_field(ui, k, label, *kind, &check);
             }
         });
         section(ui, "Speeds");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             for (k, label, kind) in &FIELDS[6..] {
-                self.surf_field(ui, k, label, *kind, unit, u, &check);
+                self.surf_field(ui, k, label, *kind, &check);
             }
         });
         section(ui, "Path");
@@ -138,6 +134,9 @@ impl App {
             let mut here = self.surf["from_current"].as_bool().unwrap_or(false);
             if ui.checkbox(&mut here, "Start at the current position (not at work zero)").changed() {
                 self.surf["from_current"] = json!(here);
+            }
+            if here && xsender_core::safety::reports_inches(m) {
+                ui_kit::off_line(ui, "Start at the current position does not work", super::REPORTS_INCHES);
             }
         });
 
@@ -168,17 +167,16 @@ impl App {
         );
     }
 
-    /// One number field: value in display units, an error (blocks Make) or a
+    /// One number field: value in mm, an error (blocks Make) or a
     /// warning under it.
-    #[allow(clippy::too_many_arguments)]
-    fn surf_field(&mut self, ui: &mut egui::Ui, k: &str, label: &str, kind: Kind, unit: f64, u: &str, check: &SurfCheck) {
+    fn surf_field(&mut self, ui: &mut egui::Ui, k: &str, label: &str, kind: Kind, check: &SurfCheck) {
         let stored = self.surf[k].as_f64().unwrap_or(0.0);
         let (scale, suffix, speed, decimals) = match kind {
-            Kind::Length => (unit, format!(" {u}"), 0.05 / unit, if unit > 1.0 { 4 } else { 2 }),
-            Kind::Feed => (unit, format!(" {u}/min"), 10.0 / unit, if unit > 1.0 { 1 } else { 0 }),
-            Kind::Rpm => (1.0, " rpm".to_string(), 100.0, 0),
-            Kind::Percent => (0.01, " %".to_string(), 1.0, 0),
-            Kind::Seconds => (1.0, " s".to_string(), 0.1, 1),
+            Kind::Length => (1.0, " mm", 0.05, 2),
+            Kind::Feed => (1.0, " mm/min", 10.0, 0),
+            Kind::Rpm => (1.0, " rpm", 100.0, 0),
+            Kind::Percent => (0.01, " %", 1.0, 0),
+            Kind::Seconds => (1.0, " s", 0.1, 1),
         };
         let error = check.error(k);
         super::prefs::field_id(ui, label, |ui, l| {
@@ -249,7 +247,7 @@ mod tests {
 
     #[test]
     fn defaults_pass() {
-        assert_eq!(check_surfacing(&surf(), Some(24000.0), "mm"), SurfCheck::default());
+        assert_eq!(check_surfacing(&surf(), Some(24000.0)), SurfCheck::default());
     }
 
     #[test]
@@ -258,7 +256,7 @@ mod tests {
         v["stepdown"] = json!(0.0);
         v["stepover"] = json!(1.5);
         v["spindle_dwell"] = json!(0.0);
-        let c = check_surfacing(&v, None, "mm");
+        let c = check_surfacing(&v, None);
         assert_eq!(c.error("stepdown"), Some("At least 0.01 mm"));
         assert_eq!(c.error("stepover"), Some("At most 100 % of the bit"));
         assert_eq!(c.error("spindle_dwell"), None, "no wait is fine");
@@ -269,11 +267,11 @@ mod tests {
         let mut v = surf();
         v["rpm"] = json!(30000.0);
         v["stepdown"] = json!(2.0);
-        let c = check_surfacing(&v, Some(24000.0), "mm");
+        let c = check_surfacing(&v, Some(24000.0));
         assert!(c.errors.is_empty());
         assert!(c.warning("rpm").unwrap().contains("$30 = 24000 rpm"));
         assert!(c.warning("stepdown").is_some());
         // $30 unknown or 0: no rpm warning.
-        assert!(check_surfacing(&v, Some(0.0), "mm").warning("rpm").is_none());
+        assert!(check_surfacing(&v, Some(0.0)).warning("rpm").is_none());
     }
 }

@@ -155,9 +155,17 @@ pub struct MachineState {
     /// Firmware `$n=value` settings.
     pub settings: BTreeMap<u32, String>,
     pub job: JobStatus,
+    /// `$13` changed: the positions here can still be in the units from before,
+    /// until the board has told its position and its offsets again.
+    #[serde(default)]
+    pub units_changed: bool,
     /// A stop waits for the machine to come to rest; nothing new starts.
     #[serde(default)]
     pub stopping: bool,
+    /// How often something ended the work in hand: a stop, a reset, an alarm, a
+    /// board restart or a lost link. Work that began at a lower count is over.
+    #[serde(default)]
+    pub interruptions: u64,
 }
 
 /// G54..G59.3 (not G50/G51 scaling or G53 machine moves).
@@ -182,6 +190,10 @@ impl MachineState {
     }
     pub fn setting_f64(&self, n: u32) -> Option<f64> {
         self.settings.get(&n).and_then(|v| v.trim().parse().ok())
+    }
+    /// The last report shows a hold: the board reads no lines.
+    pub fn on_hold(&self) -> bool {
+        matches!(self.status.state.as_str(), "Hold" | "Door")
     }
     pub fn is_idle(&self) -> bool {
         self.status.state == "Idle"

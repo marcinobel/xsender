@@ -105,19 +105,13 @@ fn step_op(step: &str) -> &str {
 }
 
 /// The re-zero strategies: on Continue the daemon lifts, goes back to
-/// where the job stopped, restarts the spindle and puts the units back.
+/// where the job stopped, restarts the spindle and puts the modes back.
 /// Pause and Run code go on from where the tool is, as the program left
-/// the spindle and the units.
+/// the spindle and the modes.
 pub(super) fn goes_back(strategy: &str) -> bool {
     matches!(strategy, "standard" | "flexible" | "fixed_sensor")
 }
 
-/// Why the plate cannot be used at this tool change: the job works in
-/// inches, probing switches the controller to mm, and with Pause or Run
-/// code nothing puts inches back before the job goes on.
-pub(super) const INCH_PROBE: &str = "Inch job – probing would leave it in mm. Zero Z by hand";
-/// The same for a job in relative mode (G91): probing ends in G90.
-pub(super) const RELATIVE_PROBE: &str = "Relative-mode job (G91) – probing would leave it in G90. Zero Z by hand";
 /// Why "I changed the tool" waits.
 pub(super) const SPINDLE_ON: &str = "Stop the spindle first";
 /// Why the probe, zero and step buttons wait: a helper step (or Continue)
@@ -130,6 +124,8 @@ pub(super) const Z_NOT_SET: &str = "Set Z for the new tool first, or confirm in 
 const Z_NOT_SET_FOLDED: &str = "Set Z for the new tool first, or confirm in the tool-change card (Show steps) that Z is unchanged";
 /// What the card says while the helper's state is not known yet.
 pub(super) const TC_CHECKING: &str = "Checking the tool-change steps…";
+/// Why an agent's plain resume at a tool change cannot be allowed.
+pub(super) const TC_AGENT_CONTINUE: &str = "The job is at a tool change: it goes on with Continue job in the tool change card, not with a plain resume";
 /// Why Z may not be set yet at a tool change: a Z set with the old tool in
 /// the spindle is wrong for the new one, yet the helper would count it.
 pub(super) const CHANGE_FIRST: &str = "Change the tool first, then set Z";
@@ -340,38 +336,28 @@ impl App {
         self.cfg()["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string()
     }
 
-    /// Why the probe's own modes (it leaves G21 and G90 behind) would
-    /// change the job at its tool change: the program set G20 or G91 before
-    /// the M6 line, or (when it sets none) the controller's last parser
-    /// state says so. `None` while the program is being read.
-    fn tc_probe_changes_job(&self, m: &MachineState) -> Option<Option<&'static str>> {
-        let Some(PauseReason::ToolChange { line, .. }) = m.job.pause_reason else { return Some(None) };
+    /// Whether the job that waits is in relative moves (G91): the program up
+    /// to where it waits says so, or the board's last `$G` does.
+    pub(super) fn job_in_relative_moves(&self, m: &MachineState) -> bool {
+        let line = match m.job.pause_reason {
+            Some(PauseReason::ToolChange { line, .. }) => line + 1,
+            _ => m.job.sent + 1,
+        };
         let prog = self.program.lock().unwrap();
-        let p = prog.as_ref()?;
-        let (modal, _) = xsender_gcode::state_before_line(&p.lines, line + 1);
-        let said = |word: &str| m.modal.as_deref().is_some_and(|g| g.split_whitespace().any(|w| w == word));
-        Some(if modal.units == xsender_gcode::Units::Inch || said("G20") {
-            Some(INCH_PROBE)
-        } else if !modal.absolute || said("G91") {
-            Some(RELATIVE_PROBE)
-        } else {
-            None
-        })
+        let by_program = prog.as_ref().is_some_and(|p| !xsender_gcode::state_before_line(&p.lines, line.min(p.lines.len() + 1)).0.absolute);
+        by_program || gate::relative_moves(m)
     }
 
-    /// Whether the touch plate may set Z at this tool change: always with
-    /// a re-zero strategy (it puts the modes back), and with Pause or Run
-    /// code only for a job in mm and absolute mode (see `INCH_PROBE`).
+    /// Whether the touch plate may set Z at this tool change. With Pause or
+    /// Run code the daemon puts the modes of the job back after the touch
+    /// (owner decision 2026-12-13), but a job in relative moves would go on
+    /// from the plate.
     pub(super) fn tc_plate_gate(&self, m: &MachineState) -> Gate {
-        let t = self.tc_status(m).unwrap_or(json!({}));
-        if goes_back(&self.tc_strategy(&t)) {
-            return Gate::open();
+        let goes_back = self.tc_status(m).is_some_and(|t| goes_back(&self.tc_strategy(&t)));
+        if !goes_back && self.job_in_relative_moves(m) {
+            return Gate::closed(gate::RELATIVE_JOB_WAITS);
         }
-        match self.tc_probe_changes_job(m) {
-            None => Gate::closed("Reading the program…"),
-            Some(Some(why)) => Gate::closed(why),
-            Some(None) => Gate::open(),
-        }
+        Gate::open()
     }
 
     /// What the Hold slot offers: Hold whenever something moves (a jog at
@@ -395,6 +381,24 @@ impl App {
             GoOn::Cycle(resume)
         } else {
             GoOn::Nothing
+        }
+    }
+
+    /// Whether a person may allow an agent's `op` now: the same gate as the
+    /// window's own button for it (`resume`). Going on from a pause uses
+    /// `go_on`, so a tool change goes on only through the helper, once its
+    /// steps are done, and a rejected line still takes the two-step skip
+    /// question; anything else needs a free machine.
+    pub(super) fn approval_gate(&self, op: &str, m: &MachineState) -> Gate {
+        let goes_on = matches!(op, "job_resume" | "cycle_start" | "toolchange_continue");
+        match self.go_on(m) {
+            _ if !goes_on => gate::machine_free(m),
+            GoOn::ToolChange(g) if op == "toolchange_continue" => g,
+            // A plain resume here would skip the helper, and with it the code after the change.
+            GoOn::ToolChange(_) => Gate::closed(TC_AGENT_CONTINUE),
+            GoOn::Job(g) | GoOn::Cycle(g) if op != "toolchange_continue" => g,
+            GoOn::Skip { line, .. } => Gate::closed(format!("Line {line} was rejected. Deny this request, then answer the skip question in the program card")),
+            GoOn::Job(_) | GoOn::Cycle(_) | GoOn::Nothing => gate::machine_free(m),
         }
     }
 
@@ -896,19 +900,18 @@ impl App {
     /// Z+ and Z− by the current Z step, to clear the bit or reach the plate.
     fn tc_mini_jog(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         let g = gate::can_jog(m);
-        let u = if self.inch() { "in" } else { "mm" };
-        let step = self.z_step / self.unit();
+        let step = self.z_step;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Jog").text_style(egui::TextStyle::Small).color(T.dim));
             for (text, name, dir) in [("Z+", "Raise Z", 1.0), ("Z−", "Lower Z", -1.0)] {
                 let r = ui_kit::motion_btn(ui, text, g.allowed());
-                let label = format!("{name} {step} {u}");
+                let label = format!("{name} {step} mm");
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, g.allowed(), &label));
                 if g.explain(r).clicked() {
                     self.jog_step([0.0, 0.0, dir, 0.0]);
                 }
             }
-            ui.label(RichText::new(format!("{step} {u} per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
+            ui.label(RichText::new(format!("{step} mm per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
         });
     }
 
@@ -949,7 +952,8 @@ impl App {
                 flags(me, ui, "skip_dialog", "Do not wait for me (pause: no message; code: run both parts at once)");
             }
         });
-        let here = m.map(|m| m.status.mpos);
+        let in_inches = m.is_some_and(xsender_core::safety::reports_inches);
+        let here = m.filter(|m| xsender_core::safety::positions_in_mm(m)).map(|m| m.status.mpos);
         let pos_row = |me: &mut App, ui: &mut egui::Ui, key: &str, label: &str| {
             if !me.row_shown(ui, label) {
                 return;
@@ -957,7 +961,7 @@ impl App {
             let p: [f64; 3] = serde_json::from_value(tc[key].clone()).unwrap_or([0.0; 3]);
             super::prefs::field(ui, label, |ui| {
                 ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).text_style(crate::theme::ty::mono_small()));
-                let r = ui_kit::btn_sm(ui, "Use current position", true);
+                let r = ui_kit::btn_sm(ui, "Use current position", here.is_some());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
                 if r.clicked()
                     && let Some(h) = here
@@ -993,6 +997,11 @@ impl App {
                     if super::control::gated_btn(ui, "Measure tool length now", &free).clicked() {
                         me.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
                     }
+                }
+                if in_inches {
+                    ui_kit::off_line(ui, "\"Use current position\" is off", super::REPORTS_INCHES);
+                } else if m.is_some_and(|m| m.units_changed) {
+                    ui_kit::off_line(ui, "\"Use current position\" is off", super::UNITS_CHANGED);
                 }
             });
         }

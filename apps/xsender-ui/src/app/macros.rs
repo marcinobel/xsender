@@ -31,7 +31,6 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("Current tool", "[tool]"),
     ("Wait until the machine stops", "%wait"),
     ("Save a value", "%safe_z = 10"),
-    ("Only in mm", "%if modal.units == \"G21\"\n\n%endif"),
 ];
 
 fn refresh(s: &mut Shared, _: &Value) {

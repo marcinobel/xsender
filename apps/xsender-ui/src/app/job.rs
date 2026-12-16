@@ -108,9 +108,8 @@ const RESTART_FEED: f64 = 200.0;
 /// `delay` the spindle delay (s), from the settings; `start_code` says
 /// whether a start code is set (the daemon sends it before everything else).
 pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, safe: f64, delay: f64, start_code: bool) -> String {
-    use xsender_gcode::{fmt_num, SpindleDir, Units};
+    use xsender_gcode::{fmt_num, SpindleDir};
     let (m, pos) = xsender_gcode::state_before_line(lines, line);
-    let units = if m.units == Units::Inch { "inch (G20)" } else { "mm (G21)" };
     let tool = if m.tool > 0 { format!("T{}", m.tool) } else { "not set".into() };
     let dir = match m.spindle {
         SpindleDir::Cw => Some("clockwise"),
@@ -136,7 +135,7 @@ pub(super) fn run_from_summary(lines: &[String], line: usize, top: Option<f64>, 
     let feed = if m.feed > 0.0 { m.feed } else { RESTART_FEED };
     steps.push(format!("feed down to Z{} at {} mm/min", fmt_num(pos[2]), fmt_num(feed)));
     format!(
-        "Before line {line} the program set: units {units} · work offset G{} · spindle {spindle} · tool {tool}.\n\nThen the machine will {} (work coordinates, mm), and the job goes on from line {line}. Check the tool is clear of the stock and clamps.",
+        "Before line {line} the program set: units mm (G21) · work offset G{} · spindle {spindle} · tool {tool}.\n\nThen the machine will {} (work coordinates, mm), and the job goes on from line {line}. Check the tool is clear of the stock and clamps.",
         53 + u32::from(m.wcs),
         steps.join(", ")
     )
@@ -1065,8 +1064,8 @@ mod tests {
 
     #[test]
     fn run_from_summary_reads_compact_gcode_and_lists_the_moves() {
-        // No spaces between words: the old space split saw no spindle and
-        // no units here (UX-M5, L-6).
+        // No spaces between words: the old space split saw no spindle
+        // here (UX-M5, L-6).
         let p = lines("G21G90G54\nT2M6\nM3S12000\nM8\nG0X10Y20Z5\nG1Z-1F600\nG1X30\nG1X40\n");
         let s = run_from_summary(&p, 8, Some(5.0), 10.0, 3.0, false);
         assert!(s.starts_with("Before line 8 the program set: units mm (G21) · work offset G54 · spindle on, clockwise at 12000 rpm · tool T2."), "{s}");
@@ -1078,14 +1077,12 @@ mod tests {
     }
 
     #[test]
-    fn run_from_summary_with_the_spindle_off_and_inches() {
-        let p = lines("G20G90\nG0X1Y1\nG1Z-0.1F10\nG1X2\n");
+    fn run_from_summary_with_the_spindle_off() {
+        let p = lines("G21G90\nG0X1Y1\nG1Z-0.1F10\nG1X2\n");
         let s = run_from_summary(&p, 4, None, 0.0, 3.0, false);
-        assert!(s.contains("units inch (G20)"), "{s}");
         assert!(s.contains("spindle off"), "{s}");
         assert!(!s.contains("start the spindle") && !s.contains("wait"), "no spindle, no wait: {s}");
-        // Positions in mm (the daemon switches to G21 for the moves).
-        assert!(s.contains("go to X25.4 Y25.4"), "{s}");
+        assert!(s.contains("go to X1 Y1"), "{s}");
     }
 
     #[test]

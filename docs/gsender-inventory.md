@@ -403,7 +403,8 @@ Code folders with no user-facing feature of their own (checked by
 | stats-alarm-history | Alarm and error history; clear | src/app/src/features/Stats/Alarms.tsx; src/server/api/api.alarmList.js | both |
 | stats-maintenance | Maintenance tasks: add, edit, delete, reset timer, track run-time | src/app/src/features/Stats/Maintenance.tsx, components/Maintenance*.tsx; src/server/api/api.maintenance.js | both |
 | stats-maintenance-alert | Maintenance due alert at job end | src/app/src/workspace/Alerts/MaintenanceAlert.tsx; SettingsMenu.ts (`maintenanceTaskNotifications`) | both |
-| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location, report inches) | src/app/src/features/Stats/components/Configuration.tsx | both |
+| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location) | src/app/src/features/Stats/components/Configuration.tsx | both |
+| stats-report-inches | Machine config summary: whether the board reports in inches | src/app/src/features/Stats/components/Configuration.tsx | both |
 | stats-diagnostics | Generate diagnostics ZIP (PDF report, EEPROM, settings, recent alarms, loaded G-code) | src/app/src/lib/diagnostics.tsx; Stats/components/Diagnostic.tsx | both |
 | stats-about | About page: version, release notes, resource/community/GitHub links | src/app/src/features/Stats/About.tsx; src/server/api/api.releasenotes.js | both |
 

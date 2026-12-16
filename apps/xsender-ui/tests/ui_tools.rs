@@ -8,6 +8,18 @@ use serde_json::json;
 use xsender_ui::app::Tab;
 
 #[test]
+fn surfacing_from_here_says_that_a_position_in_inches_does_not_work() {
+    let mut m = machine("Idle");
+    m.settings.insert(13, "1".into());
+    let mut h = harness(Tab::Tools, status(&m));
+    let why = "Start at the current position does not work: the machine reports in inches. Type $13=0 in the console first.";
+    assert!(h.query_by_label(why).is_none(), "only when it is chosen");
+    h.get_by_label("Start at the current position (not at work zero)").click();
+    h.run_steps(2);
+    assert!(h.query_by_label(why).is_some(), "no visible reason");
+}
+
+#[test]
 fn surfacing_choices_preview_copy_and_load() {
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
     h.get_by_label("Width (X)").set_value_accesskit(300.0);
@@ -64,13 +76,11 @@ fn surfacing_field_errors_block_make_and_warnings_do_not() {
 }
 
 #[test]
-fn surfacing_shows_inches_and_stepover_in_percent() {
+fn surfacing_shows_mm_and_stepover_in_percent() {
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
-    patch_config(&mut h, json!({ "units": "inch" }));
     let w = h.get_by_role_and_label(Role::SpinButton, "Width (X)");
-    assert!(w.value().unwrap_or_default().ends_with(" in"), "{:?}", w.value());
-    // 1 inch is stored as 25.4 mm.
-    w.set_value_accesskit(1.0);
+    assert!(w.value().unwrap_or_default().ends_with(" mm"), "{:?}", w.value());
+    w.set_value_accesskit(25.0);
     h.run_steps(2);
     // Stepover 0.4 of the bit reads 40 %, and 50 % is stored as 0.5.
     assert!(h.get_by_role_and_label(Role::SpinButton, "Step over").value().unwrap_or_default().starts_with("40"));
@@ -79,7 +89,7 @@ fn surfacing_shows_inches_and_stepover_in_percent() {
     h.get_by_label("Preview").click();
     h.run_steps(2);
     let a = last(&h, "surfacing_generate");
-    assert!((a["width"].as_f64().unwrap() - 25.4).abs() < 1e-9, "{a}");
+    assert!((a["width"].as_f64().unwrap() - 25.0).abs() < 1e-9, "{a}");
     assert!((a["stepover"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{a}");
 }
 

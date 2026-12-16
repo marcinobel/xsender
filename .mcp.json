@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "webcam": {
+      "type": "stdio",
+      "command": "/Users/marcinobel/Projects/webcam-mcp/target/release/webcam-mcp",
+      "args": [],
+      "env": {}
+    },
+    "xsender": {
+      "type": "stdio",
+      "command": "/Users/marcinobel/Projects/xsender/target/debug/xsender",
+      "args": [
+        "mcp"
+      ],
+      "env": {}
+    }
+  }
+}

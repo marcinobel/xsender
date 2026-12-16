@@ -13,7 +13,7 @@ Proof names a test as `path::test_name`. `cargo test -p xsender-core --test pari
 fails if a done row has no proof or names a test that does not exist.
 Simulator tests need `scripts/fetch-refs.sh sim`.
 
-**Total 298 · done 248 · open 0 · out of scope 50**
+**Total 299 · done 245 · open 0 · out of scope 54**
 
 ## 1. Connection
 
@@ -53,7 +53,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | status-reboot | Reboot controller (`$REBOOT`) | done | crates/xsender-core/tests/parity_connection.rs::steppers_lock_sleep_full_report_and_reboot;apps/xsender-ui/tests/ui_info.rs::reboot_needs_grblhal |
 | dro-work-machine-pos | DRO shows work position and machine position for X/Y/Z(/A) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;crates/xsender-core/tests/parity_position.rs::zero_typed_position_and_goto_variants |
 | dro-decimal-places | Configure DRO decimal places (1–4) | done | apps/xsender-ui/tests/ui_position.rs::dro_shows_work_and_machine_position_with_chosen_decimals;apps/xsender-ui/tests/ui_prefs.rs::general_options_are_saved |
-| dro-units-toggle | Switch display units mm/inch from the DRO unit badge | done | apps/xsender-ui/tests/ui_position.rs::units_badge_switches_and_converts_display |
+| dro-units-toggle | Switch display units mm/inch from the DRO unit badge | out of scope | Owner decision 2026-12-13: metric only, inch support removed |
 | dro-a-axis | Show A-axis row when a 4th axis/rotary is present | done | apps/xsender-ui/tests/ui_position.rs::a_axis_row_and_jog_buttons_appear_with_a_fourth_axis |
 
 ## 3. Jogging
@@ -74,7 +74,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | jog-preset-shortcuts | Shortcuts to select Rapid/Normal/Precise and cycle presets (Shift+V/C/X/Z) | done | apps/xsender-ui/tests/ui_jog.rs::keyboard_diagonals_and_presets_are_bindable |
 | jog-prevent-past-limits | "Stop jogging past limits": clamp jogs to machine travel | done | crates/xsender-core/tests/sim_service.rs::jog_is_clamped_to_travel;apps/xsender-ui/tests/ui_prefs.rs::safety_rules_turn_on_at_once_and_off_after_a_confirm |
 | jog-keepout-warning | Warn when jogging inside the ATC keep-out zone | out of scope | Owner decision 2026-12-07: Sienci-only hardware; none here to test |
-| jog-imperial-conversion | Jog values follow chosen display units | done | apps/xsender-ui/tests/ui_jog.rs::inch_mode_converts_jog_steps |
+| jog-imperial-conversion | Jog values follow chosen display units | out of scope | Owner decision 2026-12-13: metric only, inch support removed |
 
 ## 4. Zeroing, homing and work coordinates
 
@@ -400,7 +400,8 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | stats-alarm-history | Alarm and error history; clear | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::history_lists_jobs_and_alarms_and_clears_each_after_a_confirm |
 | stats-maintenance | Maintenance tasks: add, edit, delete, reset timer, track run-time | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::maintenance_tasks_add_reset_change_and_delete |
 | stats-maintenance-alert | Maintenance due alert at job end | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::notices_are_kept_listed_by_kind_and_cleared |
-| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location, report inches) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-machine-summary | Machine config summary (axes, soft limits, homing, home location) | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;apps/xsender-ui/tests/ui_stats.rs::statistics_show_totals_split_per_machine_and_setup |
+| stats-report-inches | Machine config summary: whether the board reports in inches | out of scope | Owner decision 2026-12-13: metric only, inch support removed |
 | stats-diagnostics | Generate diagnostics ZIP (PDF report, EEPROM, settings, recent alarms, loaded G-code) – xsender: plain-text report instead of PDF | done | crates/xsender-core/tests/parity_stats.rs::jobs_alarms_maintenance_summary_and_diagnostics;crates/xsender-core/src/ziplite.rs::crc_matches_the_standard_value;apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
 | stats-about | About page: version, release notes, resource/community/GitHub links – xsender: version, license, data folder, agent entry points; no release-notes feed (updates out of scope) | done | apps/xsender-ui/tests/ui_stats.rs::about_shows_version_and_diagnostics |
 
@@ -428,7 +429,7 @@ Simulator tests need `scripts/fetch-refs.sh sim`.
 | ID | Feature | Status | Proof / reason |
 |---|---|---|---|
 | ui-dark-mode | Dark mode for the app | done | apps/xsender-ui/tests/ui_display.rs::look_size_motion_and_tooltips |
-| ui-units | Carve screen units mm/inch (Config always metric) | done | apps/xsender-ui/tests/ui_position.rs::units_badge_switches_and_converts_display |
+| ui-units | Carve screen units mm/inch (Config always metric) | out of scope | Owner decision 2026-12-13: metric only, inch support removed |
 | ui-tool-tabs | Tools area tabs: Probe, Macros, Spindle/Laser, ATC, Coolant, Rotary, Console (hidden by feature toggles) | done | apps/xsender-ui/tests/ui_display.rs::tools_hub_opens_each_tool;apps/xsender-ui/tests/ui_spindle.rs::panels_can_be_hidden_and_settings_are_saved |
 | ui-navbar | Pages: Carve, Stats, Tools, Config; collapsible sidebar | done | apps/xsender-ui/tests/ui_display.rs::panel_hides_and_stacks_in_narrow_layout;apps/xsender-ui/tests/ui_keys.rs::window_actions_are_bindable |
 | ui-tools-hub | Tools page with cards for each tool/wizard | done | apps/xsender-ui/tests/ui_display.rs::tools_hub_opens_each_tool |

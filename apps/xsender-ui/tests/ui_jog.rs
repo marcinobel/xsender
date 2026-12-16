@@ -175,17 +175,6 @@ fn keyboard_diagonals_and_presets_are_bindable() {
 }
 
 #[test]
-fn inch_mode_converts_jog_steps() {
-    let mut h = h();
-    patch_config(&mut h, json!({ "units": "inch" }));
-    // The XY step reads in inches but is sent in mm.
-    h.get_by_label("Jog X plus").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "jog")["x"], json!(5.0));
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "in");
-}
-
-#[test]
 fn continuous_jog_stops_when_the_pointer_leaves_the_key() {
     let mut h = h();
     let key = h.get_by_label("Jog X plus").rect();
@@ -261,15 +250,10 @@ fn jog_row_labels_sit_level_with_their_controls() {
 }
 
 #[test]
-fn jog_feed_shows_whole_or_tenth_units() {
-    let mut h = h();
-    // mm: whole mm/min.
+fn jog_feed_shows_whole_mm_per_minute() {
+    let h = h();
     let v = h.get_by_label("Jog feed").accesskit_node().numeric_value();
     assert_eq!(v, Some(3000.0));
-    // inch: 3000 mm/min is 118.1 in/min, not 118.11023622047244.
-    patch_config(&mut h, json!({ "units": "inch" }));
-    let v = h.get_by_label("Jog feed").accesskit_node().numeric_value();
-    assert_eq!(v, Some(118.1));
 }
 
 #[test]

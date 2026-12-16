@@ -28,17 +28,34 @@ fn dro_shows_work_and_machine_position_with_chosen_decimals() {
 }
 
 #[test]
-fn units_badge_switches_and_converts_display() {
+fn positions_are_in_mm_only() {
     let mut h = harness(Tab::Control, status(&at([25.4, 50.8, 0.0], [-100.0, -100.0, -10.0])));
-    // A segmented mm | in control: mm is on, in switches.
-    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::Button, "mm").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "in").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "config_set"), json!({ "patch": { "units": "inch" } }));
+    // A settings file from before can still say inch.
     patch_config(&mut h, json!({ "units": "inch" }));
-    h.get_by_label_contains("1.000");
-    h.get_by_label_contains("2.000");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "in");
+    h.get_by_label_contains("X work position 25.400 mm");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "in").is_none(), "no switch to inches");
+}
+
+#[test]
+fn a_machine_that_reports_in_inches_shows_a_warning_with_the_way_out() {
+    let mut m = at([1.0, 2.0, 0.0], [-4.0, -4.0, -1.0]);
+    m.settings.insert(13, "1".into());
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label_contains("The machine reports in inches, so these positions are wrong");
+    m.settings.insert(13, "0".into());
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label_contains("reports in inches").is_none());
+}
+
+#[test]
+fn positions_not_known_in_mm_yet_say_so() {
+    let mut m = at([1.0, 2.0, 0.0], [-4.0, -4.0, -1.0]);
+    m.units_changed = true;
+    let mut h = harness(Tab::Control, status(&m));
+    h.get_by_label_contains("The positions are not known in mm yet");
+    m.units_changed = false;
+    set_status(&mut h, status(&m));
+    assert!(h.query_by_label_contains("not known in mm").is_none());
 }
 
 #[test]
@@ -428,57 +445,24 @@ fn zero_controls_wait_while_a_job_runs() {
     h.get_by_label("Jogging is off: wait until the machine stops moving");
 }
 
-/// mm in inches as the window sends them (6 decimals).
-fn inches(mm: f64) -> f64 {
-    (mm / 25.4 * 1e6).round() / 1e6
-}
-
 #[test]
-fn undo_and_typed_values_follow_the_controller_units() {
-    // An inch program left the controller in G20, while the last parser
-    // state the window saw still says G21: G10 L20 reads inches, so the
-    // window asks for the units first and sends inches (H-1).
+fn undo_and_typed_values_go_out_in_mm_at_once() {
+    // The daemon checks that the controller works in mm (metric_only.rs).
     let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
     let mut h = harness(Tab::Control, status(&m));
-    controller_units(&h, Some("G20"));
     h.get_by_label("Set 0 X").click();
     h.run_steps(2);
-    h.get_by_label("X zeroed (was −12.400)");
     clear(&h);
     h.get_by_label("Undo").click();
     h.run_steps(2);
-    let sent = recorded(&h);
-    let asked = sent.iter().position(|(op, a)| op == "console_send" && *a == json!({ "line": "$G" })).expect("asks the units");
-    let set = sent.iter().position(|(op, _)| op == "set_position").expect("sends the position");
-    assert!(asked < set, "the units are asked first: {sent:?}");
-    assert_eq!(last(&h, "set_position"), json!({ "x": inches(-12.4) }), "−12.4 mm is −0.488189 in");
-
-    // A typed value (mm on screen) goes out in inches too.
-    clear(&h);
-    type_into_dro(&mut h, "1.500", "4");
-    assert_eq!(last(&h, "set_position"), json!({ "z": inches(4.0) }));
-    // Its undo as well.
-    clear(&h);
-    h.get_by_label("Undo").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "set_position"), json!({ "z": inches(1.5) }));
-
-    // Back in mm: the same values as before.
-    controller_units(&h, Some("G21"));
+    assert_eq!(recorded(&h).iter().filter(|(op, _)| op == "console_send" || op == "set_position").cloned().collect::<Vec<_>>(), [("set_position".to_string(), json!({ "x": -12.4 }))]);
     clear(&h);
     type_into_dro(&mut h, "1.500", "4");
     assert_eq!(last(&h, "set_position"), json!({ "z": 4.0 }));
-}
-
-#[test]
-fn no_units_from_the_controller_sends_nothing() {
-    let m = at([-12.4, 3.0, 1.5], [-150.0, -100.0, -10.0]);
-    let mut h = harness(Tab::Control, status(&m));
-    // The answer holds no parser state (an error, a dropped link).
-    h.state().be.shared.lock().unwrap().slots.insert("canned:console_send".into(), json!({ "reply": ["error:8"] }));
-    type_into_dro(&mut h, "1.500", "4");
-    assert!(calls(&h, "set_position").is_empty(), "a guess could be 25.4× off");
-    h.get_by_label_contains("did not report its units");
+    clear(&h);
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "set_position"), json!({ "z": 1.5 }));
 }
 
 #[test]

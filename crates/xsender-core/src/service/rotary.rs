@@ -17,10 +17,8 @@ use crate::config::{RotaryConfig, RotaryPort};
 const Y_PORT_KEYS: [u32; 4] = [101, 111, 20, 21];
 
 /// Rewrites the first A word of a line as a Y word when the line has no Y
-/// word (degrees stay degrees; in inch mode the value is divided by 25.4 so
-/// the firmware's mm-based steps per degree still match). Comments are left
-/// alone.
-pub fn a_to_y(line: &str, inch: bool) -> String {
+/// word (degrees stay degrees). Comments are left alone.
+pub fn a_to_y(line: &str) -> String {
     let code_end = line.find(';').unwrap_or(line.len());
     let mut in_paren = false;
     let mut a_at = None;
@@ -42,28 +40,13 @@ pub fn a_to_y(line: &str, inch: bool) -> String {
     let ws = rest.len() - rest.trim_start().len();
     let num: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
     let Ok(v) = num.parse::<f64>() else { return line.to_string() };
-    let v = if inch { v / 25.4 } else { v };
     let end = i + 1 + ws + num.len();
     format!("{}Y{:.3}{}", &line[..i], v, &line[end..])
 }
 
-/// Rewrites a whole program for a Y-port rotary, following G20/G21.
+/// Rewrites a whole program for a Y-port rotary.
 pub fn program_a_to_y(lines: &[String]) -> Vec<String> {
-    let mut inch = false;
-    lines
-        .iter()
-        .map(|l| {
-            let u = l.to_ascii_uppercase();
-            let code = u.split(';').next().unwrap_or("");
-            if code.contains("G20") {
-                inch = true;
-            }
-            if code.contains("G21") {
-                inch = false;
-            }
-            a_to_y(l, inch)
-        })
-        .collect()
+    lines.iter().map(|l| a_to_y(l)).collect()
 }
 
 /// The board has an A axis of its own.
@@ -321,9 +304,12 @@ impl Service {
         }
     }
 
-    /// Reloads the loaded file into the controller (after a mode change).
+    /// Reloads the loaded file into the controller (after a mode change). Only
+    /// while `change_program` is held.
     pub(super) async fn reload_stream(&self) -> Result<()> {
         let Some(f) = self.loaded_file() else { return Ok(()) };
+        // Other lines go out now: an approval for the old ones is over.
+        self.inner.file_rev.fetch_add(1, Ordering::Relaxed);
         let spec = JobSpec { name: f.name.clone(), lines: self.stream_lines(&f.lines), estimated_seconds: f.info.estimated_seconds };
         self.inner.ctl.load(spec).await
     }
@@ -436,6 +422,7 @@ impl Service {
 
     /// Turns rotary mode on or off.
     pub(super) async fn rotary_mode(&self, on: bool) -> Result<Value> {
+        let _program = self.change_program()?;
         let st = self.rotary_require_idle()?;
         let mut c = self.config().rotary;
         let port = effective_port(&c, &st);
@@ -571,6 +558,8 @@ impl Service {
         let res: Result<(f64, f64, f64)> = async {
             self.send("G91").await?;
             self.send("G21").await?;
+            // With G93 the feed would be a time, and the touch far too fast.
+            self.send("G94").await?;
             self.tc_probe("G38.2 Z-30 F150".into()).await?;
             self.send("G0 Z2").await?;
             // Back side: come in from +Y.
@@ -605,7 +594,7 @@ impl Service {
         let (rear, front, z) = match res {
             Ok(v) => v,
             Err(e) => {
-                let _ = self.send("G90").await;
+                self.end_relative_mode().await;
                 return Err(e);
             }
         };
@@ -637,6 +626,8 @@ impl Service {
         let lines = [
             "G91".to_string(),
             "G21".into(),
+            // With G93 the feed would be a time, and the touch far too fast.
+            "G94".into(),
             "G38.2 Z-30 F150".into(),
             "G0 Z1".into(),
             "G38.2 Z-2 F50".into(),
@@ -646,13 +637,10 @@ impl Service {
             "G90".into(),
         ];
         for l in &lines {
-            if l.starts_with("G38") {
-                if let Err(e) = self.tc_probe(l.clone()).await {
-                    let _ = self.send("G90").await;
-                    return Err(e);
-                }
-            } else {
-                self.send(l).await?;
+            let r = if l.starts_with("G38") { self.tc_probe(l.clone()).await.map(drop) } else { self.send(l).await.map(drop) };
+            if let Err(e) = r {
+                self.end_relative_mode().await;
+                return Err(e);
             }
         }
         self.sync().await?;
@@ -668,15 +656,14 @@ mod tests {
 
     #[test]
     fn a_words_become_y_words() {
-        assert_eq!(a_to_y("G1 X10 A90 F500", false), "G1 X10 Y90.000 F500");
-        assert_eq!(a_to_y("G0 A-45.5", false), "G0 Y-45.500");
-        assert_eq!(a_to_y("G1 A 12", false), "G1 Y12.000");
-        assert_eq!(a_to_y("G1 A25.4", true), "G1 Y1.000");
-        assert_eq!(a_to_y("G1 Y5 A10", false), "G1 Y5 A10", "a Y word wins: four-axis lines are left alone");
-        assert_eq!(a_to_y("(A comment) G1 X1", false), "(A comment) G1 X1");
-        assert_eq!(a_to_y("G1 X1 ; turn A90", false), "G1 X1 ; turn A90");
-        assert_eq!(a_to_y("$J=G21G91A10F1000", false), "$J=G21G91Y10.000F1000");
-        let p = program_a_to_y(&["G20".into(), "G1 A25.4".into(), "G21".into(), "G1 A25.4".into()]);
-        assert_eq!(p, ["G20", "G1 Y1.000", "G21", "G1 Y25.400"]);
+        assert_eq!(a_to_y("G1 X10 A90 F500"), "G1 X10 Y90.000 F500");
+        assert_eq!(a_to_y("G0 A-45.5"), "G0 Y-45.500");
+        assert_eq!(a_to_y("G1 A 12"), "G1 Y12.000");
+        assert_eq!(a_to_y("G1 Y5 A10"), "G1 Y5 A10", "a Y word wins: four-axis lines are left alone");
+        assert_eq!(a_to_y("(A comment) G1 X1"), "(A comment) G1 X1");
+        assert_eq!(a_to_y("G1 X1 ; turn A90"), "G1 X1 ; turn A90");
+        assert_eq!(a_to_y("$J=G21G91A10F1000"), "$J=G21G91Y10.000F1000");
+        let p = program_a_to_y(&["G21".into(), "G1 A25.4".into()]);
+        assert_eq!(p, ["G21", "G1 Y25.400"]);
     }
 }

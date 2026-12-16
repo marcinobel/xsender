@@ -118,18 +118,26 @@ pub(super) const PROBE_SEQ: &str = "probe_result_seq";
 /// `undo` is dropped once the context changes (see `ZeroUndo`).
 pub(super) struct ProbeUndo {
     pub kind: String,
+    /// No Undo in a waiting job: zero may not change there by hand.
+    pub offers_undo: bool,
     pub undo: Option<super::control::ZeroUndo>,
 }
 
 impl App {
     /// Whether probing may start now: a free machine, or a tool-change
     /// pause with the controller idle and no helper step still being sent
-    /// – there only the Z routine (only Z may change), and with Pause or
-    /// Run code only for a job in mm (see `toolchange::INCH_PROBE`).
+    /// – there only the Z routine (only Z may change). Any other pause takes
+    /// the Z routine too; the daemon puts the modes of the job back.
     pub(super) fn probe_gate(&self, m: &MachineState) -> gate::Gate {
         let g = gate::can_probe(m);
-        if !g.allowed() || !gate::tool_change_pause(m) {
+        if !g.allowed() || m.job.state != xsender_core::state::JobState::Paused {
             return g;
+        }
+        if !gate::tool_change_pause(m) {
+            if self.job_in_relative_moves(m) {
+                return gate::Gate::closed(gate::RELATIVE_JOB_WAITS);
+            }
+            return if self.probe_kind == "z" { g } else { gate::Gate::closed(format!("{} – choose the Z routine", gate::ONLY_Z_WHILE_A_JOB_WAITS)) };
         }
         let busy = self.tc_probe_or_zero_gate(m);
         if !busy.allowed() {
@@ -289,6 +297,8 @@ impl App {
             if let Some(t) = &tested {
                 if t["triggered"].as_bool().unwrap_or(false) {
                     ui_kit::done_line(ui, "Circuit closed – the plate works", egui::TextStyle::Small);
+                } else if let Some(note) = t["note"].as_str().filter(|_| t["board_reports_probe"] == json!(false)) {
+                    ui.label(RichText::new(note).text_style(egui::TextStyle::Small).color(T.warn));
                 } else {
                     ui.label(RichText::new("Circuit open – touch the plate to the bit to test").text_style(egui::TextStyle::Small).color(T.warn));
                 }
@@ -408,7 +418,8 @@ impl App {
         let axes = probed_axes(&self.probe_kind).to_vec();
         // The probe moves and retracts: its position is taken once it ends.
         let undo = super::control::ZeroUndo::new(m, axes, None, false);
-        self.probe_before = Some(ProbeUndo { kind: self.probe_kind.clone(), undo: Some(undo) });
+        let offers_undo = !m.job_active();
+        self.probe_before = Some(ProbeUndo { kind: self.probe_kind.clone(), offers_undo, undo: Some(undo) });
         {
             let mut sh = self.be.shared.lock().unwrap();
             sh.slots.remove("probe_result");
@@ -430,8 +441,7 @@ impl App {
             return;
         }
         let axes = probed_axes(&kind);
-        let unit = self.unit();
-        let text: Vec<String> = axes.iter().map(|i| format!("{} {:.3}", ["X", "Y", "Z"][*i], m.status.wpos[*i] / unit)).collect();
+        let text: Vec<String> = axes.iter().map(|i| format!("{} {:.3}", ["X", "Y", "Z"][*i], m.status.wpos[*i])).collect();
         let undo = self.probe_before.as_ref().and_then(|p| p.undo.clone());
         // Undo restores the offset from before the probe; it goes once the
         // machine moves or the offset changes, and waits while zero may not
@@ -443,13 +453,16 @@ impl App {
         ui_kit::inset(ui, Tone::Ok, |ui| {
             let r = ui.label(RichText::new(format!("Zero set: {}", text.join(" "))).color(T.ok));
             ui_kit::a11y::live(&r, false);
+            let offers_undo = self.probe_before.as_ref().is_some_and(|p| p.offers_undo);
             ui.horizontal(|ui| {
-                let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(UNDO_W, crate::theme::layout::current().small_h), g.allowed());
-                if g.explain(r).clicked() {
-                    if let Some(z) = &undo {
-                        self.undo_zero(z, m);
+                if offers_undo {
+                    let r = outline_btn(ui, Some(crate::ui_kit::icons::Icon::Undo), "Undo", "Undo the probe zero", T.accent, vec2(UNDO_W, crate::theme::layout::current().small_h), g.allowed());
+                    if g.explain(r).clicked() {
+                        if let Some(z) = &undo {
+                            self.undo_zero(z, m);
+                        }
+                        self.probe_before = None;
                     }
-                    self.probe_before = None;
                 }
                 if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
                     self.probe_before = None;
