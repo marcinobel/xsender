@@ -130,16 +130,13 @@ const ROOM_NOT_HOMED: &str = "xsender cannot check the room to the travel limit:
 const ROOM_NO_TRAVEL: &str = "xsender cannot check the room to the travel limit: the board has not told its travel ($130–$132). Make sure the move has room.";
 
 /// Whether the relative move `delta` (mm) fits from the machine position.
-/// The travel is known on the same terms as the daemon's jog limit
-/// (`Service::limits` in xsender-core: not while homing is on and the
-/// machine is not homed), and the fit is the daemon's own `clamp_jog`, so a
-/// move this allows is never shortened.
+/// The travel is the daemon's own jog limit (`safety::jog_limits`) and the
+/// fit is its own `clamp_jog`, so a move this allows is never shortened.
 pub(super) fn room_for(m: &MachineState, delta: [f64; 3]) -> Room {
-    if gate::homing_enabled(m) && !m.status.homed {
-        return Room::Unknown(ROOM_NOT_HOMED);
-    }
-    let Some(limits) = xsender_core::safety::machine_limits(m) else {
-        return Room::Unknown(ROOM_NO_TRAVEL);
+    let Some(limits) = xsender_core::safety::jog_limits(m) else {
+        // Only the words differ: why the daemon has no travel to keep to.
+        let homing_waits = gate::homing_enabled(m) && !m.status.homed;
+        return Room::Unknown(if homing_waits { ROOM_NOT_HOMED } else { ROOM_NO_TRAVEL });
     };
     let fits = xsender_core::safety::clamp_jog(m.status.mpos, delta, Some(limits));
     match (0..3).find(|&i| fits[i] != delta[i]) {
@@ -255,7 +252,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Jog").small().color(T.dim));
             let l = ui.label(RichText::new("step").small().color(T.dim));
-            ui.add(egui::DragValue::new(&mut self.wizard_step).range(0.01..=50.0).speed(0.1).suffix(" mm")).labelled_by(l.id);
+            typed_mm(ui, &mut self.wizard_step, 0.01..=50.0, l.id);
             for ax in axes.chars() {
                 for (s, sign) in [("−", -1.0), ("+", 1.0)] {
                     let t = format!("{ax}{s}");

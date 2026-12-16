@@ -1,6 +1,7 @@
 //! Safety guards that live in the core, so every front end gets them.
 //!
 //! * [`machine_limits`] – machine travel from firmware settings.
+//! * [`jog_limits`] – that travel, when it can be placed: the box jogs and moves keep to.
 //! * [`preflight`] – checks a loaded program against the machine before a run.
 //! * [`clamp_jog`] – keeps jogs inside travel.
 //! * [`classify_line`] – tells whether a manual line can move the machine.
@@ -34,6 +35,19 @@ pub fn machine_limits(st: &MachineState) -> Option<Bounds> {
         }
     }
     Some(b)
+}
+
+/// The travel box that jogs, go-to and corner moves keep to: the machine
+/// travel ([`machine_limits`]), but only once it can be placed. With homing
+/// on (`$22` not 0) machine zero is where homing put it, so before homing
+/// the box is unknown (`None`) and nothing is clamped. Without homing
+/// switches the travel counts as it is.
+pub fn jog_limits(st: &MachineState) -> Option<Bounds> {
+    let homing = st.setting_f64(22).map(|v| v != 0.0).unwrap_or(false);
+    if homing && !st.status.homed {
+        return None;
+    }
+    machine_limits(st)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -360,6 +374,28 @@ mod tests {
 
     fn info(src: &str) -> FileInfo {
         xsender_gcode::analyze(src, &Default::default()).info
+    }
+
+    #[test]
+    fn jog_limits_match_the_service_rule() {
+        let travel = |st: &MachineState| jog_limits(st).map(|l| (l.min, l.max));
+        let full = Some(([-300.0, -300.0, -100.0], [0.0; 3]));
+        // Homing on: the travel counts only once homed.
+        assert_eq!(travel(&machine(true)), full);
+        assert_eq!(travel(&machine(false)), None, "homing on, not homed");
+        // Without homing switches ($22=0, or not told) the travel counts as it is.
+        let mut st = machine(false);
+        st.settings.insert(22, "0".into());
+        assert_eq!(travel(&st), full, "$22=0");
+        st.settings.remove(&22);
+        assert_eq!(travel(&st), full, "$22 not told");
+        // grblHAL's $22 is a bit mask: any bit means homing is on.
+        st.settings.insert(22, "5".into());
+        assert_eq!(travel(&st), None, "$22=5, not homed");
+        // Travel not told: nothing to keep to, homed or not.
+        let mut st = machine(true);
+        st.settings.remove(&131);
+        assert_eq!(travel(&st), None, "no $131");
     }
 
     #[test]
