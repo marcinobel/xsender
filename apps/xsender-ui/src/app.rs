@@ -107,11 +107,12 @@ const REPORTS_INCHES: &str = "The machine reports in inches. Type $13=0 in the c
 /// `$13` changed and the board has not told its position again (hazard H34).
 const UNITS_CHANGED: &str = "The positions are not known in mm yet, so the machine will not move. Type $# in the console when it rests.";
 
-/// Pages of the Tools tab.
-pub const TOOL_PAGES: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
+/// Pages of the Tools tab. Outline lives in the program card and the
+/// tool-change settings in Settings › Tool change, so neither has a page.
+pub const TOOL_PAGES: [&str; 3] = ["Surfacing", "Calibrate", "Rotary"];
 /// Short labels of the Tools pages in their segmented switch (same order),
 /// short enough that the switch never wraps.
-const TOOL_LABELS: [&str; 5] = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"];
+const TOOL_LABELS: [&str; 3] = ["Surface", "Calibrate", "Rotary"];
 
 /// Docked console card heights: open, collapsed, and the extra macro bar.
 const CONSOLE_OPEN_H: f32 = 190.0;
@@ -685,11 +686,6 @@ impl App {
 const TC_STRATEGIES: [(&str, &str); 6] =
     [("ignore", "Ignore"), ("pause", "Pause"), ("standard", "Standard re-zero"), ("flexible", "Flexible re-zero"), ("fixed_sensor", "Fixed tool sensor"), ("code", "Run code")];
 
-/// Plain name of a tool-change strategy.
-fn toolchange_name(strategy: &str) -> &'static str {
-    TC_STRATEGIES.iter().find(|(v, _)| *v == strategy).map(|(_, n)| *n).unwrap_or("Pause")
-}
-
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
@@ -774,7 +770,6 @@ impl eframe::App for App {
         self.play_cues();
         self.notice_window(&ctx);
         self.daemon_card(&ctx);
-        self.calibration_windows(&ctx);
         self.leave_settings_guard(&ctx);
         self.window_title(&ctx, &status, &machine);
         self.screenshot(&ctx, &status);
@@ -924,75 +919,10 @@ impl App {
         }
         ui.add_space(space::XS);
         match self.tool_page {
-            "Outline" => self.tool_outline(ui, m),
-            "Calibrate" => self.tool_calibrate(ui, m),
+            "Calibrate" => self.calibrate_page(ui, m),
             "Rotary" => self.rotary_page(ui, m),
-            "Tool change" => self.tool_toolchange(ui, m),
             _ => self.surfacing_panel(ui, m),
         }
-    }
-
-    fn tool_outline(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        section(ui, "Outline");
-        let free = gate::machine_free(m);
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::help(ui, "Traces the program's outline at safe height so you can check it fits the stock.");
-            ui.horizontal(|ui| {
-                for (label, style) in [("Square", "square"), ("Detailed", "detailed")] {
-                    if control::gated_btn(ui, label, &free).clicked() {
-                        self.be.call("job_outline", json!({ "style": style }));
-                    }
-                }
-            });
-        });
-        ui_kit::about(ui, "the outline", "Square goes round the program's bounding box. Detailed follows the program's outer shape. The spindle stays off; with a laser, Settings › Spindle and coolant sets an optional low power so the path shows on the work.");
-    }
-
-    fn tool_calibrate(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let free = gate::machine_free(m);
-        section(ui, "Calibrate");
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::help(ui, "Check and fix how far each axis moves, and square the X and Y axes.");
-            ui.horizontal(|ui| {
-                if control::gated_btn(ui, "Movement tuning…", &free).clicked() {
-                    self.open_calibration(None);
-                }
-                if control::gated_btn(ui, "XY squaring…", &free).clicked() {
-                    self.open_squaring();
-                }
-            });
-        });
-        ui_kit::about(
-            ui,
-            "calibration",
-            "Movement tuning moves an axis by a set distance; you measure what it really moved and xsender works out new steps per mm. XY squaring marks three points; the two diagonals tell whether the gantry is square.",
-        );
-    }
-
-    /// Tools › Tool: what happens at M6 now, the length measure for a fixed
-    /// sensor, and a link to the settings (they live in Settings › Tool change).
-    fn tool_toolchange(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let c = self.cfg();
-        let strategy = c["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string();
-        section(ui, "Tool change");
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::form_row(ui, "When M6 comes", |ui| {
-                ui.label(RichText::new(toolchange_name(&strategy)).strong());
-            });
-            if strategy == "fixed_sensor" {
-                let free = gate::machine_free(m);
-                if control::gated_btn(ui, "Measure tool length now", &free).clicked() {
-                    self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
-                }
-            }
-            if btn(ui, "Tool-change settings…", true) {
-                self.switch_tab(Tab::Settings);
-                if self.tab == Tab::Settings {
-                    self.settings_search.clear();
-                    self.go_settings_page("Tool change");
-                }
-            }
-        });
     }
 
     /// The floating view toolbar: file name, preset views, zoom, fit, view

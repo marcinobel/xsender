@@ -149,29 +149,26 @@ fn panel_hides_and_stacks_in_narrow_layout() {
 
 #[test]
 fn tools_hub_opens_each_tool() {
+    // Plan item D1: "Remove Tools › Tool and Tools › Outline; TOOL_PAGES =
+    // Surfacing, Calibrate, Rotary". Outline stays in the program card and
+    // the tool-change settings in Settings (tests in ui_calibration.rs).
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
+    patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
     // Short labels on one segmented switch.
-    for t in ["Surface", "Outline", "Calibrate", "Tool"] {
+    for t in ["Surface", "Calibrate", "Rotary"] {
         h.get_by_label(t);
     }
-    h.get_by_label("Outline").click();
-    h.run_steps(2);
-    h.get_by_label("Square").click();
-    h.run_steps(2);
-    assert_eq!(last(&h, "job_outline"), json!({ "style": "square" }));
     h.get_by_label("Calibrate").click();
     h.run_steps(2);
     h.get_by_label("Movement tuning…").click();
     h.run_steps(2);
-    h.get_by_label("Movement tuning");
-    // Tools › Tool links to the tool-change settings (they live in Settings).
-    h.get_by_label("Tool").click();
+    h.get_by_label("Work it out");
+    h.get_by_label("Rotary").click();
     h.run_steps(2);
-    h.get_by_label("When M6 comes");
-    h.get_by_label("Tool-change settings…").click();
-    h.run_steps(3);
-    assert_eq!(h.state().tab(), Tab::Settings);
-    h.get_by_label("Fixed tool sensor");
+    h.get_by_label("Turn rotary mode on");
+    h.get_by_label("Surface").click();
+    h.run_steps(2);
+    h.get_by_label("Make and load");
 }
 
 #[test]
