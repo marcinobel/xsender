@@ -809,7 +809,11 @@ impl App {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             match why {
                 Some((what, reason)) => {
-                    ui_kit::off_line(ui, what, reason);
+                    // `off_line` lays out from the top of the room it gets:
+                    // give it one line's height so the row centres it on the
+                    // caption.
+                    let line = vec2(ui.available_width(), ui.text_style_height(&egui::TextStyle::Small));
+                    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| ui_kit::off_line(ui, what, reason));
                 }
                 None => {
                     ui.label(RichText::new(FOLDED_OFF).text_style(egui::TextStyle::Small).color(T.dim));

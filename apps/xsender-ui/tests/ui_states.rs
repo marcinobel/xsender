@@ -255,11 +255,12 @@ fn inch_machine_gates_motion() {
     let card = rect_of(&h, "Program panel");
     let lines: Vec<String> = h.query_all_by_label_contains("off: the machine reports in inches").filter(|n| card.contains_rect(n.rect())).map(|n| n.accesskit_node().value().unwrap_or_default().to_string()).collect();
     assert!(lines.iter().any(|l| l.starts_with("Run")), "Run says why: {lines:?}");
-    assert_eq!(enabled_in(&h, "Machine panel", "Go to X0"), Some(false), "Go to");
+    // Go to is off, so it folds to one row with no buttons (UI plan B1).
+    assert!(h.query_by_label("Go to X0").is_none(), "Go to folds away");
     assert_eq!(enabled_in(&h, "Machine panel", "Jog X plus"), Some(false), "jog");
     assert!(h.query_by_label_contains(&format!("Jogging is off: {why}")).is_some(), "jogging says why");
     assert_eq!(enabled_in(&h, "Top bar", "Home"), Some(false), "Home");
-    for (label, op) in [("Go to X0", "goto_zero"), ("Jog X plus", "jog")] {
+    for (label, op) in [("Jog X plus", "jog")] {
         h.get_by_label(label).click();
         h.run_steps(2);
         assert!(calls(&h, op).is_empty(), "{label} sends nothing");
@@ -548,6 +549,12 @@ fn go_to_xy_off_while_not_trusted() {
     // Alarm 2 leaves the board's homed flag on: only the mark knows.
     let mut h = harness(Tab::Control, status(&alarm(2, "Soft limit")));
     set_status(&mut h, status(&unlocked(true)));
+    // Go to sits below the jog pad, and Park and the corners in its Go to…
+    // panel (UI plan B1, B2): bring them into view as a person would.
+    reveal(&mut h, "Go to…");
+    h.get_by_label("Go to…").click();
+    h.run_steps(2);
+    reveal(&mut h, "Back left");
     assert_eq!(enabled_in(&h, "Machine panel", "Go to XY0"), Some(false), "Go to XY0 follows the corners");
     assert_eq!(enabled_in(&h, "Machine panel", "Back left"), Some(false), "corners");
     assert_eq!(enabled_in(&h, "Machine panel", "Go to Z0"), Some(true), "straight up or down stays");
