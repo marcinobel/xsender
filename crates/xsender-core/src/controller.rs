@@ -1607,6 +1607,9 @@ impl Actor {
             if err.is_none() && !self.homing_alarm && s.text.trim().eq_ignore_ascii_case("$H") {
                 self.st.status.homed = true;
                 self.st.full_homings += 1;
+                // grblHAL often answers `ok` before the report that ends its
+                // Home state: that report must not count this homing again.
+                self.home_began_homed = None;
             }
             self.homing_alarm = false;
         }
@@ -1998,6 +2001,17 @@ mod tests {
         board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>"]).await;
         in_flight(&mut a, "$H");
         board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>", "ok"]).await;
+        assert_eq!(a.st.full_homings, 1);
+    }
+
+    /// grblHAL in its usual order: the `ok` to `$H` comes before the report
+    /// that shows Idle with the homed flag. The one homing counts once.
+    #[tokio::test]
+    async fn a_full_homing_on_grblhal_counts_once_when_its_ok_comes_first() {
+        let mut a = linked();
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>"]).await;
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "ok", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
         assert_eq!(a.st.full_homings, 1);
     }
 
