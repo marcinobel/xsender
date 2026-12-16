@@ -95,12 +95,14 @@ fn surfacing_shows_mm_and_stepover_in_percent() {
 
 #[test]
 fn tools_switch_never_wraps() {
+    // Plan item D1: "Remove Tools › Tool and Tools › Outline" – the switch
+    // has three pages.
     let mut h = harness(Tab::Tools, status(&machine("Idle")));
     patch_config(&mut h, json!({ "rotary": { "show_tab": true } }));
-    let ys: Vec<f32> = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"].iter().map(|t| rect_of(&h, t).min.y).collect();
+    let ys: Vec<f32> = ["Surface", "Calibrate", "Rotary"].iter().map(|t| rect_of(&h, t).min.y).collect();
     let row_h = rect_of(&h, "Surface").height();
     assert!(ys.iter().all(|y| (*y - ys[0]).abs() < row_h / 2.0), "one row: {ys:?}");
-    let ws: Vec<f32> = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"].iter().map(|t| rect_of(&h, t).width()).collect();
+    let ws: Vec<f32> = ["Surface", "Calibrate", "Rotary"].iter().map(|t| rect_of(&h, t).width()).collect();
     assert!(ws.iter().all(|w| (*w - ws[0]).abs() < 1.0), "equal widths: {ws:?}");
     assert!(clipped_controls(&h).is_empty());
 }
