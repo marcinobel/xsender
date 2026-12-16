@@ -379,7 +379,7 @@ impl App {
                 if ui_kit::btn_sm(ui, "Details", true).on_hover_text("Open the alarm text in Info").clicked() {
                     self.panel_hidden = false;
                     self.switch_tab(Tab::Info);
-                    self.info_page = "Machine";
+                    self.info_page = "Overview";
                 }
             }
             Banner::LimitFollowUp { .. } => {

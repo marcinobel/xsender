@@ -253,7 +253,7 @@ fn info_jobs_page_has_summary_and_list() {
 
 #[test]
 fn info_machine_page_shows_the_machine_setup() {
-    let h = info("Machine");
+    let h = info("Overview");
     h.get_by_label("300 × 300 × 80 mm");
     h.get_by_label("back right");
     // Under the controller's own details.

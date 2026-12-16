@@ -8,7 +8,7 @@ use crate::backend::Shared;
 use crate::theme::{radius, section, space, T};
 
 /// Pages of the Machine tab, in switch order.
-pub const INFO_PAGES: [&str; 4] = ["Machine", "Jobs", "Maintenance", "About"];
+pub const INFO_PAGES: [&str; 4] = ["Overview", "Jobs", "Maintenance", "About"];
 /// Width of a maintenance task's progress bar.
 const TASK_BAR_W: f32 = 120.0;
 

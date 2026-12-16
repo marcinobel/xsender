@@ -121,8 +121,8 @@ fn every_subnav_is_the_same_component() {
     }
 
     let mut h = harness(Tab::Info, status(&machine("Idle")));
-    let info = ["Machine", "Jobs", "Maintenance", "About"];
-    bad.extend(subnav_faults(&h, "Info pages", &info, "Machine"));
+    let info = ["Overview", "Jobs", "Maintenance", "About"];
+    bad.extend(subnav_faults(&h, "Info pages", &info, "Overview"));
     if subnav_pages(&h, "Info pages", &info).is_ok() {
         open_subpage(&mut h, "Info pages", "About");
         bad.extend(subnav_faults(&h, "Info pages", &info, "About"));
@@ -348,7 +348,7 @@ fn subnav_labels_are_never_cut_when_the_row_has_room() {
     let mut h = harness(Tab::Info, status(&machine("Idle")));
     h.run_steps(2);
     let small = h.ctx.global_style().text_styles[&egui::TextStyle::Small].size;
-    for page in ["Machine", "Jobs", "Maintenance", "About"] {
+    for page in ["Overview", "Jobs", "Maintenance", "About"] {
         open_subpage(&mut h, "Info pages", page);
         let tab = h.get_by_role_and_label(Role::TabList, "Info pages").get_by_role_and_label(Role::Tab, page).rect();
         let text = h.ctx.fonts_mut(|f| f.layout_no_wrap(page.to_string(), egui::FontId::new(small, theme::ty::semibold()), Color32::WHITE).size().x);

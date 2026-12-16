@@ -41,7 +41,7 @@ fn statistics_show_totals_split_per_machine_and_setup() {
     h.get_by_label("31 min 15 s");
     h.get_by_label("3 finished · 1 stopped or failed");
     h.get_by_label("tcp://router:23");
-    let h = page("Machine");
+    let h = page("Overview");
     h.get_by_label("300 × 300 × 80 mm");
     h.get_by_label("back right");
 }

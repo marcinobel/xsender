@@ -466,7 +466,7 @@ impl App {
             goto_relative: false,
             confirm_zero: None,
             settings_page: "Safety",
-            info_page: "Machine",
+            info_page: "Overview",
             tc_small: false,
             tc_foot_h: 0.0,
             display: Default::default(),
