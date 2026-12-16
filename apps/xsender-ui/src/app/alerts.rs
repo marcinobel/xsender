@@ -366,6 +366,7 @@ impl App {
                             self.select_preset("precise");
                             self.panel_hidden = false;
                             self.switch_tab(Tab::Control);
+                            self.reveal_jog_pad = true;
                         }
                     }
                     _ => {
