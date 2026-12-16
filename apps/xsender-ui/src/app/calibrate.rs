@@ -20,6 +20,7 @@ use crate::theme::{layout, section, ty, Tone, T};
 use crate::ui_kit;
 use egui::RichText;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use xsender_core::state::MachineState;
 
 /// Feed of the movement-tuning move and the helper jogs, mm/min.
@@ -33,10 +34,9 @@ const BIG_STEPS_CHANGE: f64 = 0.05;
 const STEPS_PER_MM_KEY: u32 = 100;
 /// Slot of the worked-out steps per mm, with the request it answers.
 const TUNING_SLOT: &str = "tuning";
-/// Slot set when the one-shot helper move sent last has answered.
-const MOVE_ANSWERED: &str = "calibrate_move_answered";
-/// Slot with the status report count at the last helper jog's answer: the
-/// position counts from a newer report.
+/// Slot with the link's count of interruptions and its status report count
+/// at the last helper jog's answer, as `[interruptions, seq]`: the position
+/// counts from a newer report (`ReportMark::newer`).
 const JOG_ANSWERED_AT: &str = "calibrate_jog_answered_at";
 /// The busy key of every jog call.
 const JOG_OP: &str = "jog";
@@ -65,22 +65,66 @@ impl Toward {
 }
 
 /// Where a one-shot helper move is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Leg {
     /// Not sent (again, after Redo or a failed jog).
     Armed,
-    /// Sent; its jog has not answered yet.
-    Sent,
+    /// Sent; its own jog call tells when it ends.
+    Sent(MoveCall),
     /// The jog answered: the machine moved.
     Done,
 }
 
 /// What became of the helper move that was sent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MoveNews {
     Running,
     Answered,
     /// The jog ended without an answer: it failed (its error is a toast).
     Failed,
+}
+
+/// The jog call of one helper move, and how it ended. Every jog call shares
+/// the backend's busy key, so a helper jog of the pad that ends first must
+/// not read as the end of this move (review "Re-review safety" m4).
+#[derive(Clone, Debug)]
+pub struct MoveCall(Arc<Mutex<MoveNews>>);
+
+impl MoveCall {
+    fn new() -> MoveCall {
+        MoveCall(Arc::new(Mutex::new(MoveNews::Running)))
+    }
+
+    fn news(&self) -> MoveNews {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// One call is equal only to itself.
+impl PartialEq for MoveCall {
+    fn eq(&self, other: &MoveCall) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Hands a helper move's answer to its [`MoveCall`]. The backend runs the
+/// answer closure only on success and drops it, unrun, when the call fails;
+/// so a drop while still running means the jog failed.
+struct AnswerOnDrop(MoveCall);
+
+impl AnswerOnDrop {
+    fn answered(self) {
+        *self.0 .0.lock().unwrap() = MoveNews::Answered;
+    }
+}
+
+impl Drop for AnswerOnDrop {
+    fn drop(&mut self) {
+        let mut news = self.0 .0.lock().unwrap();
+        if *news == MoveNews::Running {
+            *news = MoveNews::Failed;
+        }
+    }
 }
 
 /// Where the "Save new steps per mm" step is.
@@ -148,8 +192,8 @@ pub struct Squaring {
     /// Corner moves done in this round, 0 to 4; at 4 the tool is back at
     /// point 1 and Redo starts a new round.
     pub moves_done: usize,
-    /// The next corner move was sent and has not answered yet.
-    pub sent: bool,
+    /// The call of the next corner move, sent and not ended yet.
+    pub sent: Option<MoveCall>,
     pub diag_a: f64,
     pub diag_b: f64,
 }
@@ -241,20 +285,71 @@ fn big_steps_change(current: f64, new: f64) -> bool {
     current > 0.0 && ((new - current) / current).abs() > BIG_STEPS_CHANGE
 }
 
+/// What a `calibrate_steps` answer `r` that wrote the firmware says, as
+/// "X steps per mm saved in the firmware: 800 → 808 ($100)."; none when it
+/// wrote nothing.
+fn steps_saved(r: &Value) -> Option<String> {
+    if r["applied"] != json!(true) {
+        return None;
+    }
+    let axis = r["axis"].as_str()?;
+    let key = steps_key(axis)?;
+    Some(format!("{axis} steps per mm saved in the firmware: {} → {} (${key}).", r["current"].as_f64()?, r["new"].as_f64()?))
+}
+
 /// After a firmware write: the firmware page reads its rows again.
 fn reload_firmware_settings(s: &mut Shared, _: &Value) {
     s.slots.remove("settings");
 }
 
-/// The status report count the window has now.
-fn report_count(s: &Shared) -> u64 {
-    s.status.as_ref().and_then(|v| v["machine"]["status"]["seq"].as_u64()).unwrap_or(0)
+/// Which status report, on which link: the report count starts again at 0
+/// on every link, when the board's count of interruptions goes up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ReportMark {
+    interruptions: u64,
+    seq: u64,
+}
+
+impl ReportMark {
+    fn of(m: &MachineState) -> ReportMark {
+        ReportMark { interruptions: m.interruptions, seq: m.status.seq }
+    }
+
+    /// The report the window has now; none without a status.
+    fn in_status(s: &Shared) -> Option<ReportMark> {
+        let m = &s.status.as_ref()?["machine"];
+        // Both default to 0 as in `MachineState` (serde defaults).
+        Some(ReportMark { interruptions: m["interruptions"].as_u64().unwrap_or(0), seq: m["status"]["seq"].as_u64().unwrap_or(0) })
+    }
+
+    fn from_slot(v: &Value) -> Option<ReportMark> {
+        Some(ReportMark { interruptions: v.get(0)?.as_u64()?, seq: v.get(1)?.as_u64()? })
+    }
+
+    /// Whether this report came after `then`. A higher count is newer. A
+    /// lower one is newer only on a later link (more interruptions), whose
+    /// count started again at 0: on the same link a frame can still show a
+    /// report from before an answer stored while it was drawn, and a stop
+    /// or an alarm raises the interruptions while the count goes on.
+    fn newer(self, then: ReportMark) -> bool {
+        self.seq > then.seq || (self.interruptions > then.interruptions && self.seq < then.seq)
+    }
 }
 
 /// After any helper jog answered: the position counts from the next report.
 fn note_jog_answer(s: &mut Shared) {
-    let seq = report_count(s);
-    s.slots.insert(JOG_ANSWERED_AT.into(), json!(seq));
+    // Without a status there is no report to wait for: the next one counts.
+    match ReportMark::in_status(s) {
+        Some(at) => s.slots.insert(JOG_ANSWERED_AT.into(), json!([at.interruptions, at.seq])),
+        None => s.slots.remove(JOG_ANSWERED_AT),
+    };
+}
+
+/// Forgets the last helper jog's answer: the link it was on has ended
+/// (no daemon, or no machine link). A new daemon starts its counts again,
+/// so its reports could not be told apart from the old ones.
+pub(super) fn forget_jog_answer(s: &mut Shared) {
+    s.slots.remove(JOG_ANSWERED_AT);
 }
 
 /// A number field that only takes typed values: a stray drag does not
@@ -276,7 +371,7 @@ impl App {
 
     /// Opens XY squaring on Tools › Calibrate.
     pub(super) fn open_squaring(&mut self) {
-        self.squaring = Some(Squaring { width: 100.0, height: 100.0, x: Toward::Plus, y: Toward::Plus, moves_done: 0, sent: false, diag_a: 141.42, diag_b: 141.42 });
+        self.squaring = Some(Squaring { width: 100.0, height: 100.0, x: Toward::Plus, y: Toward::Plus, moves_done: 0, sent: None, diag_a: 141.42, diag_b: 141.42 });
         self.tuning = None;
         self.be.shared.lock().unwrap().slots.remove("squaring");
         self.show_calibrate_page();
@@ -353,33 +448,20 @@ impl App {
         clicked
     }
 
-    /// Sends a one-shot helper move; `MoveNews` tells when it answered.
-    fn send_helper_move(&self, args: Value) {
-        self.be.shared.lock().unwrap().slots.remove(MOVE_ANSWERED);
+    /// Sends a one-shot helper move; the returned call tells when it ended.
+    fn send_helper_move(&self, args: Value) -> MoveCall {
+        let call = MoveCall::new();
+        let answer = AnswerOnDrop(call.clone());
         self.be.call_then(
             JOG_OP,
             args,
             None,
-            Some(|s: &mut Shared, _: &Value| {
+            Some(move |s: &mut Shared, _: &Value| {
                 note_jog_answer(s);
-                s.slots.insert(MOVE_ANSWERED.into(), json!(true));
+                answer.answered();
             }),
         );
-    }
-
-    /// What became of the helper move sent last. A jog that is no longer
-    /// busy and never answered failed. Each jog call shares the busy key,
-    /// so a helper jog that ends first can make a running move look failed:
-    /// it is then armed again, and the busy machine keeps it shut.
-    fn helper_move_news(&self) -> MoveNews {
-        let s = self.be.shared.lock().unwrap();
-        if s.slots.contains_key(MOVE_ANSWERED) {
-            MoveNews::Answered
-        } else if s.busy.contains_key(JOG_OP) {
-            MoveNews::Running
-        } else {
-            MoveNews::Failed
-        }
+        call
     }
 
     /// Why the position is not yet the one to check the room from: a jog
@@ -389,15 +471,15 @@ impl App {
         if s.busy.contains_key(JOG_OP) {
             return Some("A jog is running");
         }
-        let answered_at = s.slots.get(JOG_ANSWERED_AT).and_then(Value::as_u64);
-        answered_at.is_some_and(|seq| m.status.seq <= seq).then_some("Waiting for the machine to report its new position")
+        let answered_at = s.slots.get(JOG_ANSWERED_AT).and_then(ReportMark::from_slot);
+        answered_at.is_some_and(|then| !ReportMark::of(m).newer(then)).then_some("Waiting for the machine to report its new position")
     }
 
     fn tuning_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, t: &mut Tuning) {
         let free = gate::machine_free(m);
         let before = t.inputs();
-        if t.leg == Leg::Sent {
-            match self.helper_move_news() {
+        if let Leg::Sent(call) = &t.leg {
+            match call.news() {
                 MoveNews::Running => {}
                 MoveNews::Answered => t.leg = Leg::Done,
                 MoveNews::Failed => t.leg = Leg::Armed,
@@ -407,13 +489,8 @@ impl App {
         section(ui, "1 · Axis and direction");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             ui_kit::help(ui, "Checks that the machine moves exactly as far as it is told, and fixes the steps per mm.");
-            ui_kit::form_row(ui, "Axis", |ui| {
-                for a in ['X', 'Y', 'Z'] {
-                    if ui_kit::choice(ui, t.axis == a, &a.to_string()).clicked() {
-                        t.axis = a;
-                    }
-                }
-            });
+            // The same kind of control as Direction below it: one choice group.
+            ui_kit::form_row(ui, "Axis", |ui| ui_kit::segmented(ui, &mut t.axis, &[('X', "X"), ('Y', "Y"), ('Z', "Z")]));
             ui_kit::form_row(ui, "Direction", |ui| {
                 ui_kit::segmented(ui, &mut t.toward, &[(Toward::Plus, "Positive (+)"), (Toward::Minus, "Negative (−)")]);
             });
@@ -437,7 +514,7 @@ impl App {
         let room = room_for(m, delta);
         let done = match t.leg {
             Leg::Armed => None,
-            Leg::Sent => Some("Moving…"),
+            Leg::Sent(_) => Some("Moving…"),
             Leg::Done => Some("Done. Redo the move to move again"),
         };
         let g = move_gate(&free, done, self.position_settling(m), &room);
@@ -446,8 +523,7 @@ impl App {
             if Self::helper_move(ui, &text, &g, &room) {
                 let mut a = json!({ "feed": TUNING_FEED });
                 a[t.axis.to_ascii_lowercase().to_string()] = json!(delta[i]);
-                self.send_helper_move(a);
-                t.leg = Leg::Sent;
+                t.leg = Leg::Sent(self.send_helper_move(a));
             }
             if t.leg == Leg::Done {
                 ui_kit::done_line(ui, &format!("Moved {}{} {} mm.", t.axis, t.toward.mark(), t.distance), egui::TextStyle::Small);
@@ -484,6 +560,8 @@ impl App {
     /// Asks the daemon for `calibrate_steps` with `req`. The answer is kept
     /// with the request it answers (and the daemon's axis, when it names
     /// one), so a late answer is told apart from the steps on the page now.
+    /// A write is also told in a toast: the page drops an answer whose
+    /// distances were edited meanwhile, but the firmware was written.
     fn ask_steps(&self, req: Value) {
         let writes = req["apply"] == json!(true);
         self.be.call_then(
@@ -494,6 +572,9 @@ impl App {
                 let mut kept = req;
                 if let (Some(k), Some(a)) = (kept.as_object_mut(), v.as_object()) {
                     k.extend(a.iter().map(|(key, val)| (key.clone(), val.clone())));
+                }
+                if let Some(said) = steps_saved(&kept) {
+                    s.toast_ok(said);
                 }
                 s.slots.insert(TUNING_SLOT.into(), kept);
                 if writes {
@@ -565,20 +646,20 @@ impl App {
 
     fn squaring_steps(&mut self, ui: &mut egui::Ui, m: &MachineState, q: &mut Squaring) {
         let free = gate::machine_free(m);
-        if q.sent {
-            match self.helper_move_news() {
+        if let Some(call) = &q.sent {
+            match call.news() {
                 MoveNews::Running => {}
                 MoveNews::Answered => {
-                    q.sent = false;
+                    q.sent = None;
                     q.moves_done += 1;
                 }
-                MoveNews::Failed => q.sent = false,
+                MoveNews::Failed => q.sent = None,
             }
         }
         let before = (q.width, q.height, q.x, q.y);
         // Mid-round the next move starts from the corner the tool is at, so
         // the rectangle holds still until the round is done.
-        let mid_round = !q.moves_done.is_multiple_of(4) || q.sent;
+        let mid_round = !q.moves_done.is_multiple_of(4) || q.sent.is_some();
 
         section(ui, "1 · Rectangle");
         ui_kit::inset(ui, Tone::Neutral, |ui| {
@@ -606,7 +687,7 @@ impl App {
         let delta = q.next_move();
         let room = room_for(m, delta);
         let done = q.moves_done >= 4;
-        let why_not = if q.sent { Some("Moving…") } else { done.then_some("The round is done. Redo the round to go again") };
+        let why_not = if q.sent.is_some() { Some("Moving…") } else { done.then_some("The round is done. Redo the round to go again") };
         let g = move_gate(&free, why_not, self.position_settling(m), &room);
         ui_kit::inset(ui, Tone::Neutral, |ui| {
             self.mini_jog(ui, "XYZ", &gate::can_jog(m));
@@ -617,8 +698,7 @@ impl App {
             }
             let next = q.point() % 4 + 1;
             if Self::helper_move(ui, &format!("Move to point {next}"), &g, &room) {
-                self.send_helper_move(json!({ "x": delta[0], "y": delta[1], "feed": SQUARING_FEED }));
-                q.sent = true;
+                q.sent = Some(self.send_helper_move(json!({ "x": delta[0], "y": delta[1], "feed": SQUARING_FEED })));
             }
             if done && btn(ui, "Redo the round", true) {
                 q.moves_done = 0;
@@ -706,7 +786,7 @@ mod tests {
 
     #[test]
     fn squaring_corners_follow_the_chosen_directions() {
-        let mut q = Squaring { width: 100.0, height: 50.0, x: Toward::Minus, y: Toward::Plus, moves_done: 0, sent: false, diag_a: 0.0, diag_b: 0.0 };
+        let mut q = Squaring { width: 100.0, height: 50.0, x: Toward::Minus, y: Toward::Plus, moves_done: 0, sent: None, diag_a: 0.0, diag_b: 0.0 };
         let mut seen = vec![];
         for _ in 0..4 {
             seen.push((q.point(), q.next_move()));
@@ -714,5 +794,103 @@ mod tests {
         }
         assert_eq!(seen, vec![(1, [-100.0, 0.0, 0.0]), (2, [0.0, 50.0, 0.0]), (3, [100.0, 0.0, 0.0]), (4, [0.0, -50.0, 0.0])]);
         assert_eq!(q.point(), 1, "back at point 1 after the round");
+    }
+
+    // ------------------------------------------------------------------
+    // Review "Re-review safety" m4: every jog call shares the busy key, so
+    // a helper jog of the pad that ended first made the running move read
+    // as failed, and armed it again. The move has its own call now. (The
+    // offline test backend answers at once, so the call in flight is set
+    // up here, as `send_helper_move` leaves it.)
+
+    use crate::app::Tab;
+    use crate::backend::Backend;
+    use egui_kittest::Harness;
+    use xsender_core::state::ConnState;
+
+    /// Tools › Calibrate on an idle machine in the middle of its travel,
+    /// with `open` showing a helper.
+    fn calibrate_app(open: fn(&mut App)) -> Harness<'static, App> {
+        let mut m = machine_at([-150.0, -150.0, -50.0]);
+        m.connection.state = ConnState::Connected;
+        m.status.state = "Idle".into();
+        let status = json!({ "machine": m, "file": null, "zeroed_since_home": [false, false, false], "approvals": [], "policy": {} });
+        let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_eframe(move |cc| {
+            let be = Backend::offline(cc.egui_ctx.clone());
+            {
+                let mut s = be.shared.lock().unwrap();
+                s.status = Some(status);
+                let cfg = serde_json::to_value(xsender_core::config::Config::default()).unwrap();
+                s.slots.insert("config".into(), cfg.clone());
+                s.slots.insert("canned:config_get".into(), cfg);
+            }
+            let mut app = App::with_backend(&cc.egui_ctx, be, Tab::Tools, None);
+            open(&mut app);
+            app
+        });
+        h.run_steps(3);
+        h
+    }
+
+    /// A move in flight: its call, and the answer the backend holds for it.
+    fn in_flight() -> (MoveCall, AnswerOnDrop) {
+        let call = MoveCall::new();
+        (call.clone(), AnswerOnDrop(call))
+    }
+
+    /// A helper jog of the pad starts and answers while the move runs.
+    fn helper_jog_answers_first(h: &mut Harness<'static, App>) {
+        h.state().be.shared.lock().unwrap().busy.insert(JOG_OP.into(), std::time::Instant::now());
+        h.run_steps(2);
+        {
+            let mut s = h.state().be.shared.lock().unwrap();
+            s.busy.remove(JOG_OP);
+            note_jog_answer(&mut s);
+        }
+        h.run_steps(2);
+    }
+
+    fn leg(h: &Harness<'static, App>) -> Leg {
+        h.state().tuning.as_ref().expect("tuning open").leg.clone()
+    }
+
+    #[test]
+    fn a_helper_jog_that_ends_first_does_not_rearm_the_running_move() {
+        let mut h = calibrate_app(|a| a.open_calibration(None));
+        let (call, answer) = in_flight();
+        h.state_mut().tuning.as_mut().expect("tuning open").leg = Leg::Sent(call.clone());
+        helper_jog_answers_first(&mut h);
+        assert_eq!(leg(&h), Leg::Sent(call), "the running move was armed again when a helper jog answered");
+        answer.answered();
+        h.run_steps(2);
+        assert_eq!(leg(&h), Leg::Done, "the move's own answer counts");
+    }
+
+    #[test]
+    fn a_helper_jog_that_ends_first_does_not_end_the_running_corner() {
+        let mut h = calibrate_app(App::open_squaring);
+        let (call, answer) = in_flight();
+        h.state_mut().squaring.as_mut().expect("squaring open").sent = Some(call.clone());
+        helper_jog_answers_first(&mut h);
+        let q = h.state().squaring.as_ref().expect("squaring open");
+        assert_eq!((q.sent.clone(), q.moves_done), (Some(call), 0), "the running corner move ended when a helper jog answered");
+        answer.answered();
+        h.run_steps(2);
+        let q = h.state().squaring.as_ref().expect("squaring open");
+        assert_eq!((q.sent.clone(), q.moves_done), (None, 1), "the corner's own answer counts");
+    }
+
+    /// The backend drops the answer of a failed jog, unrun: the move did not
+    /// happen and is armed again.
+    #[test]
+    fn a_helper_move_whose_jog_fails_is_armed_again() {
+        let mut h = calibrate_app(|a| a.open_calibration(None));
+        let (call, answer) = in_flight();
+        h.state_mut().tuning.as_mut().expect("tuning open").leg = Leg::Sent(call);
+        h.state().be.shared.lock().unwrap().busy.insert(JOG_OP.into(), std::time::Instant::now());
+        h.run_steps(2);
+        drop(answer);
+        h.run_steps(2);
+        assert_eq!(leg(&h), Leg::Armed, "a failed move still reads as running");
     }
 }

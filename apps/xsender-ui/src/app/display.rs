@@ -312,15 +312,20 @@ impl App {
                 });
             }
             if me.row_shown(ui, "Size") {
+                // A drop-down: seven sizes as chips do not fit one line of
+                // the side panel.
                 super::prefs::choice_row(ui, "Size", |ui| {
                     let scale = c["ui_scale"].as_f64().unwrap_or(1.0);
-                    for v in SCALES {
-                        let r = ui_kit::choice(ui, (scale - v).abs() < 0.01, &format!("{:.0}%", v * 100.0))
-                            .on_hover_text("Makes text and controls bigger or smaller. Cmd/Ctrl + and − also change it and are saved. Default: 100%");
-                        if r.clicked() {
-                            me.cfg_set(json!({ "ui_scale": v }));
+                    let shown = format!("{:.0}%", scale * 100.0);
+                    let r = egui::ComboBox::from_id_salt("ui_scale").selected_text(&shown).show_ui(ui, |ui| {
+                        for v in SCALES {
+                            if ui_kit::menu_option(ui, (scale - v).abs() < 0.01, format!("{:.0}%", v * 100.0)).clicked() {
+                                me.cfg_set(json!({ "ui_scale": v }));
+                            }
                         }
-                    }
+                    });
+                    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Size: {shown}")));
+                    r.response.on_hover_text("Makes text and controls bigger or smaller. Cmd/Ctrl + and − also change it and are saved. Default: 100%");
                 });
             }
             if me.row_shown(ui, "Density") {
@@ -343,8 +348,14 @@ impl App {
             if me.row_shown(ui, "Layout") {
                 super::prefs::choice_row(ui, "Layout", |ui| {
                     let l = c["ui_layout"].as_str().unwrap_or("auto").to_string();
-                    for (v, t) in [("auto", "Auto"), ("wide", "Side by side"), ("narrow", "Stacked (tablet, portrait)")] {
-                        if ui_kit::choice(ui, l == v, t).on_hover_text("Auto stacks the panels when the window is narrow. Default: Auto").clicked() {
+                    // Short names, so the group fits the side panel; the hover
+                    // text says what each one is for.
+                    for (v, t, tip) in [
+                        ("auto", "Auto", "Stacks the panels when the window is narrow. Default: Auto"),
+                        ("wide", "Side by side", "The panels side by side, whatever the window width. Default: Auto"),
+                        ("narrow", "Stacked", "The panels one above the other, for a tablet or a portrait screen. Default: Auto"),
+                    ] {
+                        if ui_kit::choice(ui, l == v, t).on_hover_text(tip).clicked() {
                             me.cfg_set(json!({ "ui_layout": v }));
                         }
                     }

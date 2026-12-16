@@ -765,6 +765,7 @@ impl eframe::App for App {
         self.compute_layout(full);
         self.track_link(&machine);
         self.track_limit(&machine);
+        self.forget_unlinked(&machine);
 
         // ---- Viewport (background; named, but not a Tab stop) ----
         {

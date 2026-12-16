@@ -74,14 +74,24 @@ pub(super) fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts:
 /// A labelled choice group that never breaks between its options (reviews
 /// R8-S3, R7-M2): on the label's line, after the label in the form column,
 /// when it fits there; else whole on the next line. Only a group wider than
-/// the whole row wraps, from the start of its own line. The group's width
-/// is the one drawn last frame, so after a change it settles one frame
-/// later. Options the group adds are labelled by the label.
+/// the whole row wraps, from the start of its own line. One alignment per
+/// card (the `ui` the rows share): if any group of it goes under its label,
+/// all do. The group's width and the card's alignment are the ones drawn
+/// last pass, so after a change they settle one pass later. Options the
+/// group adds are labelled by the label.
 pub(super) fn choice_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let key = egui::Id::unique(("prefs::choice_row", label));
+    // Kept per place: one label can be drawn in two places ("3D background"
+    // in Settings and in the view menu), each with its own room. Sibling
+    // `Ui`s share a scope id, so the place is the card's own `unique_id`:
+    // stable while the page above it keeps its shape, and a change only
+    // measures the group once more.
+    let key = ui.unique_id().with(("prefs::choice_row", label));
     let group_w: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
     let label_w = egui::WidgetText::from(RichText::new(label)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
-    let beside = label_w <= ui_kit::FORM_LABEL_W - space::XS && ui_kit::FORM_LABEL_W + ui.spacing().item_spacing.x + group_w <= ui.available_width();
+    let fits = label_w <= ui_kit::FORM_LABEL_W - space::XS && ui_kit::FORM_LABEL_W + ui.spacing().item_spacing.x + group_w <= ui.available_width();
+    // Every row notes its answer, also one that goes under its label.
+    let others_under = other_row_under(ui, label, fits);
+    let beside = fits && !others_under;
     let (r, drawn_w) = if beside {
         ui.horizontal(|ui| {
             let h = crate::theme::layout::current().control_h;
@@ -110,6 +120,31 @@ pub(super) fn choice_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mu
         ui.ctx().request_discard("a choice group changed width");
     }
     r
+}
+
+/// Each choice row of one card (`choice_row`), by its label: whether its
+/// group fits beside the label, and the pass it was drawn in.
+#[derive(Clone, Default)]
+struct CardRows(std::collections::HashMap<String, (bool, u64)>);
+
+/// Notes whether the choice row `label` of this card `fits` beside its
+/// label, and says whether another row of the card, drawn this pass or the
+/// last, does not: then every group of the card goes under its label. A row
+/// left out of the last pass (a settings search hides it) does not count.
+fn other_row_under(ui: &egui::Ui, label: &str, fits: bool) -> bool {
+    let card = ui.unique_id().with("prefs::choice_rows");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (changed, under) = ui.ctx().data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<CardRows>(card);
+        let changed = rows.0.insert(label.to_owned(), (fits, pass)).map(|(f, _)| f) != Some(fits);
+        let under = rows.0.iter().any(|(l, (f, drawn))| l != label && !f && drawn + 1 >= pass);
+        (changed, under)
+    });
+    if changed {
+        // The rows drawn before this one in the card took the old answer.
+        ui.ctx().request_discard("a choice row changed its alignment");
+    }
+    under
 }
 
 impl App {
@@ -584,5 +619,33 @@ mod tests {
         let k = "xy";
         let v = serde_json::json!({ "jog": { p: { k: 25.0 } } });
         assert_eq!(v["jog"]["rapid"]["xy"], 25.0);
+    }
+
+    /// Review "Re-review code" m6: the group width was kept under the label
+    /// only, and "3D background" is drawn in Settings and in the view menu.
+    /// Two rows of one label in two places each keep their own width: a
+    /// narrow group stays beside its label, a wide one goes under its own.
+    #[test]
+    fn a_choice_row_keeps_its_width_per_place() {
+        use egui::{vec2, Rect};
+        use egui_kittest::kittest::Queryable;
+        const LABEL: &str = "Place";
+        const COLUMN_W: f32 = 400.0;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(2.0 * COLUMN_W + 40.0, 300.0)).build_ui(|ui| {
+            ui.horizontal_top(|ui| {
+                for (name, w) in [("narrow group", 60.0), ("wide group", 330.0)] {
+                    ui.allocate_ui(vec2(COLUMN_W, 300.0), |ui| {
+                        ui.set_width(COLUMN_W);
+                        ui.vertical(|ui| super::choice_row(ui, LABEL, |ui| ui.add_sized(vec2(w, 20.0), egui::Button::new(name))));
+                    });
+                }
+            });
+        });
+        h.run_steps(6);
+        let labels: Vec<Rect> = h.get_all_by_label(LABEL).map(|n| n.rect()).collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        let (narrow, wide) = (h.get_by_label("narrow group").rect(), h.get_by_label("wide group").rect());
+        assert!(narrow.min.x > labels[0].max.x && narrow.min.y < labels[0].max.y, "the narrow group {narrow:?} is not beside its label {:?}", labels[0]);
+        assert!(wide.min.y >= labels[1].max.y - 0.5, "the wide group {wide:?} is not under its label {:?}", labels[1]);
     }
 }
