@@ -846,3 +846,101 @@ fn the_disconnect_question_says_that_the_machine_is_stopped_first() {
         h.get_by_label_contains("stops the machine and its spindle first");
     }
 }
+
+fn paused_job(reason: PauseReason) -> MachineState {
+    let mut m = running();
+    m.job.state = JobState::Paused;
+    m.status.state = "Hold:0".into();
+    m.job.pause_reason = Some(reason);
+    m
+}
+
+fn request(id: u64, op: &str) -> Value {
+    json!({ "id": id, "op": op, "summary": op, "args": {}, "age_s": 1.0, "state": "pending" })
+}
+
+/// Waits out the arm delay, then says whether Allow can be clicked.
+fn allow_enabled(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>) -> bool {
+    std::thread::sleep(APPROVAL_ARM + std::time::Duration::from_millis(80));
+    h.run_steps(2);
+    !h.get_by_label("Allow").accesskit_node().is_disabled()
+}
+
+/// Seen on the real TTC450: an agent's resume of a job the person paused
+/// could never be allowed, because the box asked for a free machine.
+#[test]
+fn approval_lets_the_person_allow_resuming_a_paused_job() {
+    let m = paused_job(PauseReason::User);
+    let mut h = harness(Tab::Control, status(&m));
+    set_status(&mut h, with_approvals(&m, json!([request(16, "job_resume")])));
+    assert!(allow_enabled(&mut h), "Allow is open for a resume of a paused job");
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
+    assert_eq!(last(&h, "approve"), json!({ "id": 16 }));
+}
+
+#[test]
+fn approval_lets_the_person_allow_cycle_start_in_a_hold() {
+    let m = paused_job(PauseReason::ProgramPause { line: 3 });
+    let mut h = harness(Tab::Control, status(&m));
+    set_status(&mut h, with_approvals(&m, json!([request(17, "cycle_start")])));
+    assert!(allow_enabled(&mut h), "Allow is open for cycle start at a program pause");
+}
+
+#[test]
+fn approval_of_a_move_stays_closed_while_a_job_is_paused() {
+    let m = paused_job(PauseReason::User);
+    let mut h = harness(Tab::Control, status(&m));
+    set_status(&mut h, with_approvals(&m, json!([jog_request(18)])));
+    assert!(!allow_enabled(&mut h), "a jog is not allowed in a paused job");
+}
+
+#[test]
+fn approval_of_a_resume_after_a_rejected_line_stays_closed() {
+    let m = paused_job(PauseReason::Error { code: 20, line: 4, text: "unsupported command".into() });
+    let mut h = harness(Tab::Control, status(&m));
+    set_status(&mut h, with_approvals(&m, json!([request(19, "job_resume")])));
+    assert!(!allow_enabled(&mut h), "skipping a rejected line takes the two-step question in the program card");
+}
+
+#[test]
+fn approval_of_a_resume_at_a_tool_change_waits_for_the_helper() {
+    let m = paused_job(PauseReason::ToolChange { tool: 2, line: 6 });
+    let mut h = harness(Tab::Control, status(&m));
+    set_status(&mut h, with_approvals(&m, json!([request(20, "job_resume"), request(21, "toolchange_continue")])));
+    assert!(!allow_enabled(&mut h), "the tool change helper's state is not known: no resume");
+}
+
+/// A job at a tool change whose helper has done every step.
+fn ready_tool_change(op: &str) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
+    let mut m = paused_job(PauseReason::ToolChange { tool: 2, line: 6 });
+    m.status.state = "Idle".into();
+    let mut h = harness(Tab::Control, status(&m));
+    {
+        // Run code leaves Z to the person: the helper counts it as `set_z`.
+        let t = json!({ "active": true, "tool": 2, "line": 6, "count": 1, "strategy": "code", "steps": ["change"], "done": ["change", "set_z"] });
+        let mut s = h.state().be.shared.lock().unwrap();
+        s.slots.insert("canned:toolchange_status".into(), t.clone());
+        s.slots.insert("tc".into(), t);
+    }
+    h.run_steps(4);
+    set_status(&mut h, with_approvals(&m, json!([request(22, op)])));
+    h
+}
+
+/// Review of the Allow box: at a tool change the window goes on only with
+/// `toolchange_continue`. A plain resume there skips the helper, so the code
+/// after the change (Run code) would not run.
+#[test]
+fn approval_of_a_plain_resume_at_a_ready_tool_change_stays_closed() {
+    for op in ["job_resume", "cycle_start"] {
+        let mut h = ready_tool_change(op);
+        assert!(!allow_enabled(&mut h), "{op}: the window goes on at a tool change only through the helper");
+    }
+}
+
+#[test]
+fn approval_of_continue_at_a_ready_tool_change_opens() {
+    let mut h = ready_tool_change("toolchange_continue");
+    assert!(allow_enabled(&mut h), "the helper is done: the person can allow Continue");
+}

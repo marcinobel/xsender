@@ -261,3 +261,19 @@ async fn a_settings_file_from_before_still_loads() {
     assert_eq!(call(&again, "config_get", json!({})).await["safe_height"], json!(7.5));
     std::fs::write(&file, text).unwrap();
 }
+
+/// Review of hazard H66: the probe takes the board's G92 shift off the work
+/// offset it sets. A G92 kept from an older `$#` may be out of date (the
+/// board's own controller changes it), so an answer without one stops the
+/// probe before it moves.
+#[tokio::test]
+async fn a_probe_needs_the_g92_shift_of_the_newest_answer() {
+    let _turn = TURN.lock().await;
+    let (b, svc) = connected(|i| { i.homing_on = false; i.touches = true; }).await;
+    op(&svc, "offsets", json!({})).await.unwrap();
+    b.i.lock().unwrap().hides_offsets = true;
+    b.clear();
+    let r = op(&svc, "probe", json!({ "kind": "z" })).await;
+    assert!(r.as_ref().is_err_and(|e| e.contains("G92")), "{r:?}");
+    assert!(!b.ran().iter().any(|l| l.contains("G38")), "no probe move: {:?}", b.ran());
+}

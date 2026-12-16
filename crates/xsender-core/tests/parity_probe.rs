@@ -99,3 +99,51 @@ async fn plan_shows_the_routine_without_moving_and_circuit_test_reads_the_pin() 
     let t = call(&svc, "probe_test", json!({})).await;
     assert_eq!(t["triggered"], json!(true));
 }
+
+/// The work offset the board uses on each axis: active G54 + G92 + tool length offset.
+fn wco(svc: &xsender_core::Service) -> [f64; 3] {
+    let st = svc.controller().state();
+    let get = |k: &str| st.offsets.get(k).copied().unwrap_or([0.0; 3]);
+    let (g54, g92, tlo) = (get("G54"), get("G92"), get("TLO"));
+    [0, 1, 2].map(|i| g54[i] + g92[i] + tlo[i])
+}
+
+/// A G92 shift left on the board (the TTC450's own controller sets one when
+/// it probes) must not move the zero the probe sets: the touch still reads
+/// the plate thickness.
+#[tokio::test]
+async fn probe_z_counts_a_g92_shift_on_the_board() {
+    let (_sim, svc) = sim_service(Some(PLATE), true).await;
+    call(&svc, "goto", json!({ "x": -150, "y": -150, "z": -40, "machine": true })).await;
+    call(&svc, "console_send", json!({ "line": "G92 Z10" })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let g92 = svc.controller().state().offsets.get("G92").copied().unwrap();
+    assert!(g92[2].abs() > 1.0, "the test needs a real shift: {g92:?}");
+    call(&svc, "probe", json!({ "kind": "z", "plate": "z_only", "z_thickness": 20 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    // Plate top at machine Z -50 reads work Z 20: the board's offset is -70.
+    assert!(near(wco(&svc)[2], -70.0), "work offset {:?}", wco(&svc));
+}
+
+#[tokio::test]
+async fn probe_x_counts_a_g92_shift_on_the_board() {
+    let (_sim, svc) = sim_service(Some(PLATE), true).await;
+    call(&svc, "goto", json!({ "x": -190, "y": -190, "z": -47, "machine": true })).await;
+    call(&svc, "console_send", json!({ "line": "G92 X7" })).await;
+    call(&svc, "probe", json!({ "kind": "x", "xy_thickness": 5, "bit_diameter": 6 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    assert!(near(wco(&svc)[0], -192.0), "work offset {:?}", wco(&svc));
+}
+
+#[tokio::test]
+async fn probe_z_counts_a_tool_length_offset() {
+    let (_sim, svc) = sim_service(Some(PLATE), true).await;
+    call(&svc, "goto", json!({ "x": -150, "y": -150, "z": -40, "machine": true })).await;
+    call(&svc, "console_send", json!({ "line": "G43.1 Z2" })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let tlo = svc.controller().state().offsets.get("TLO").copied().unwrap_or([0.0; 3]);
+    assert!(near(tlo[2], 2.0), "xsender reads the tool length offset: {tlo:?}");
+    call(&svc, "probe", json!({ "kind": "z", "plate": "z_only", "z_thickness": 20 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    assert!(near(wco(&svc)[2], -70.0), "work offset {:?}", wco(&svc));
+}

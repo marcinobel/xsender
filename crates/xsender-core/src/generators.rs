@@ -262,6 +262,12 @@ impl Corner {
     }
 }
 
+/// The G54..G59 offset that makes machine position `machine` read `work`,
+/// when the board also adds `shift` (its G92 offset plus tool length offset).
+pub fn wcs_offset(machine: f64, work: f64, shift: f64) -> f64 {
+    machine - work - shift
+}
+
 /// One step of a probing routine.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProbeStep {
