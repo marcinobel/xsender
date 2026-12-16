@@ -115,7 +115,11 @@ fn facts_fit_check_on_load_and_test_run() {
     h.get_by_label("· X goes 12 mm past the right end");
     // Test run: check mode in the controller.
     h.state().be.shared.lock().unwrap().slots.insert("canned:job_dry_run".into(), json!({ "ok": true, "blocking": [], "warnings": [], "check_mode": { "state": "completed", "errors": [{ "line": 3, "text": "error:20 Unsupported command" }], "lines_checked": 5 } }));
-    // The details scroll under the pinned run row.
+    // The details scroll under the pinned run row. UI plan B5: the
+    // "Run options" fold holds Test run.
+    reveal(&mut h, "Run options");
+    h.get_by_label("Run options").click();
+    h.run_steps(3);
     reveal(&mut h, "Test run");
     h.get_by_label("Test run").click();
     h.run_steps(2);
@@ -141,6 +145,10 @@ fn run_outline_style_and_speed() {
     h.get_by_label("Run").click();
     h.run_steps(2);
     assert_eq!(last(&h, "job_run"), json!({ "start_line": null }));
+    // UI plan B5: the "Run options" fold holds the outline shape and speed.
+    reveal(&mut h, "Run options");
+    h.get_by_label("Run options").click();
+    h.run_steps(3);
     reveal(&mut h, "Outline style: Square");
     h.get_by_label("Outline style: Square").click();
     h.run_steps(2);
@@ -178,8 +186,9 @@ fn program_pause_explains_and_resumes_with_one_click() {
     h.run_steps(2);
     assert_eq!(calls(h, "job_resume"), vec![json!({})]);
     assert!(calls(h, "cycle_start").is_empty(), "a paused job resumes through the job");
-    // The card's own Stop job (the top bar has one too).
-    get_within(h, "Program panel", "Stop job").click();
+    // UI plan B3b: "Hold and Stop job only in the safety cluster".
+    assert!(h.query_all_by_label("Stop job").all(|n| !panel.contains_rect(n.rect())), "no Stop job in the card");
+    get_within(h, "Top bar", "Stop job").click();
     h.run_steps(2);
     assert_eq!(calls(h, "job_stop"), vec![json!({})]);
 }
@@ -204,7 +213,8 @@ fn error_pause_shows_the_rejected_line_and_skips_on_a_second_click() {
     // line. One call, nothing else.
     assert_eq!(calls(h, "job_resume"), vec![json!({})]);
     assert!(calls(h, "cycle_start").is_empty() && calls(h, "toolchange_continue").is_empty());
-    get_within(h, "Program panel", "Stop job").click();
+    // UI plan B3b: "Hold and Stop job only in the safety cluster".
+    get_within(h, "Top bar", "Stop job").click();
     h.run_steps(2);
     assert_eq!(calls(h, "job_stop"), vec![json!({})]);
 }
@@ -221,14 +231,19 @@ fn tool_change_pause_points_to_the_tool_change_card() {
 #[test]
 fn run_row_has_one_action_set_per_state() {
     let mut h = job_harness(&running(10));
-    // "Hold", the same word and the same feed hold as the top bar (UX-07).
-    get_within(&h, "Program panel", "Hold").click();
+    // UI plan B3b: "Hold and Stop job only in the safety cluster"; the
+    // top bar's Hold is the feed hold (UX-07).
+    let card = rect_of(&h, "Program panel");
+    for b in ["Hold", "Stop job"] {
+        assert!(h.query_all_by_label(b).all(|n| !card.contains_rect(n.rect())), "no {b} in the card");
+    }
+    get_within(&h, "Top bar", "Hold").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "feed_hold").len(), 1);
-    assert!(calls(&h, "job_pause").is_empty(), "both Holds make the same call");
+    assert!(calls(&h, "job_pause").is_empty(), "Hold is the feed hold");
     assert!(h.query_by_label("Pause after this move").is_none(), "no soft pause without a pause routine");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Run").is_none(), "no Run while running");
-    get_within(&h, "Program panel", "Stop job");
+    get_within(&h, "Top bar", "Stop job");
     let mut idle = machine("Idle");
     idle.job.state = JobState::Loaded;
     set_status(&mut h, with_file(&idle));
@@ -342,11 +357,10 @@ fn summary_at_job_end_and_restart_near_the_stop_line() {
     // The fit is checked again once the job ended.
     assert_eq!(calls(&h, "job_dry_run").len(), 2);
     fits(&mut h);
-    reveal(&mut h, "Start 10 lines before the stop (line 30)");
-    h.get_by_label("Start 10 lines before the stop (line 30)").click();
-    h.run_steps(2);
-    // Starting part-way asks first and says what the program set before.
-    h.get_by_label("Run from line 30").click();
+    // UI plan C2: "After Stop job: 'Run from line N…' in the summary,
+    // reusing the confirm". Starting part-way asks first and says what the
+    // program set before.
+    h.get_by_label("Run from line 30…").click();
     h.run_steps(2);
     assert!(calls(&h, "job_run").is_empty());
     h.get_by_label_contains("Before line 30 the program set: units mm (G21)");
@@ -363,7 +377,8 @@ fn summary_at_job_end_and_restart_near_the_stop_line() {
     m.job.state = JobState::Completed;
     m.status.state = "Idle".into();
     set_status(&mut h, with_file(&m));
-    h.get_by_label("Job finished");
+    // UI plan C2: "after finish: 'Job finished · run time'".
+    h.get_by_label("Job finished · 00:01:01");
 }
 
 #[test]
