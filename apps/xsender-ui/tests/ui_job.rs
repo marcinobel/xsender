@@ -201,7 +201,9 @@ fn error_pause_shows_the_rejected_line_and_skips_on_a_second_click() {
     h.get_by_label("Rejected line: G1 Y10");
     h.get_by_label("error 25: Repeated word");
     h.get_by_label("The next moves assume this line ran. Stop the job, or skip the line if you are sure.");
-    assert_eq!(h.query_all_by_label("Resume").count(), 1, "the run row offers Stop job and Skip, not Resume");
+    // UI plan C4: the top bar's button reads "Skip line…" here, so no
+    // Resume is left anywhere.
+    assert_eq!(h.query_all_by_label("Resume").count(), 0, "the run row offers Stop job and Skip, not Resume");
     // Skipping takes two clicks.
     h.get_by_label("Skip this line and continue…").click();
     h.run_steps(2);
@@ -290,7 +292,9 @@ fn every_resume_path_asks_before_skipping_a_rejected_line() {
     h.key_press(Key::Space);
     h.run_steps(3);
     assert!(h.query_by_label(ask).is_none(), "Space never resumes");
-    get_within(&h, "Top bar", "Resume").click();
+    // UI plan C4: the top-bar button reads "Skip line…" for a rejected-line
+    // pause, same action.
+    get_within(&h, "Top bar", "Skip line…").click();
     h.run_steps(2);
     h.get_by_label(ask);
     h.get_by_label("Cancel").click();

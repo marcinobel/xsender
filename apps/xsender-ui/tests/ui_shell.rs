@@ -190,10 +190,12 @@ fn hold_keeps_its_slot_in_every_state() {
             let (st, cfg) = with_every_chip(&m);
             let mut h = harness_with_config(Tab::Control, st, w, hh, cfg);
             h.run_steps(2);
-            let lead = ["Hold", "Resume", "Continue job"]
+            // UI plan C4: the top-bar button reads "Skip line…" for a
+            // rejected-line pause, same action – in the same slot.
+            let lead = ["Hold", "Resume", "Continue job", "Skip line…"]
                 .iter()
                 .find_map(|l| h.query_all_by_label(l).find(|n| rect_of(&h, bar).contains_rect(n.rect())).map(|n| n.rect()))
-                .unwrap_or_else(|| panic!("{w}, {name}: no Hold, Resume or Continue job in {bar}"));
+                .unwrap_or_else(|| panic!("{w}, {name}: no Hold, Resume, Continue job or Skip line… in {bar}"));
             let now = get_within(&h, bar, "Stop now").rect();
             assert_eq!(*first.get_or_insert(lead), lead, "{w}, {name}: the first slot moved");
             assert_eq!(*stop_now.get_or_insert(now), now, "{w}, {name}: Stop now moved");
@@ -266,7 +268,8 @@ fn tool_change_pause_reads_in_the_pill_rail_and_title() {
 #[test]
 fn rail_follows_the_state() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
-    assert_eq!(h.state().rail_color(), T.ok);
+    // UI plan E9 (owner decision Q3): "Grey pill and rail for Idle".
+    assert_eq!(h.state().rail_color(), T.dim);
     set_status(&mut h, status(&running()));
     // The pill reads (and announces) the state word only; the percent is in
     // the chip next to it, once (VD-17, UX-L3).
@@ -379,9 +382,13 @@ fn connection_lost_during_a_job_offers_reconnect() {
 
 #[test]
 fn a_tip_shows_once_and_can_be_dismissed() {
-    let mut h = harness(Tab::Control, status(&machine("Idle")));
+    // UI plan F3: "Tip: No program loaded" is not shown when the program
+    // card shows its empty state, so the not-homed tip stands in for it.
+    let mut m = machine("Idle");
+    m.status.homed = false;
+    let mut h = harness(Tab::Control, status(&m));
     h.get_by_role_and_label(Role::Alert, "Tip");
-    h.get_by_label("No program loaded. Open a file in the program card, or drop one on the window.");
+    h.get_by_label("The machine is not homed. Positions and limits are only right after homing.");
     h.get_by_label("Got it").click();
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Alert, "Tip").is_none());

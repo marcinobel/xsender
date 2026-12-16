@@ -282,6 +282,11 @@ impl App {
         if !g.allowed() {
             return g;
         }
+        // Not homed since an alarm that may lose position (owner decision Q1).
+        let trust = self.position_gate();
+        if !trust.allowed() {
+            return trust;
+        }
         self.rotary_run_gate(&file, Some(m))
     }
 

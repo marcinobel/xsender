@@ -16,9 +16,10 @@ fn state_chip_names_every_controller_state() {
         ("Run", "Running"),
         ("Hold", "Hold"),
         ("Jog", "Jogging"),
-        ("Check", "Check"),
+        // UI plan C6: "Check and Sleep pills explain themselves".
+        ("Check", "Check mode – nothing moves"),
         ("Home", "Homing"),
-        ("Sleep", "Sleep"),
+        ("Sleep", "Sleep – reset and home to go on"),
         ("Tool", "Tool"),
         ("Door", "Door open"),
         ("Alarm", "Alarm"),
@@ -62,12 +63,14 @@ fn alarm_shows_description_and_offers_unlock_or_home() {
     set_status(&mut h, status(&machine("Home")));
     set_status(&mut h, status(&machine("Idle")));
     assert!(h.query_all_by_label("After alarm 2").next().is_none(), "homing ends the follow-up");
-    // A hard limit says the position may be lost; Dismiss also ends it.
+    // A hard limit says the position may be lost; "I checked – run
+    // anyway" also ends it (UI plan A6, owner decision Q1: the banner offers
+    // "Home now" and "I checked – run anyway").
     m.alarm = Some(AlarmInfo { code: 1, title: "Hard limit".into(), help: String::new() });
     set_status(&mut h, status(&m));
     set_status(&mut h, status(&idle));
     h.get_by_label("Jog off the switch, then home again before running: the position may be lost.");
-    h.get_by_label("Dismiss").click();
+    h.get_by_label("I checked – run anyway").click();
     h.run_steps(2);
     assert!(h.query_all_by_label("After alarm 1").next().is_none());
     // Alarm 11: home first, so no Unlock.

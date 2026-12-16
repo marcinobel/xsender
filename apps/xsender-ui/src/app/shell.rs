@@ -19,7 +19,8 @@ const COMPACT_BAR_W: f32 = 1300.0;
 const PILL_TEXT_W: f32 = 240.0;
 /// The connection pill shrinks to this before the chips fold into one.
 const PILL_MIN_W: f32 = 120.0;
-/// Narrowest the connection pill gets (only "…"; the tooltip has it all).
+/// Narrowest the connection pill gets (only its menu caret; the tooltip
+/// has it all).
 const PILL_FLOOR_W: f32 = 32.0;
 /// Room kept for the state pill before its width is measured.
 const STATE_PILL_MIN_W: f32 = 120.0;
@@ -45,6 +46,8 @@ const BRAND_INSET: f32 = 4.0;
 /// The connection pill's status dot: its slot and radius.
 const LINK_DOT: f32 = 10.0;
 const LINK_DOT_R: f32 = 4.5;
+/// The connection pill's menu caret.
+const CARET: f32 = 12.0;
 /// The status bar's state dot and its icons.
 const STATUS_DOT: f32 = 8.0;
 const STATUS_ICON: f32 = 14.0;
@@ -62,6 +65,14 @@ fn fold_text(n: usize) -> String {
 fn spindle_badge_text(m: &MachineState) -> String {
     let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
     format!("{} {:.0}", if laser { "Laser" } else { "Spindle" }, m.status.spindle_rpm)
+}
+
+/// The spindle or laser badge, while it turns.
+fn spindle_badge(ui: &mut egui::Ui, m: &MachineState) {
+    let a = &m.status.accessories;
+    if a.spindle_cw || a.spindle_ccw {
+        ui_kit::badge(ui, &spindle_badge_text(m), T.warn);
+    }
 }
 
 /// Connect arguments for a target, as `connect` takes them.
@@ -156,13 +167,19 @@ fn right_group(ui: &mut egui::Ui, last_w: &mut f32, add: impl FnOnce(&mut egui::
 }
 
 impl App {
-    /// The derived state shown in the pill, the rail and the title.
+    /// The derived state shown in the pill, the rail and the title, with
+    /// the window's "position not trusted" mark.
     pub(super) fn shown_state(&self, m: &Option<MachineState>) -> (String, Tone) {
         match m {
-            Some(m) => gate::display_state(m),
+            Some(m) => self.shown_of(m),
             None if self.daemon_ended() => ("Not connected".into(), Tone::Neutral),
             None => ("Starting".into(), Tone::Neutral),
         }
+    }
+
+    /// `shown_state` of a known machine.
+    fn shown_of(&self, m: &MachineState) -> (String, Tone) {
+        self.with_trust(gate::display_state(m))
     }
 
     /// The daemon was there and has ended: only Retry starts it again.
@@ -196,10 +213,16 @@ impl App {
                         ui.add_space(space::S);
                         let chips = self.chip_list(m, status);
                         let fit = self.fit_left(ui, m, &chips);
+                        let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
+                        // Home first, so chips and the pill's width never
+                        // move it (B3a).
+                        if let Some(m) = connected {
+                            self.home_button(ui, m);
+                        }
                         self.connection_pill(ui, m, fit.pill_w);
                         self.chips(ui, chips, fit.fold_chips);
-                        if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) {
-                            self.home_and_spindle(ui, m, fit.spindle_badge);
+                        if let Some(m) = connected.filter(|_| fit.spindle_badge) {
+                            spindle_badge(ui, m);
                         }
                     });
                     let mut w = self.bar_right_w;
@@ -207,7 +230,7 @@ impl App {
                     let cluster_right = row.right() - bell - space::S - gap;
                     right_group(ui, &mut w, |ui| {
                         let (label, tone) = self.shown_state(m);
-                        let word = m.as_ref().map(|m| gate::state_word(m).0).unwrap_or_else(|| label.clone());
+                        let word = m.as_ref().map(|m| self.with_trust(gate::state_word(m)).0).unwrap_or_else(|| label.clone());
                         // The percent shows once: in the progress chip, or
                         // in the narrow action bar; the pill keeps it only
                         // when neither shows (VD-17, UX-L4).
@@ -219,6 +242,9 @@ impl App {
                             Some(j) => (j.clone(), j),
                             None => (shown, word),
                         };
+                        // The compact bar keeps the state's first words; the
+                        // name and the alert banner have the rest.
+                        let shown = if compact { compact_word(&shown).to_string() } else { shown };
                         ui_kit::state_pill_named(ui, &shown, &word, tone);
                         if let Some(m) = m.as_ref().filter(|_| chip) {
                             ui_kit::badge(ui, &progress_text(m), T.text);
@@ -301,8 +327,26 @@ impl App {
             // Always this wide, so the bar never shifts when the text
             // changes; a long target or firmware string ends in "…" and the
             // tooltip has it all.
-            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate().min_size(vec2(width, 0.0));
-            let r = ui_kit::tip(ui.add(b), format!("{text}\nOpen for Disconnect"));
+            // A caret says it opens a menu (F2). At its narrowest the pill
+            // is the caret alone: "…" says no more, and the name has it all.
+            let caret = egui::IdSalt::new("connection_caret");
+            let mark = egui::Atom::custom(caret, vec2(CARET, CARET));
+            let caret_only = width < PILL_FLOOR_W + CARET + ui.spacing().item_spacing.x;
+            let b = if caret_only {
+                egui::Button::new(mark)
+            } else {
+                egui::Button::new(RichText::new(&text).color(T.text)).truncate().right_text(mark)
+            };
+            let a = b.min_size(vec2(width, 0.0)).atom_ui(ui);
+            if let Some(cr) = a.rect(caret) {
+                crate::ui_kit::icons::paint(ui.painter(), cr, Icon::CaretDown, T.dim);
+            }
+            let r = a.response;
+            if caret_only {
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+            }
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_has_popup(egui::accesskit::HasPopup::Menu));
+            let r = ui_kit::tip(r, format!("{text}\nOpen for Disconnect"));
             egui::Popup::menu(&r).show(|ui| {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
                 if ui_kit::btn_sm(ui, "Disconnect", true).clicked() {
@@ -404,9 +448,7 @@ impl App {
         }
     }
 
-    fn home_and_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState, spindle_badge: bool) {
-        // Kept apart from the often-clicked connection pill: one click homes.
-        ui.add_space(space::L);
+    fn home_button(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         // Homing clears the alarms it can clear (`gate::can_home`), so it
         // stays allowed in those (L-8).
         let g = gate::can_home(m);
@@ -415,11 +457,10 @@ impl App {
         if g.explain(r).clicked() {
             self.be.call("home", json!({}));
         }
-        let a = &m.status.accessories;
-        if spindle_badge && (a.spindle_cw || a.spindle_ccw) {
-            ui_kit::badge(ui, &spindle_badge_text(m), T.warn);
-        }
+        // Kept apart from the often-clicked connection pill: one click homes.
+        ui.add_space(space::L);
     }
+
 
     /// The one Hold behind every Hold button and the hold half of the hold
     /// toggle: a feed hold, which stops at once and is always safe to send.
@@ -480,7 +521,7 @@ impl App {
                 };
                 let k = if matches!(go, GoOn::Cycle(_)) { k_cycle } else { k_toggle };
                 let g = go.gate().cloned().unwrap_or_else(gate::Gate::open);
-                let r = tone_btn_hint(ui, "Resume", k.as_deref(), Tone::Ok, g.allowed(), size);
+                let r = tone_btn_hint(ui, go_on_label(&go), k.as_deref(), Tone::Ok, g.allowed(), size);
                 let r = if g.allowed() { r.on_hover_text(hint) } else { g.explain(r) };
                 if r.clicked() {
                     self.resume(m);
@@ -566,21 +607,24 @@ impl App {
                     // The dot takes the derived state's colour (the same as
                     // the pill and the rail), so a paused job never shows a
                     // green dot next to an amber pill.
-                    let (_, tone) = gate::display_state(m);
+                    let (_, tone) = self.shown_of(m);
                     let (r, _) = ui.allocate_exact_size(vec2(STATUS_DOT, STATUS_DOT), egui::Sense::hover());
                     ui.painter().circle_filled(r.center(), STATUS_DOT / 2.0, ui_kit::tone_color(tone));
                     caption(ui, "Controller");
                     ui.label(RichText::new(st).small().color(T.text));
-                    ui.separator();
-                    let p = m.status.mpos;
-                    let pos = format!("{:.3} {:.3} {:.3}", p[0], p[1], p[2]);
-                    if stale {
-                        // The last report before the link dropped: dimmed and said so.
-                        caption(ui, &format!("MPos ({})", super::control::LAST_KNOWN.to_lowercase()));
-                    } else {
-                        caption(ui, "MPos");
+                    // Work position first: it is what a person checks, and
+                    // it stays when the panel is hidden (B4).
+                    let xyz = |p: [f64; 3]| format!("{:.3} {:.3} {:.3}", p[0], p[1], p[2]);
+                    for (name, what, p) in [("WPos", "work position", m.status.wpos), ("MPos", "machine position", m.status.mpos)] {
+                        ui.separator();
+                        if stale {
+                            // The last report before the link dropped: dimmed and said so.
+                            caption(ui, &format!("{name} ({})", super::control::LAST_KNOWN.to_lowercase()));
+                        } else {
+                            caption(ui, name);
+                        }
+                        value(ui, what, xyz(p));
                     }
-                    value(ui, "machine position", pos);
                     ui.separator();
                     caption(ui, "F");
                     value(ui, "feed", format!("{:.0}", m.status.feed));
@@ -911,6 +955,22 @@ fn node_bounds(ui: &egui::Ui, r: Rect) {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
         n.set_bounds(egui::accesskit::Rect { x0: r.min.x.into(), y0: r.min.y.into(), x1: r.max.x.into(), y1: r.max.y.into() });
     });
+}
+
+/// A state's words before " – " ("Check mode – nothing moves" → "Check
+/// mode"), for the compact top bar.
+fn compact_word(word: &str) -> &str {
+    word.split(" – ").next().unwrap_or(word)
+}
+
+/// The go-on button's words: "Continue job" at a tool change, "Skip line…"
+/// after a rejected line (it asks first, C4), else "Resume".
+fn go_on_label(go: &GoOn) -> &'static str {
+    match go {
+        GoOn::ToolChange(_) => "Continue job",
+        GoOn::Skip { .. } => "Skip line…",
+        GoOn::Job(_) | GoOn::Cycle(_) | GoOn::Nothing => "Resume",
+    }
 }
 
 /// "62 % · 00:03:10 left" for the progress chip.

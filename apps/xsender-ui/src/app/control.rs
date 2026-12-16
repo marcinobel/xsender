@@ -1165,6 +1165,7 @@ impl App {
     /// is off for the same reason, or stays on for Home all (`home_group`).
     fn goto_group(&mut self, ui: &mut Ui, m: &MachineState) {
         let free = gate::machine_free(m);
+        let corner = self.corner_gate(m, &free);
         if !free.allowed() {
             let what = if gate::can_home(m).allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
             let said = self.off_said.as_deref() == Some(free.reason());
@@ -1174,8 +1175,9 @@ impl App {
         section(ui, "Go to");
         ui.horizontal_wrapped(|ui| {
             for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
-                let r = free.explain(icon_text_btn(ui, Icon::Target, text, name, free.allowed()));
-                let r = if free.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
+                let g = if ax == "XY" { &corner } else { &free };
+                let r = g.explain(icon_text_btn(ui, Icon::Target, text, name, g.allowed()));
+                let r = if g.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
                 if r.clicked() {
                     self.be.call("goto_zero", json!({ "axes": ax }));
                 }
@@ -1214,11 +1216,24 @@ impl App {
         });
     }
 
+    /// Park, the corners and Go to XY0 are machine positions or move
+    /// sideways: they need a free machine, homing, and a position the
+    /// window trusts (owner decision Q1, `position_gate`).
+    fn corner_gate(&self, m: &MachineState, free: &Gate) -> Gate {
+        if !free.allowed() {
+            free.clone()
+        } else if !m.status.homed {
+            Gate::closed("Home the machine first")
+        } else {
+            self.position_gate()
+        }
+    }
+
     /// Park, then the corners as a 2×2 grid laid out like the table (back
     /// row first), so the block never wraps unevenly. Park and the corners
     /// are machine positions: they need homing.
     fn park_and_corners(&mut self, ui: &mut Ui, m: &MachineState, free: &Gate) {
-        let corner = if free.allowed() && !m.status.homed { Gate::closed("Home the machine first") } else { free.clone() };
+        let corner = self.corner_gate(m, free);
         ui.horizontal_top(|ui| {
             if corner.explain(icon_text_btn(ui, Icon::Target, "Park", "Park", corner.allowed())).clicked() {
                 self.be.call("park", json!({}));

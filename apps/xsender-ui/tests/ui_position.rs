@@ -19,12 +19,17 @@ fn at(wpos: [f64; 3], mpos: [f64; 3]) -> xsender_core::MachineState {
 #[test]
 fn dro_shows_work_and_machine_position_with_chosen_decimals() {
     let mut h = harness(Tab::Control, status(&at([12.3456, -4.5, 3.0], [-150.0, -120.25, -40.0])));
-    h.get_by_label_contains("12.346");
-    // In the DRO and in the status bar.
+    // In the DRO and in the status bar: UI plan B4, "Status bar shows WPos
+    // (work position) next to MPos".
+    assert_eq!(h.get_all_by_label_contains("12.346").count(), 2);
     assert_eq!(h.get_all_by_label_contains("-120.250").count(), 2);
     patch_config(&mut h, json!({ "dro_decimals": 1 }));
-    h.get_by_label_contains("12.3");
-    assert!(h.query_by_label_contains("12.346").is_none());
+    // The DRO follows the choice; the status bar keeps three decimals for
+    // MPos, and for WPos since UI plan B4 ("Status bar shows WPos").
+    let card = rect_of(&h, "Machine panel");
+    let in_card = |part: &str| h.query_all_by_label_contains(part).filter(|n| card.contains_rect(n.rect())).count();
+    assert!(in_card("12.3") > 0);
+    assert_eq!(in_card("12.346"), 0);
 }
 
 #[test]
@@ -104,8 +109,9 @@ fn type_into_dro(h: &mut egui_kittest::Harness<'static, xsender_ui::app::App>, s
 #[test]
 fn typed_value_sets_the_current_position() {
     let mut h = harness(Tab::Control, status(&at([12.3456, 0.0, 0.0], [-150.0, -100.0, -10.0])));
-    // One click does not open the editor; a double-click does.
-    h.get_by_label_contains("12.346").click();
+    // One click does not open the editor; a double-click does. (The status
+    // bar shows 12.346 too: UI plan B4.)
+    get_within(&h, "Machine panel", "X work position 12.346 mm. Activate to type a new value").click();
     h.run_steps(2);
     assert!(h.query_by_label("X work position").is_none());
     h.get_by_label("X work position 12.346 mm. Activate to type a new value");
