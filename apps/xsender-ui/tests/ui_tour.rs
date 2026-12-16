@@ -593,7 +593,7 @@ fn tour() {
         ("a17-door-open", "Door:1", "Door open"),
         ("a18-homing", "Home", "Homing"),
         ("a19-check-mode", "Check", "Check mode – nothing moves"),
-        ("a20-sleep", "Sleep", "Sleep – reset and home to go on"),
+        ("a20-sleep", "Sleep", "Sleep – reset, then home"),
         ("a21-jogging", "Jog", "Jogging"),
     ] {
         t.scene(n, |s| {
