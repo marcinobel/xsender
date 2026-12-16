@@ -33,6 +33,21 @@ Found while fixing hazard H52 ([PR #2](https://github.com/marcinobel/xsender/pul
 | Work offset shown with `revert_wcs_at_end` on | xsender sends no `$G` after the job, so the old offset stays on screen | Send `$G` after every job end |
 | Offline rotary values | Not tied to a machine | Store the machine they were saved for |
 
+## From the second real-machine session (2026-12-15)
+
+Found on the owner's TTC450 Ultra; details in [`docs/twotrees.md`](twotrees.md), "Checked on a real machine (2026-12-15)". Fixed on branch `feature/real-machine-fixes`: the probe and the tool change now count the board's G92 shift and tool length offset (hazard H66); the Allow box lets a person allow an agent's resume by the window's own rules, and a resume request ends when the job already went on (H68); the probe test says when a board does not show its probe input; the fake TTC450 board copies the habits of this session (H67). Still open:
+
+| Item | Today | Recommended |
+|---|---|---|
+| Allow is grey for other agent requests in a pause | An agent's `probe`, `tool_length_probe` and `toolchange_step` in a paused job still need a free machine in the Allow box (`App::approval_gate`), though the window's own buttons allow them there | Give each its window gate; `probe_gate` reads the routine from the tab, so it needs the agent's `kind` |
+| Soft limits after the board unlocked itself | After a stop during homing the TTC450 reports Idle with soft limits on (`$20=1`) at a position it does not know. xsender refuses sideways go-to (H4), but jogs are still sent | Refuse or slow jogs while not homed on a board with `$22=1`, or warn in the window |
+| `[MSG:Pgm End]` after a reset in a job | The TTC450 sent it before its banner. xsender showed no harm | Copy it into the fake board if a test ever needs it |
+| A resume request in the first status report after a resume | A request is ended when nothing waits to go on, read from the job state and the last status. For up to one report (about 200 ms) after a person resumes, the status can still say `Hold`, so an Allow in that moment still sends the agent's resume (inferred from the code; no test forces it) | Count a running job as already gone on, whatever the status says |
+| An agent's resume when nothing waits | A `cycle_start` or console `~` asked when nothing is held now ends at once, with the reason "the job already went on"; at grblHAL's `Tool` state outside a job too | Say "nothing waits to go on" in that case |
+| The Allow box does not say why it is closed | Allow is grey, but the box shows no reason (`App::approval_gate` has one, for example "Continue job in the tool change card"). Tests can check only that Allow is off | Show the gate's reason under the buttons |
+| Probe input label on the TTC450 | The Probe card still shows "Probe input: off" on a board that never reports the pin | Hide the label when the board does not report the probe |
+| Fake TTC450 board gaps | It takes G-code in an alarm (Grbl answers `error:9`), and `G10 L2/L20` always write G54, whatever `P` says. No test depends on this yet | Answer `error:9` in an alarm and honour `P` before a test needs them |
+
 ## From the reviews of "no motion after a stop"
 
 Older faults, found by reading the code. No test shows them yet.

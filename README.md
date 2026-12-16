@@ -135,6 +135,7 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/stop-hunt.md`](docs/stop-hunt.md) | What each way to stop does in each machine state, the dangers found, and which are fixed |
 | [`docs/licenses.md`](docs/licenses.md) | gSender, SolidCraft and grblHAL license check and how each is used |
 | [`docs/twotrees.md`](docs/twotrees.md) | TwoTrees machine profiles and the TTC450 Ultra rotary |
+| [`docs/real-machine-tests.md`](docs/real-machine-tests.md) | The plan of the next tests on the owner's TTC450 Ultra: setup, steps, expected result, risk |
 | [`SDLC.md`](SDLC.md) | How every change is built: test-first loop, honest tests, design rules, code smells, reviews, definition of done. Its sources: [`docs/sdlc-sources.md`](docs/sdlc-sources.md) |
 | [`docs/decisions.md`](docs/decisions.md) | Owner decisions on scope and way of working, newest first |
 | [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, probing, pause and resume, rotary, tool-change, zeroing or `set_position` code |

@@ -17,6 +17,9 @@ and the fake boards cannot show. What was checked already is in `twotrees.md`,
   "medium" or "high".
 - Begin each session with `status`, `firmware_info` and `$#`. Write down any G92
   shift or tool length offset that is on the board.
+- An xsender probe sets work Z 0 at the top of the stock under the plate,
+  not at the top of the plate. Before a go-to near work Z 0, take the puck or
+  the block away, or go to the plate's thickness plus the gap.
 - Write each result into `twotrees.md` the same day. A fault becomes a test on a
   fake board first (`SDLC.md`, a bug fix starts with a test), then a fix.
 
@@ -45,8 +48,9 @@ Run them in this order: each one needs what the tests before it showed.
 - **Setup:** homed, spindle off.
 - **Steps:** jog towards the X maximum in 10 mm steps, then one step past it.
   The same for Y. Then a continuous jog towards the limit and `jog_stop`.
-- **Expected:** a jog past the travel is refused before it is sent, or the
-  board answers `error:15` and stays Idle, with no alarm. The continuous jog
+- **Expected:** xsender shortens a jog past the travel to the travel (its
+  answer says `clamped`), or says the machine is already at the travel limit.
+  The board stays Idle, with no alarm and no `error:15`. The continuous jog
   stops at the limit.
 - **Can catch:** a travel in xsender that differs from `$130`–`$132`, a jog
   that ends in a limit alarm.
@@ -54,7 +58,8 @@ Run them in this order: each one needs what the tests before it showed.
 
 ### 3. Go-to, park and corners while not homed
 
-- **Setup:** board just switched on, not homed.
+- **Setup:** a park position saved earlier with `park_set` (on a homed
+  machine). Then the board switched off and on, not homed.
 - **Steps:** `goto` X 50 Y 50; `park`; `goto_corner`. Then home and do the
   same again.
 - **Expected:** before homing, each move sideways is refused, with the reason
@@ -66,7 +71,7 @@ Run them in this order: each one needs what the tests before it showed.
 
 - **Setup:** puck (19 mm) under the bit, gap above 25 mm.
 - **Steps:** probe Z with the board's hand controller. Do not clear G92. Then
-  probe Z with xsender. Go to work Z 5 over the puck.
+  probe Z with xsender. Go to work Z 24 (19 mm puck plus 5 mm).
 - **Expected:** after the xsender probe, work Z 0 is the top of the stock under
   the puck. The bit stops 5 mm above the puck (measure with a gauge or the
   camera). This proves the fix of 2026-12-15 (hazard H66) on the real board.
@@ -78,9 +83,10 @@ Run them in this order: each one needs what the tests before it showed.
 
 - **Setup:** the TwoTrees corner block, or a square block of known size,
   clamped at a bed corner.
-- **Steps:** `probe_plan`, then a probe XYZ. Go to work X 0 Y 0 Z 5.
-- **Expected:** the bit is above the corner of the stock, within about 0.1 mm
-  (camera and gauge).
+- **Steps:** `probe_plan`, then a probe XYZ. Take the block away. Go to work
+  X 0 Y 0 Z 5.
+- **Expected:** the bit is 5 mm above the corner of the stock, within about
+  0.1 mm (camera and gauge).
 - **Can catch:** a wrong bit diameter in the X/Y math, a wrong direction on
   this machine, a G92 X or Y shift.
 - **Risk:** medium. **Approvals:** probe, go-to.
@@ -110,8 +116,9 @@ Run them in this order: each one needs what the tests before it showed.
 - **Setup:** air job as in test 7, spindle off.
 - **Steps:** set feed override to 50 %, 150 % and back to 100 % in a job.
   Watch the speed in `status`.
-- **Expected:** the board reports `Ov:` with the new value at once; the time
-  left in `job_status` changes with it.
+- **Expected:** the board reports `Ov:` with the new value at once, and the
+  speed in `status` follows it. The time left in `job_status` does not count
+  overrides today: record how far it is off.
 - **Can catch:** overrides that the board ignores or reports late.
 - **Risk:** low. **Approvals:** job run.
 
@@ -164,9 +171,15 @@ Run them in this order: each one needs what the tests before it showed.
 - **Setup:** two bits, the puck, a job with `M6 T2` in the air.
 - **Steps:** run the job once each with Pause, Standard (plate) and Run code.
   Follow the steps in the window.
-- **Expected:** the spindle stops before the change, Z after the change is
-  right (measure 5 mm above the puck), the job goes on at its old feed and
-  spindle speed (hazards H19, H65, H66).
+- **Expected:**
+  - Standard: xsender stops the spindle and lifts before the change. Z after
+    the change is right: take the puck away and go to work Z 5, then measure.
+    The job goes on at its old feed, and the spindle starts again at its old
+    speed before it moves down (hazards H19, H65, H66).
+  - Pause and Run code: xsender sends no spindle stop of its own and does not
+    set Z; the person (or the code) does. Continue job opens only after Z is
+    set. With Run code, the code after the change runs before the job goes
+    on (hazard H68).
 - **Can catch:** a step that the TTC450 board answers differently than the
   fake board.
 - **Risk:** medium. **Approvals:** each step.
@@ -185,8 +198,9 @@ Run them in this order: each one needs what the tests before it showed.
 
 - **Setup:** homed, Idle.
 - **Steps:** `sleep`. Then try a jog. Then reset and connect.
-- **Expected:** the board reports Sleep; the jog is refused; after the reset
-  the board is in alarm and needs homing.
+- **Expected:** the board reports Sleep. xsender does not check for Sleep
+  before a jog, so record what the board answers. After the reset the board
+  is in alarm and needs homing.
 - **Can catch:** a jog sent to a sleeping board, a state that xsender does not
   know.
 - **Risk:** low. **Approvals:** jog.
