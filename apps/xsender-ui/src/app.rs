@@ -300,9 +300,15 @@ pub struct App {
     link: Option<(bool, Option<Value>)>,
     /// The connection dropped during a job: connect arguments to reconnect.
     lost_job: Option<Value>,
-    /// A limit alarm (1 or 2) was cleared and the machine has not homed
-    /// since: the banner keeps the next steps up.
+    /// The "position not trusted" mark: the alarm that may have lost the
+    /// position; kept until a homing or "I checked – run anyway" (see
+    /// `alerts::track_limit`).
     limit_follow: Option<u32>,
+    /// Last frame's homed flag while connected (a homing that sent no
+    /// status shows as the flag coming back).
+    homed_last: Option<bool>,
+    /// "Switch the machine to millimetres?" ($13=0) waits for its answer.
+    inch_ask: bool,
     /// Errors up to this id were dismissed from the banner.
     banner_error_seen: u64,
     /// Tips dismissed from the banner this session.
@@ -531,6 +537,8 @@ impl App {
             link: None,
             lost_job: None,
             limit_follow: None,
+            homed_last: None,
+            inch_ask: false,
             banner_error_seen: 0,
             tips_dismissed: vec![],
             recent_targets: vec![],

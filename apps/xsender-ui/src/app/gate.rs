@@ -43,8 +43,19 @@ impl Gate {
 /// move until its reset, also while the state already reads Idle.
 const STOPPING: &str = "The machine is stopping";
 
+/// A board that reports in inches (`$13=1`) is not moved by the daemon
+/// (hazard H34); every motion gate gives this reason and the alert banner
+/// has the way out.
+pub const REPORTS_INCHES: &str = "The machine reports in inches – send $13=0 first";
+
 fn connected(m: &MachineState) -> bool {
     m.connection.state == ConnState::Connected
+}
+
+/// Closes an otherwise open motion gate on a board that reports in inches:
+/// the daemon refuses every move there (hazard H34).
+fn unless_inches(g: Gate, m: &MachineState) -> Gate {
+    if g.allowed() && xsender_core::safety::reports_inches(m) { Gate::closed(REPORTS_INCHES) } else { g }
 }
 
 /// A job is being sent: running, paused or stopping.
@@ -90,7 +101,7 @@ pub fn machine_free(m: &MachineState) -> Gate {
         JobState::Running => Gate::closed("A job is running"),
         JobState::Paused => Gate::closed("A job is paused – stop it first"),
         JobState::Stopping => Gate::closed("The job is stopping"),
-        _ => controller_busy(m).map_or_else(Gate::open, Gate::closed),
+        _ => unless_inches(controller_busy(m).map_or_else(Gate::open, Gate::closed), m),
     }
 }
 
@@ -104,6 +115,12 @@ pub fn controller_idle(m: &MachineState) -> Gate {
 /// from the parsed field or from the state text.
 fn door_substate(m: &MachineState) -> Option<i32> {
     m.status.substate.or_else(|| m.status.state.split(':').nth(1).and_then(|s| s.trim().parse().ok()))
+}
+
+/// The board says the safety door is closed: `Door:0` (ready to resume) or
+/// `Door:3` (closed, restoring after the park).
+pub fn door_closed(m: &MachineState) -> bool {
+    m.status.state.starts_with("Door") && matches!(door_substate(m), Some(0 | 3))
 }
 
 /// A paused job or a hold may go on: connected, not in alarm, the safety
@@ -228,7 +245,7 @@ pub fn can_home(m: &MachineState) -> Gate {
             return Gate::closed("Stop the job first");
         }
         let code = m.alarm.as_ref().map(|a| a.code);
-        return match code {
+        let g = match code {
             Some(c) if home_clears(c) && (c == 11 || homing_enabled(m)) => Gate::open(),
             Some(c) if home_clears(c) => Gate::closed("Homing is off on this machine ($22) – unlock instead"),
             // No alarm code (yet): as before, homing is offered when the
@@ -236,6 +253,7 @@ pub fn can_home(m: &MachineState) -> Gate {
             None if homing_enabled(m) => Gate::open(),
             _ => Gate::closed("Unlock first – see the alarm banner"),
         };
+        return unless_inches(g, m);
     }
     machine_free(m)
 }
@@ -252,13 +270,14 @@ pub fn can_jog(m: &MachineState) -> Gate {
     if let Some(why) = busy {
         return Gate::closed(why);
     }
-    match (&m.job.state, &m.job.pause_reason) {
+    let g = match (&m.job.state, &m.job.pause_reason) {
         (JobState::Running, _) => Gate::closed("A job is running"),
         (JobState::Stopping, _) => Gate::closed("The job is stopping"),
         (JobState::Paused, Some(PauseReason::ToolChange { .. } | PauseReason::ProgramPause { .. })) => Gate::open(),
         (JobState::Paused, _) => Gate::closed("A job is paused – resume or stop it first"),
         _ => Gate::open(),
-    }
+    };
+    unless_inches(g, m)
 }
 
 /// The tool-change helper's steps are done (from `toolchange_status`), so the
@@ -320,8 +339,11 @@ pub fn state_word(m: &MachineState) -> (String, Tone) {
             None => ("Alarm".into(), Tone::Danger),
         };
     }
-    if st == "Door" {
-        return ("Door open".into(), Tone::Warn);
+    if st.starts_with("Door") {
+        // `Door:0` (and 3, restoring after the park) is closed; the others
+        // mean the door is open or opening (E8a: words, not "Door:1").
+        let word = if door_closed(m) { "Door closed" } else { "Door open" };
+        return (word.into(), Tone::Warn);
     }
     match m.job.state {
         JobState::Paused => {
@@ -339,7 +361,15 @@ pub fn state_word(m: &MachineState) -> (String, Tone) {
         _ => {}
     }
     match st {
-        "Idle" => ("Idle".into(), Tone::Ok),
+        // The daemon will not move it, so it must not look ready (A7).
+        "Idle" if xsender_core::safety::reports_inches(m) => ("Inches – will not move".into(), Tone::Warn),
+        // Neutral: colour only where it means something (owner decision
+        // Q3, ISA-101); green stays for a run and a finished job.
+        "Idle" => ("Idle".into(), Tone::Neutral),
+        // The pill says what the state means (C6); the alert banner has
+        // the way out.
+        "Check" => ("Check mode – nothing moves".into(), Tone::Warn),
+        "Sleep" => ("Sleep – reset and home to go on".into(), Tone::Warn),
         "Run" => ("Running".into(), Tone::Primary),
         "Jog" => ("Jogging".into(), Tone::Primary),
         "Home" => ("Homing".into(), Tone::Primary),
@@ -374,9 +404,10 @@ mod tests {
         // (controller, job, pause reason) -> (can_set_zero, machine_free, label, tone)
         type Row<'a> = (&'a str, JobState, Option<PauseReason>, bool, bool, &'a str, Tone);
         let rows: Vec<Row> = vec![
-            ("Idle", None, Option::None, true, true, "Idle", Tone::Ok),
-            ("Idle", Loaded, Option::None, true, true, "Idle", Tone::Ok),
-            ("Idle", Completed, Option::None, true, true, "Idle", Tone::Ok),
+            // Plan E9 (owner decision Q3): "Grey pill and rail for Idle".
+            ("Idle", None, Option::None, true, true, "Idle", Tone::Neutral),
+            ("Idle", Loaded, Option::None, true, true, "Idle", Tone::Neutral),
+            ("Idle", Completed, Option::None, true, true, "Idle", Tone::Neutral),
             ("Run", Running, Option::None, false, false, "Running 62 %", Tone::Primary),
             ("Hold", Running, Option::None, false, false, "Hold", Tone::Warn),
             ("Idle", Paused, Some(PauseReason::User), false, false, "Paused", Tone::Warn),
@@ -526,6 +557,37 @@ mod tests {
         for (name, g) in [("free", machine_free(&s)), ("resume", can_resume(&s)), ("quiet", machine_quiet(&s)), ("jog", can_jog(&s)), ("home", can_home(&s)), ("zero", can_set_zero(&s)), ("helper", controller_idle(&s))] {
             assert_eq!(g.reason(), "The machine is stopping", "{name}");
         }
+    }
+
+    /// Hazard H34: the daemon refuses to move a board in inches; the window
+    /// says so on every motion control instead of looking ready.
+    #[test]
+    fn a_machine_in_inches_closes_every_motion_gate() {
+        let mut inch = m("Idle", JobState::Loaded, None);
+        inch.settings.insert(13, "1".into());
+        for (name, g) in [("free", machine_free(&inch)), ("jog", can_jog(&inch)), ("home", can_home(&inch)), ("run", run_blocked(&inch, None)), ("probe", can_probe(&inch))] {
+            assert_eq!(g.reason(), REPORTS_INCHES, "{name}");
+        }
+        // Settings stay open: sending $13=0 is the way out.
+        assert!(machine_quiet(&inch).allowed());
+        assert_eq!(state_word(&inch), ("Inches – will not move".to_string(), Tone::Warn));
+        // An alarm or a moving machine is the more pressing reason.
+        let mut a = inch.clone();
+        a.status.state = "Alarm".into();
+        assert!(machine_free(&a).reason().contains("alarm"));
+        inch.settings.insert(13, "0".into());
+        assert!(machine_free(&inch).allowed() && can_jog(&inch).allowed());
+    }
+
+    #[test]
+    fn door_and_controller_states_read_in_words() {
+        for (st, sub, word) in [("Door", Some(1), "Door open"), ("Door:1", None, "Door open"), ("Door", Some(2), "Door open"), ("Door", Some(0), "Door closed"), ("Door:0", None, "Door closed")] {
+            let mut d = m(st, JobState::None, None);
+            d.status.substate = sub;
+            assert_eq!(state_word(&d), (word.to_string(), Tone::Warn), "{st} {sub:?}");
+        }
+        assert_eq!(state_word(&m("Check", JobState::None, None)).0, "Check mode – nothing moves");
+        assert_eq!(state_word(&m("Sleep", JobState::None, None)).0, "Sleep – reset and home to go on");
     }
 
     #[test]
