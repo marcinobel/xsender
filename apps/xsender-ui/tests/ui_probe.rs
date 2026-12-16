@@ -399,3 +399,18 @@ fn probe_undo_goes_when_another_zero_follows() {
     h.run_steps(2);
     assert!(calls(&h, "set_position").is_empty());
 }
+
+/// The TTC450 Ultra never shows the probe input: an open test there means
+/// nothing, and the window says so instead of blaming the plate.
+#[test]
+fn a_board_that_hides_the_probe_input_says_so_after_the_test() {
+    let mut h = probe_tab();
+    h.get_by_label("Probe…").click_accesskit();
+    h.run_steps(4);
+    let note = "This board does not show the probe input, so the test cannot see the plate. Its probe still works.";
+    h.state().be.shared.lock().unwrap().slots.insert("canned:probe_test".into(), json!({ "triggered": false, "pins": "", "board_reports_probe": false, "note": note }));
+    h.get_by_label("Test circuit").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label_contains("does not show the probe input");
+    assert!(h.query_by_label_contains("Circuit open").is_none(), "no blame on the plate");
+}

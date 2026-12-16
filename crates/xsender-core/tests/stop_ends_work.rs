@@ -910,3 +910,22 @@ async fn the_code_after_a_tool_change_runs_at_each_tool_change() {
     let seen: Vec<_> = ran.iter().filter(|l| ["M5", "M3 S8000", "G4 P0.1", "G4 P0.2"].contains(&l.as_str())).collect();
     assert_eq!(seen, ["M5", "M3 S8000", "G4 P0.1", "M5", "M3 S8000", "G4 P0.2"]);
 }
+
+/// Seen on the real TTC450: the person resumed the job in the window while an
+/// agent's resume still waited; the request stayed open, so a late Allow
+/// could act on a job that had gone on.
+#[tokio::test]
+async fn a_resume_request_ends_when_the_job_goes_on_without_it() {
+    let _turn = TURN.lock().await;
+    let (_b, svc) = cutting().await;
+    op(&svc, "job_pause", json!({})).await.unwrap();
+    svc.controller().wait_for(5 * S, |s| s.job.state == JobState::Paused && s.status.state.starts_with("Hold")).await.unwrap();
+    let t = spawn(&svc, "job_resume", json!({}), Origin::Agent);
+    tokio::time::timeout(5 * S, async { while svc.approvals().len() != 1 { tokio::time::sleep(S / 20).await } }).await.expect("the agent's request waits");
+    op(&svc, "job_resume", json!({})).await.unwrap();
+    svc.controller().wait_for(5 * S, |s| s.job.state == JobState::Running && s.status.state == "Run").await.unwrap();
+    assert_eq!(svc.approvals().len(), 0, "nothing left to allow: the job already went on");
+    let r = tokio::time::timeout(5 * S, t).await.expect("the agent gets an answer").unwrap();
+    let e = r.unwrap_err();
+    assert!(e.contains("went on") && !e.contains("denied"), "{e}");
+}

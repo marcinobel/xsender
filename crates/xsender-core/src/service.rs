@@ -808,6 +808,9 @@ const HOLD_MAX: Duration = Duration::from_secs(3600);
 /// How long the new positions may take after `$13` changed: one report (200 ms)
 /// and the answer to `$#`.
 const NEW_POSITIONS_MAX: Duration = Duration::from_secs(2);
+/// What the circuit test says on a board that never shows its probe input.
+const PROBE_PIN_HIDDEN: &str = "This board does not show the probe input, so the test cannot see the plate. Its probe still works: use \"Start without testing…\" in the window, and probe slowly the first time.";
+
 const EXPIRED: &str = "expired";
 const OWED_AFTER_HOLD: &str = "The hold is over. Resume again: xsender first puts back the place and the modes of the job.";
 const HOLD_ENDED_AT_TOOL_CHANGE: &str = "The hold is over. The job still waits at the tool change.";
@@ -1152,6 +1155,12 @@ impl Service {
         }
     }
 
+    /// Whether something waits for a resume: a paused job, or a hold or a
+    /// door without one.
+    fn waits_to_go_on(st: &MachineState) -> bool {
+        st.job.state == JobState::Paused || st.status.state.starts_with("Hold") || st.status.state.starts_with("Door")
+    }
+
     /// Why nobody can allow or use this request any more, if so.
     fn over(&self, x: &Approval, policy: &MachinePolicy) -> Option<&'static str> {
         let now = self.inner.ctl.mark();
@@ -1160,6 +1169,8 @@ impl Service {
             Some("was ended by a stop, a reset, an alarm or a lost link")
         } else if resumes && x.since.holds != now.holds {
             Some("was ended by a later hold")
+        } else if resumes && !Self::waits_to_go_on(&self.inner.ctl.state()) {
+            Some("was ended because the job already went on")
         } else if x.subject != self.subject(&x.op, &x.args) {
             Some("was for an earlier version of this program or macro")
         } else if x.created.elapsed().as_secs() > policy.approval_timeout_s {
@@ -1254,7 +1265,7 @@ impl Service {
                 Ok(since)
             }
             // Dropped while it waited.
-            Ok(Err(_)) => bail!("this request ended, because the program or macro changed, a hold came, or it got too old; ask again: {summary}"),
+            Ok(Err(_)) => bail!("this request ended, because the program or macro changed, a hold came, the job went on, or it got too old; ask again: {summary}"),
             Ok(Ok(false)) => bail!("a person denied this request (approval {id}): {summary}"),
             Err(_) => {
                 let expired = {
@@ -2200,7 +2211,12 @@ impl Service {
             }
             "probe_test" => {
                 let st = self.require_connected()?;
-                Ok(json!({ "triggered": st.status.pins.contains('P'), "pins": st.status.pins }))
+                let mut t = json!({ "triggered": st.status.pins.contains('P'), "pins": st.status.pins });
+                if !crate::profiles::shows_probe_pin(st.connection.machine.as_deref()) {
+                    t["board_reports_probe"] = json!(false);
+                    t["note"] = json!(PROBE_PIN_HIDDEN);
+                }
+                Ok(t)
             }
             "macro_list" => Ok(json!(config::load_macros())),
             "macro_save" => {
@@ -3141,6 +3157,39 @@ impl Service {
         v
     }
 
+    /// The shift the board adds on top of G54..G59 on each axis: its G92
+    /// offset plus its tool length offset, read from the answer to a new
+    /// `$#`, never from an older copy. Another program (the TTC450's own
+    /// controller) can have changed them.
+    pub(crate) async fn board_shift(&self) -> Result<[f64; 3]> {
+        let r = self.send("$#").await?;
+        let (mut g92, mut tlo) = (None, None);
+        for l in &r.lines {
+            if let protocol::Incoming::Bracket { key, value } = protocol::parse_line(l) {
+                match key.as_str() {
+                    "G92" => g92 = protocol::parse_coords(&value),
+                    "TLO" => tlo = protocol::parse_tlo(&value),
+                    _ => {}
+                }
+            }
+        }
+        let g92 = g92.context("the board did not report its G92 offset ($#)")?;
+        // Grbl 0.9 and some boards send no TLO line: then there is no tool length offset.
+        let tlo = tlo.unwrap_or([0.0; 3]);
+        Ok([0, 1, 2].map(|i| g92[i] + tlo[i]))
+    }
+
+    /// Sets coordinate system `wcs` (1 = G54) on `axis` so machine position
+    /// `machine` reads `work`, with the board's `shift` (from `board_shift`)
+    /// taken off. Returns the offset written.
+    pub(crate) async fn set_work_axis(&self, wcs: u32, axis: usize, machine: f64, work: f64, shift: [f64; 3]) -> Result<f64> {
+        let origin = generators::wcs_offset(machine, work, shift[axis]);
+        let l = ['X', 'Y', 'Z'][axis];
+        self.send(&format!("G10 L2 P{wcs} {l}{}", fmt_num(origin))).await?;
+        self.inner.zeros.lock().unwrap().zeroed_since_home[axis] = true;
+        Ok(origin)
+    }
+
     async fn run_probe(&self, kind: ProbeKind, corner: Corner, pc: &config::ProbeConfig) -> Result<Value> {
         let steps = generators::probe_steps(kind, corner, pc);
         let wcs = self
@@ -3151,6 +3200,8 @@ impl Service {
             .and_then(|m| m.split_whitespace().find(|w| is_wcs(w) && w.len() == 3).map(|w| w[1..].parse::<u32>().unwrap_or(54)))
             .unwrap_or(54)
             - 53;
+        // Read before the bit moves: the board can be busy later.
+        let shift = self.board_shift().await?;
         let mut last = [0.0f64; 3];
         let mut result = serde_json::Map::new();
         let res: Result<()> = async {
@@ -3183,10 +3234,8 @@ impl Service {
                     }
                     ProbeStep::SetFromTouch { axis, value } => {
                         let l = ['X', 'Y', 'Z'][*axis];
-                        let origin = last[*axis] - value;
-                        self.send(&format!("G10 L2 P{wcs} {l}{}", fmt_num(origin))).await?;
+                        let origin = self.set_work_axis(wcs, *axis, last[*axis], *value, shift).await?;
                         result.insert(l.to_ascii_lowercase().to_string(), json!({ "touch_mpos": last[*axis], "work_offset": origin }));
-                        self.inner.zeros.lock().unwrap().zeroed_since_home[*axis] = true;
                     }
                 }
             }

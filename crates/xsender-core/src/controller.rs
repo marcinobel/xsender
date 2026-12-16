@@ -1566,7 +1566,8 @@ impl Actor {
                         self.st.connection.vendor_firmware = Some(value.split(',').next().unwrap_or("").trim().to_string());
                     }
                     k if k.starts_with('G') || k == "TLO" || k == "HOME" => {
-                        if let Some(p) = protocol::parse_coords(&value) {
+                        let coords = if k == "TLO" { protocol::parse_tlo(&value) } else { protocol::parse_coords(&value) };
+                        if let Some(p) = coords {
                             self.st.offsets.insert(k.to_string(), p);
                             self.recompute_wco();
                         }

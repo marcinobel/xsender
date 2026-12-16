@@ -385,8 +385,9 @@ impl Service {
             .and_then(|m| m.split_whitespace().find(|w| is_wcs(w) && w.len() == 3).map(|w| w[1..].parse::<u32>().unwrap_or(54)))
             .unwrap_or(54)
             - 53;
-        self.send(&format!("G10 L2 P{p} Z{}", fmt_num(mz - wz))).await?;
-        self.inner.zeros.lock().unwrap().zeroed_since_home[2] = true;
+        let shift = self.board_shift().await?;
+        self.set_work_axis(p, 2, mz, wz, shift).await?;
+        // Only refreshes the offsets on screen; the offset is already set.
         let _ = self.send("$#").await;
         Ok(())
     }

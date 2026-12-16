@@ -157,6 +157,14 @@ pub enum SuggestedBy {
     Travel,
 }
 
+/// Whether a board shows its probe input (`Pn:P`) in its status reports,
+/// from the machine name it reports in `$I`. The TwoTrees TTC450 Ultra
+/// (board firmware 1.0.41) never does, though its probe works (seen on a real
+/// machine on 2026-12-15).
+pub fn shows_probe_pin(machine: Option<&str>) -> bool {
+    machine.and_then(by_name) != Some("twotrees_ttc450_ultra")
+}
+
 /// The profile for a machine name a board reports, such as TwoTrees'
 /// `LKS_TTC-450Ultra`. Spelling, case and separators do not matter.
 pub fn by_name(name: &str) -> Option<&'static str> {

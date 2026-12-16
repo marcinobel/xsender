@@ -124,6 +124,8 @@ pub(super) const Z_NOT_SET: &str = "Set Z for the new tool first, or confirm in 
 const Z_NOT_SET_FOLDED: &str = "Set Z for the new tool first, or confirm in the tool-change card (Show steps) that Z is unchanged";
 /// What the card says while the helper's state is not known yet.
 pub(super) const TC_CHECKING: &str = "Checking the tool-change steps…";
+/// Why an agent's plain resume at a tool change cannot be allowed.
+pub(super) const TC_AGENT_CONTINUE: &str = "The job is at a tool change: it goes on with Continue job in the tool change card, not with a plain resume";
 /// Why Z may not be set yet at a tool change: a Z set with the old tool in
 /// the spindle is wrong for the new one, yet the helper would count it.
 pub(super) const CHANGE_FIRST: &str = "Change the tool first, then set Z";
@@ -379,6 +381,24 @@ impl App {
             GoOn::Cycle(resume)
         } else {
             GoOn::Nothing
+        }
+    }
+
+    /// Whether a person may allow an agent's `op` now: the same gate as the
+    /// window's own button for it (`resume`). Going on from a pause uses
+    /// `go_on`, so a tool change goes on only through the helper, once its
+    /// steps are done, and a rejected line still takes the two-step skip
+    /// question; anything else needs a free machine.
+    pub(super) fn approval_gate(&self, op: &str, m: &MachineState) -> Gate {
+        let goes_on = matches!(op, "job_resume" | "cycle_start" | "toolchange_continue");
+        match self.go_on(m) {
+            _ if !goes_on => gate::machine_free(m),
+            GoOn::ToolChange(g) if op == "toolchange_continue" => g,
+            // A plain resume here would skip the helper, and with it the code after the change.
+            GoOn::ToolChange(_) => Gate::closed(TC_AGENT_CONTINUE),
+            GoOn::Job(g) | GoOn::Cycle(g) if op != "toolchange_continue" => g,
+            GoOn::Skip { line, .. } => Gate::closed(format!("Line {line} was rejected. Deny this request, then answer the skip question in the program card")),
+            GoOn::Job(_) | GoOn::Cycle(_) | GoOn::Nothing => gate::machine_free(m),
         }
     }
 

@@ -148,3 +148,37 @@ async fn code_pause_and_ignore_strategies() {
     let e = svc.call("toolchange_ack", json!({}), Origin::Cli).await.unwrap_err();
     assert!(format!("{e:#}").contains("not waiting"), "{e:#}");
 }
+
+/// The work offset the board uses on Z: G54 + G92 + tool length offset.
+fn wco_z(svc: &Service) -> f64 {
+    let st = svc.controller().state();
+    ["G54", "G92", "TLO"].iter().map(|k| st.offsets.get(*k).copied().unwrap_or([0.0; 3])[2]).sum()
+}
+
+/// A G92 shift on the board must not move the Z that a tool change sets:
+/// the plate still reads its thickness, and the same tool reads the same Z.
+#[tokio::test]
+async fn a_g92_shift_does_not_move_the_z_a_tool_change_sets() {
+    let (_sim, svc) = setup(json!({ "strategy": "flexible" })).await;
+    call(&svc, "console_send", json!({ "line": "G92 Z4" })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let before = wco_z(&svc);
+    assert!(svc.controller().state().offsets.get("G92").unwrap()[2].abs() > 1.0, "the test needs a real shift");
+    run_to_change(&svc).await;
+    call(&svc, "toolchange_step", json!({ "step": "probe_initial" })).await;
+    call(&svc, "toolchange_step", json!({ "step": "change" })).await;
+    call(&svc, "toolchange_step", json!({ "step": "probe_new" })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    assert!((wco_z(&svc) - before).abs() < 0.05, "same tool, same Z: {} vs {before}", wco_z(&svc));
+    call(&svc, "toolchange_continue", json!({})).await;
+    finish(&svc).await;
+
+    call(&svc, "config_set", json!({ "patch": { "toolchange": { "strategy": "standard" } } })).await;
+    call(&svc, "goto", json!({ "x": 0, "y": 0, "z": 5 })).await;
+    run_to_change(&svc).await;
+    call(&svc, "toolchange_step", json!({ "step": "probe_plate" })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    // Touch at machine -60 reads Z 15.
+    assert!((wco_z(&svc) + 75.0).abs() < 0.05, "{}", wco_z(&svc));
+    call(&svc, "job_stop", json!({})).await;
+}

@@ -181,6 +181,16 @@ pub fn parse_coords(value: &str) -> Option<V3> {
     v3(first).map(|x| x.0)
 }
 
+/// `[TLO:…]` from `$#`: one value is the Z offset, three are X, Y and Z.
+pub fn parse_tlo(value: &str) -> Option<V3> {
+    let v = parse_v(value.split(':').next()?)?;
+    match v.as_slice() {
+        [z] => Some([0.0, 0.0, *z]),
+        [x, y, z, ..] => Some([*x, *y, *z]),
+        _ => None,
+    }
+}
+
 /// Real-time command bytes (sent outside the line buffer).
 pub mod rt {
     pub const STATUS: u8 = b'?';
@@ -214,6 +224,14 @@ pub mod rt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tlo_with_one_value_is_the_z_offset() {
+        // Classic Grbl and grblHAL send one value for the Z tool length offset.
+        assert_eq!(parse_tlo("2.500"), Some([0.0, 0.0, 2.5]));
+        assert_eq!(parse_tlo("1.000,2.000,3.000"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_tlo("x"), None);
+    }
 
     #[test]
     fn status_grblhal() {

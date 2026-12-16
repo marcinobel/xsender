@@ -297,6 +297,8 @@ impl App {
             if let Some(t) = &tested {
                 if t["triggered"].as_bool().unwrap_or(false) {
                     ui_kit::done_line(ui, "Circuit closed – the plate works", egui::TextStyle::Small);
+                } else if let Some(note) = t["note"].as_str().filter(|_| t["board_reports_probe"] == json!(false)) {
+                    ui.label(RichText::new(note).text_style(egui::TextStyle::Small).color(T.warn));
                 } else {
                     ui.label(RichText::new("Circuit open – touch the plate to the bit to test").text_style(egui::TextStyle::Small).color(T.warn));
                 }

@@ -187,3 +187,72 @@ async fn ultra_profile_matches_the_real_machine() {
     let p = call(&svc, "machine_profiles", json!({})).await;
     assert_eq!(p["current"], json!("twotrees_ttc450_ultra"));
 }
+
+// Lessons from the second real-machine session (2026-12-15).
+
+/// A connected board with `setup`, from xsender's default settings.
+async fn ultra_with(setup: fake_ttc450::Setup) -> (fake_ttc450::FakeTtc450, Service, tokio::sync::MutexGuard<'static, ()>) {
+    let turn = TURN.lock().await;
+    home_dir();
+    let b = fake_ttc450::start_with(setup).await;
+    let svc = Service::new(Controller::spawn());
+    call(&svc, "config_set", json!({ "patch": { "machine_profile": "generic" } })).await;
+    call(&svc, "connect", json!({ "tcp": b.address })).await;
+    (b, svc, turn)
+}
+
+/// A stop during homing: the board answers ALARM:8, unlocks itself and says
+/// Idle at a position nobody knows. xsender must not trust it: not homed, and
+/// no sideways go-to.
+#[tokio::test]
+async fn a_stop_while_homing_leaves_the_machine_not_homed() {
+    let (_b, svc, _turn) = ultra().await;
+    call(&svc, "home", json!({})).await;
+    assert!(svc.controller().state().status.homed);
+    let s = svc.clone();
+    let homing = tokio::spawn(async move { s.call("home", json!({}), xsender_core::Origin::Cli).await });
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    call(&svc, "job_stop", json!({})).await;
+    let h = tokio::time::timeout(std::time::Duration::from_secs(10), homing).await.expect("homing ends").unwrap();
+    assert!(h.is_err(), "a stopped homing is no homing: {h:?}");
+    // The board's answer to the reset ends with its banner.
+    let answered = svc.controller().wait_for(std::time::Duration::from_secs(5), |s| s.status.state == "Idle" && s.interruptions > 0 && !s.status.homed).await;
+    let log = call(&svc, "console_log", json!({ "limit": 20 })).await;
+    let st = answered.unwrap_or_else(|_| panic!("the board unlocked itself, but xsender still counts the machine as homed; traffic: {log}"));
+    assert_eq!(st.connection.state, ConnState::Connected);
+    assert!(log.as_array().unwrap().iter().any(|l| l["text"] == "ALARM:8"), "the board's answer arrived: {log}");
+    let r = svc.call("goto", json!({ "x": 100, "y": 100 }), xsender_core::Origin::Cli).await;
+    assert!(r.as_ref().is_err_and(|e| format!("{e:#}").contains("not homed")), "{r:?}");
+}
+
+/// The board never shows `Pn:P`, so the touch test cannot see the plate.
+/// It must say so instead of "not touched", which reads as a broken clip.
+#[tokio::test]
+async fn the_probe_test_says_this_board_does_not_show_the_probe() {
+    let (_b, svc, _turn) = ultra().await;
+    let t = call(&svc, "probe_test", json!({})).await;
+    assert_eq!(t["board_reports_probe"], json!(false), "{t}");
+    assert!(t["note"].as_str().is_some_and(|n| n.contains("does not show the probe")), "{t}");
+}
+
+/// The probe itself works on this board: the touch sets work Z.
+#[tokio::test]
+async fn the_probe_works_though_the_board_never_shows_the_pin() {
+    let (_b, svc, _turn) = ultra_with(fake_ttc450::Setup { plate_z: Some(-20.0), ..Default::default() }).await;
+    call(&svc, "probe", json!({ "kind": "z", "plate": "z_only", "z_thickness": 19 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let g54 = svc.controller().state().offsets.get("G54").copied().unwrap();
+    assert!((g54[2] - -39.0).abs() < 0.01, "{g54:?}");
+}
+
+/// Seen on the real machine: the board's own hand controller probed and left
+/// G92 Z-27.201; xsender's probe then put work Z zero 27.2 mm too low.
+#[tokio::test]
+async fn the_probe_counts_the_shift_the_hand_controller_left() {
+    let (_b, svc, _turn) = ultra_with(fake_ttc450::Setup { plate_z: Some(-20.0), g92: [0.0, 0.0, -27.201, 0.0] }).await;
+    call(&svc, "probe", json!({ "kind": "z", "plate": "z_only", "z_thickness": 19 })).await;
+    call(&svc, "console_send", json!({ "line": "$#" })).await;
+    let st = svc.controller().state();
+    let z = st.offsets.get("G54").unwrap()[2] + st.offsets.get("G92").unwrap()[2];
+    assert!((z - -39.0).abs() < 0.01, "the plate top reads 19: work offset {z}");
+}

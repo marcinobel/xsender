@@ -516,9 +516,9 @@ impl App {
         if !armed {
             ctx.request_repaint_after(APPROVAL_ARM - since);
         }
-        let free = m.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
-        let can_allow = armed && free.allowed();
         let op = a["op"].as_str().unwrap_or("");
+        let free = m.as_ref().map(|m| self.approval_gate(op, m)).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
+        let can_allow = armed && free.allowed();
         let title = if MOVE_OPS.contains(&op) { "Agent wants to move the machine".to_string() } else { format!("Agent wants to: {}", crate::backend::op_label(op)) };
 
         if let Some(ApprovalKey::Deny) = self.approval_key.take() {
