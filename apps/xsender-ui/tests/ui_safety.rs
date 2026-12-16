@@ -74,8 +74,13 @@ fn tc(h: &mut Harness<'static, App>, steps: Value, done: Value) {
 #[test]
 fn a_running_job_disables_zero_motion_spindle_offsets_and_probe() {
     let mut h = loaded(Tab::Control, &running(), fits());
-    for b in ["Set 0 X", "Zero all", "Home", "Home X", "Go to X0", "Go to…", "CW", "Work offset"] {
+    for b in ["Set 0 X", "Zero all", "Home", "CW", "Work offset"] {
         assert!(disabled(&h, b), "{b} is disabled while a job runs");
+    }
+    // Plan 2026-12-16, B1: "a group that is off folds to one line" – the
+    // Go to and Home groups are not offered while a job runs.
+    for b in ["Home X", "Go to X0", "Go to…"] {
+        assert!(h.query_by_label(b).is_none(), "{b} is folded away while a job runs");
     }
     // Stopping the spindle never waits.
     assert!(!disabled(&h, "Stop spindle"));

@@ -257,6 +257,12 @@ pub struct App {
     /// (every motion group off for one reason, e.g. an alarm): the groups
     /// skip their own line for it (UX-L7).
     off_said: Option<String>,
+    /// Scroll the Control tab's jog pad into view on its next frame (the
+    /// alarm banner's "Unlock and jog away", plan B2).
+    reveal_jog_pad: bool,
+    /// The console's starting fold was set from the window height
+    /// (`console::fold_console_on_short_window`).
+    console_fold_set: bool,
     // Surfacing.
     surf: Value,
     /// The previewed surfacing program and its toolpath (the ghost layer).
@@ -395,6 +401,7 @@ impl App {
         if !narrow && self.tab == Tab::Console {
             self.tab = Tab::Control;
         }
+        self.fold_console_on_short_window(full);
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         let console_h = if narrow || self.console_popout {
             0.0
@@ -501,6 +508,8 @@ impl App {
             console_hist_pos: None,
             console_popout: false,
             off_said: None,
+            reveal_jog_pad: false,
+            console_fold_set: false,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
             surf_ghost: None,
             settings_search: String::new(),
