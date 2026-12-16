@@ -5,6 +5,8 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | After an alarm that may lose position, the window locks every sideways move until a full homing or "I checked – run anyway": Run, Go to X0/Y0/XY0, the typed Go to panel with X or Y, the Go to keys, Park, the corners, Outline and "Measure tool length now"; the same rule holds in the agent Allow box. Z moves, jogging and homing stay open as the way out. Go to XY0 itself does not need homing switches; Park, the corners and the tool sensor (machine positions) do. |
+| 2026-12-16 | Shop floor jog step buttons stay 48 wide (72 tall): at 72 wide the jog pad leaves the machine card while a job runs (plan E2). |
 | 2026-12-16 | The fit-check block's "Go to start" uses the existing Go to XY0 (lift to safe height, then work X0 Y0, same gate); "Move work zero" only scrolls to Set 0. No new kind of motion (`docs/ui-plan-2026-12-16.md` C3). |
 | 2026-12-16 | A fixed tool-length sensor takes the same "Before probing" circuit-test step as a touch plate, worded "press the sensor by hand"; "Measure tool length now" in Settings › Tool change gets the step too (plan A1). |
 | 2026-12-16 | When the room for a calibration move cannot be checked (not homed – the TTC450 never reports homed – or travel unknown), the move runs and the page says the room was not checked (plan D2). |
