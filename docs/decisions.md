@@ -5,6 +5,10 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | After an alarm that may lose position (1, 2, 3, 6–11), the window marks the position as not trusted until a homing: Run is off with "Home first", and the banner offers "Home now" and "I checked – run anyway". Window only; the daemon does not change (`docs/ui-plan-2026-12-16.md` A6). |
+| 2026-12-16 | "Reset preferences" (`config_reset`, also in the CLI and MCP) keeps machine setup – probe plate, tool change, rotary, machine profile, park, safe height, spindle and laser ranges, saved commands – and resets only look, notifications and keyboard. It saves an export first (plan A3). |
+| 2026-12-16 | Idle is shown neutral (grey pill and rail). Green stays for Run and "Job finished" (plan E9; ISA-101: colour only where it means something). |
+| 2026-12-16 | Position numbers show no leading zeros ("50.000", not "050.000") (plan E1). |
 | 2026-12-13 | `.mcp.json` is committed to the repository, although it holds paths into the owner's home folder. |
 | 2026-12-13 | Narrows the row below: a job in relative moves (G91) is not probed while it waits, because it would go on from wherever the probe leaves the tool. [Issue #8](https://github.com/marcinobel/xsender/issues/8) plans to convert G91 programs to G90 at load; then it is allowed. |
 | 2026-12-13 | A probe may run in any pause of a job, also an M0 tool change. xsender asks the router for the modes of the job first and puts them back after the probe (feed mode and feed, mm, distance mode, G0 or G1), so the job goes on as before. While a job waits only Z may be probed (`docs/hazards.md` H38). |

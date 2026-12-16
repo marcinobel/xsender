@@ -18,7 +18,7 @@ programs in mm, and set `$13=0` on such a machine.
 | `apps/xsender` | `xsender` binary: daemon, CLI, MCP server (`xsender mcp`), simulator launcher (`xsender sim`) |
 | `apps/xsender-ui` | `xsender-ui` desktop window (egui + wgpu); talks to the daemon |
 | `sim/patches/` | Patch for the grblHAL simulator (virtual switches and probe) |
-| `scripts/` | Reference fetch, parity table tool, screenshot script, gSender reader oracle |
+| `scripts/` | Reference fetch, parity table tool, screenshot scripts, gSender reader oracle |
 | `docs/` | Parity, hazards, licenses, TwoTrees machines, UI plan, core follow-ups, screenshots |
 
 The daemon owns the machine connection. The window, the CLI and MCP agents all
@@ -140,7 +140,9 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/decisions.md`](docs/decisions.md) | Owner decisions on scope and way of working, newest first |
 | [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, probing, pause and resume, rotary, tool-change, zeroing or `set_position` code |
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
-| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` |
+| [`docs/ui-audit-2026-12-16.md`](docs/ui-audit-2026-12-16.md) | Full UI audit from the `scripts/ui-tour.sh` shots, compared with other senders: ranked changes, information hierarchy, open owner decisions |
+| [`docs/ui-plan-2026-12-16.md`](docs/ui-plan-2026-12-16.md) | Plan to fix every audit finding with parallel worker agents (file-exclusive streams), then a fresh review swarm |
+| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` on the simulator. For every tab and page, and the dialogs, menus and machine states listed in `apps/xsender-ui/tests/ui_tour.rs` (about 150 shots, made-up data, no simulator, about 40 s), run `scripts/ui-tour.sh` (writes `target/ui-tour/`) |
 
 ## License
 

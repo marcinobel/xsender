@@ -17,7 +17,9 @@ Build, test and layout: @README.md
   `xsender jog` counts as a person and skips the owner's approval.
 - Project knowledge lives in the repository, mostly in `docs/` – owner decisions
   in `docs/decisions.md`. Do not keep project notes in agent memory files.
-- Screenshots come from `scripts/ui-screenshots.sh`.
+- Screenshots come from `scripts/ui-screenshots.sh` (simulator, key screens) and
+  `scripts/ui-tour.sh` (every tab and page, plus the dialogs and states listed in
+  `apps/xsender-ui/tests/ui_tour.rs`, made-up data).
 - A parity row is `done` only with a test that proves it. Change statuses with
   `scripts/parity.py set`, then run
   `cargo test -p xsender-core --test parity_doc --test hazards_doc`.
