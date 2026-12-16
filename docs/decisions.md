@@ -5,6 +5,7 @@ Agents read this before changing scope, defaults or the way of working.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | The position mark does not yet hold console lines, macros, XY probing, rotary find-center, the window's tool-change helper steps or `toolchange_continue`: they are listed as "not held" in H70 and H81 and decided later (`docs/core-followups.md`). |
 | 2026-12-16 | The first page of the Machine tab (was Info) is named "Overview", so the tab and its page do not share the name "Machine" (plan D6; lead's call, commit 6de937f). Settings keeps its grouped side list instead of the segmented sub-navigation: ten pages do not fit one row (plan E5). |
 | 2026-12-16 | After an alarm that may lose position, the window locks every sideways move until a full homing or "I checked – run anyway": Run, Go to X0/Y0/XY0, the typed Go to panel with X or Y, the Go to keys, Park, the corners, Outline and "Measure tool length now"; the same rule holds in the agent Allow box. Z moves, jogging and homing stay open as the way out. Go to XY0 itself does not need homing switches; Park, the corners and the tool sensor (machine positions) do. |
 | 2026-12-16 | Shop floor jog step buttons stay 48 wide (72 tall): at 72 wide the jog pad leaves the machine card while a job runs (plan E2). |
