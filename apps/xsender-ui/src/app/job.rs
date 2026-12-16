@@ -1051,7 +1051,8 @@ impl App {
         let Some(mut ed) = self.editor.take() else { return };
         let mut open = true;
         let mut save: Option<Option<String>> = None;
-        egui::Window::new("Edit program").open(&mut open).default_size(EDITOR_SIZE).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+        let centre = ctx.content_rect().center();
+        ui_kit::dialog(ctx, "Edit program", &mut open, |w| w.default_size(EDITOR_SIZE).pivot(egui::Align2::CENTER_CENTER).default_pos(centre), |ui| {
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut ed.find).hint_text("Find").desired_width(180.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find"));

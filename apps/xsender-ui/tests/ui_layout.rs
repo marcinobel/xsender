@@ -117,7 +117,8 @@ fn no_control_is_clipped_by_the_fixed_machine_card_width() {
     let mut h = harness(Tab::Info, status(&machine("Idle")));
     // Plan D6: "Info pages: Machine, Jobs (Statistics + History), Maintenance, About".
     for page in ["Jobs", "Maintenance", "About", "Machine"] {
-        h.get_by_role_and_label(egui::accesskit::Role::Button, page).click();
+        // Plan E5b: "Tools, Info and Settings page switches use `ui_kit::subnav`".
+        h.get_by_role_and_label(egui::accesskit::Role::TabList, "Info pages").get_by_role_and_label(egui::accesskit::Role::Tab, page).click();
         h.run_steps(3);
         bad.extend(clipped_controls(&h).into_iter().map(|c| format!("Info › {page}: {c}")));
     }

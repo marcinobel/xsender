@@ -96,14 +96,7 @@ impl App {
         // Hangs under the bell and stays on screen.
         let bell = self.bell_rect;
         let at = if bell.is_positive() { bell.right_bottom() + egui::vec2(0.0, space::S) } else { ctx.content_rect().right_top() + egui::vec2(-space::M, NOTICES_TOP) };
-        egui::Window::new("Notifications")
-            .open(&mut open)
-            .default_width(NOTICES_W)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(at)
-            .constrain(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
+        ui_kit::dialog(ctx, "Notifications", &mut open, |w| w.default_width(NOTICES_W).pivot(Align2::RIGHT_TOP).fixed_pos(at).constrain(true), |ui| {
             ui.horizontal(|ui| {
                 for t in ["All", "Errors", "Info", "Success"] {
                     if ui_kit::choice(ui, self.notices_tab == t, t).clicked() {

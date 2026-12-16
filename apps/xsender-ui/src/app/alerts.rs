@@ -259,7 +259,7 @@ impl App {
             // The empty program card says this already, bigger (F3). The
             // tip's text is owned by `display`; `ui_states` pins this.
             let empty_card = status.as_ref().is_none_or(|s| s["file"].is_null()) && self.rects.program.is_positive();
-            if !(empty_card && tip.starts_with("No program loaded")) {
+            if !(empty_card && display::covered_by_empty_program_card(tip)) {
                 return Some(Banner::Tip(tip));
             }
             skip.push(tip);

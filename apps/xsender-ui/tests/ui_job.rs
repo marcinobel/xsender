@@ -82,7 +82,9 @@ fn editor_finds_text_and_saves_the_program() {
     h.run_steps(2);
     h.get_by_label("Edit").click();
     h.run_steps(3);
-    h.get_by_label("Edit program");
+    // Plan E5b: the editor is a `ui_kit::dialog`, so its title is also a
+    // heading: ask for the window.
+    h.get_by_role_and_label(Role::Window, "Edit program");
     let f = h.get_by_role_and_label(Role::TextInput, "Find");
     f.focus();
     f.type_text("y1");
