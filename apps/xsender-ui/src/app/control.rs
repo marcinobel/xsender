@@ -1137,6 +1137,16 @@ impl App {
         // banner and the Home key (it clears some alarms); Home X, Y or Z
         // needs a free machine.
         let home_all = gate::can_home(m);
+        // Park, the corners and Go to XY0 are machine positions or move
+        // sideways: they need homing, and a position the window trusts
+        // (owner decision Q1).
+        let corner = if !free.allowed() {
+            free.clone()
+        } else if !m.status.homed {
+            Gate::closed("Home the machine first")
+        } else {
+            self.position_gate()
+        };
         section(ui, "Go to");
         if !free.allowed() {
             let what = if home_all.allowed() { "Go to, Park and Home X, Y, Z are off" } else { "Go to, Park and Home are off" };
@@ -1144,8 +1154,9 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             for (ax, text, name) in [("X", "X0", "Go to X0"), ("Y", "Y0", "Go to Y0"), ("Z", "Z0", "Go to Z0"), ("XY", "XY0", "Go to XY0")] {
-                let r = free.explain(icon_text_btn(ui, Icon::Target, text, name, free.allowed()));
-                let r = if free.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
+                let g = if ax == "XY" { &corner } else { &free };
+                let r = g.explain(icon_text_btn(ui, Icon::Target, text, name, g.allowed()));
+                let r = if g.allowed() { ui_kit::tip(r, format!("Rapid to work {ax} zero")) } else { r };
                 if r.clicked() {
                     self.be.call("goto_zero", json!({ "axes": ax }));
                 }
@@ -1160,8 +1171,6 @@ impl App {
         }
         // Park, then the corners as a 2×2 grid laid out like the table
         // (back row first), so the block never wraps unevenly.
-        // Park and the corners are machine positions: they need homing.
-        let corner = if free.allowed() && !m.status.homed { Gate::closed("Home the machine first") } else { free.clone() };
         ui.horizontal_top(|ui| {
             if corner.explain(icon_text_btn(ui, Icon::Target, "Park", "Park", corner.allowed())).clicked() {
                 self.be.call("park", json!({}));

@@ -184,6 +184,15 @@ impl App {
         }
     }
 
+    /// Run, Go to XY and the corners wait while the position is not
+    /// trusted (owner decision Q1); `Gate::open` otherwise.
+    pub(super) fn position_gate(&self) -> gate::Gate {
+        match self.limit_follow {
+            Some(code) => gate::Gate::closed(format!("Home first: the position may be wrong after alarm {code}")),
+            None => gate::Gate::open(),
+        }
+    }
+
     /// `(word, tone)` of the state with the window's own mark: an idle
     /// machine whose position is not trusted reads "Idle · not homed".
     pub(super) fn with_trust(&self, (word, tone): (String, Tone)) -> (String, Tone) {

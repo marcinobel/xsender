@@ -520,6 +520,45 @@ fn no_tip_banner_when_empty_card_visible() {
 }
 
 
+// ---- A6 through the program card and the Go to block ----
+// These two need one hook each in files of other streams (`run_gate` in
+// `src/app/job.rs`, the Go to block in `src/app/control.rs`).
+
+#[test]
+fn run_is_off_until_home_or_override() {
+    let mut h = job_window(&alarm(3, "Reset while in motion"));
+    set_status(&mut h, with_file(&unlocked(false)));
+    assert_eq!(enabled_in(&h, "Program panel", "Run"), Some(false), "Run waits for a homing");
+    assert!(h.query_by_label_contains("Run is off: home first").is_some(), "Run says why");
+    node_in(&h, "Program panel", "Run").expect("Run").click();
+    h.run_steps(2);
+    chord(&mut h, egui::Modifiers::SHIFT, egui::Key::Enter);
+    assert!(calls(&h, "job_run").is_empty(), "no run while the position is not trusted");
+    // The person checked the machine: Run is one click away again.
+    h.get_by_label("I checked – run anyway").click();
+    h.run_steps(2);
+    assert_eq!(enabled_in(&h, "Program panel", "Run"), Some(true));
+    node_in(&h, "Program panel", "Run").expect("Run").click();
+    h.run_steps(2);
+    assert_eq!(calls(&h, "job_run"), vec![json!({ "start_line": null })]);
+}
+
+#[test]
+fn go_to_xy_off_while_not_trusted() {
+    // Alarm 2 leaves the board's homed flag on: only the mark knows.
+    let mut h = harness(Tab::Control, status(&alarm(2, "Soft limit")));
+    set_status(&mut h, status(&unlocked(true)));
+    assert_eq!(enabled_in(&h, "Machine panel", "Go to XY0"), Some(false), "Go to XY0 follows the corners");
+    assert_eq!(enabled_in(&h, "Machine panel", "Back left"), Some(false), "corners");
+    assert_eq!(enabled_in(&h, "Machine panel", "Go to Z0"), Some(true), "straight up or down stays");
+    h.get_by_label("Go to XY0").click();
+    h.run_steps(2);
+    assert!(calls(&h, "goto_zero").is_empty());
+    h.get_by_label("I checked – run anyway").click();
+    h.run_steps(2);
+    assert_eq!(enabled_in(&h, "Machine panel", "Go to XY0"), Some(true), "the override opens it again");
+}
+
 /// The new state words, at the narrowest wide layout with every chip on:
 /// nothing in the top bar sits on anything else, and Stop now works.
 #[test]
