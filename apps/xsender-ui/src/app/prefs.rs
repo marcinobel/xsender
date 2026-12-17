@@ -14,6 +14,14 @@ const KEY_CAP: egui::Vec2 = vec2(22.0, 20.0);
 /// Width of the key button in the shortcut list.
 const CHORD_W: f32 = 110.0;
 
+/// Said after "Reset preferences": where the copy of the old ones went
+/// (`config_reset` names the file after the time).
+const RESET_DONE: &str = "Preferences reset. The old ones are saved in the xsender folder (config-before-reset-…).";
+
+/// Said in the Reset preferences confirm: the reset also turns on the
+/// shortcuts that were off, among them the jog and Go to keys.
+const SHORTCUTS_BACK_ON: &str = "Keyboard shortcuts come back on, including the keys that move the machine.";
+
 /// Hold delay the Touch preset sets (ms).
 const TOUCH_HOLD_MS: u64 = 600;
 
@@ -47,21 +55,96 @@ pub(super) fn field_id<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut 
     ui.horizontal_wrapped(|ui| add(ui, l.id)).inner
 }
 
-/// A row of choices (chips) after a label; returns the picked value.
-fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
+/// A row of choices (chips) after a label, kept whole; returns the picked
+/// value.
+pub(super) fn choices<'a>(ui: &mut egui::Ui, label: &str, current: &Value, opts: &[(&'a str, &str)], tip: &str) -> Option<&'a str> {
     let mut pick = None;
-    field(ui, label, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (v, t) in opts {
-                let r = ui_kit::choice(ui, *current == json!(v), t);
-                let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
-                if r.clicked() {
-                    pick = Some(*v);
-                }
+    choice_row(ui, label, |ui| {
+        for (v, t) in opts {
+            let r = ui_kit::choice(ui, *current == json!(v), t);
+            let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+            if r.clicked() {
+                pick = Some(*v);
             }
-        });
+        }
     });
     pick
+}
+
+/// A labelled choice group that never breaks between its options (reviews
+/// R8-S3, R7-M2): on the label's line, after the label in the form column,
+/// when it fits there; else whole on the next line. Only a group wider than
+/// the whole row wraps, from the start of its own line. One alignment per
+/// card (the `ui` the rows share): if any group of it goes under its label,
+/// all do. The group's width and the card's alignment are the ones drawn
+/// last pass, so after a change they settle one pass later. Options the
+/// group adds are labelled by the label.
+pub(super) fn choice_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // Kept per place: one label can be drawn in two places ("3D background"
+    // in Settings and in the view menu), each with its own room. Sibling
+    // `Ui`s share a scope id, so the place is the card's own `unique_id`:
+    // stable while the page above it keeps its shape, and a change only
+    // measures the group once more.
+    let key = ui.unique_id().with(("prefs::choice_row", label));
+    let group_w: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+    let label_w = egui::WidgetText::from(RichText::new(label)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    let fits = label_w <= ui_kit::FORM_LABEL_W - space::XS && ui_kit::FORM_LABEL_W + ui.spacing().item_spacing.x + group_w <= ui.available_width();
+    // Every row notes its answer, also one that goes under its label.
+    let others_under = other_row_under(ui, label, fits);
+    let beside = fits && !others_under;
+    let (r, drawn_w) = if beside {
+        ui.horizontal(|ui| {
+            let h = crate::theme::layout::current().control_h;
+            let id = ui
+                .allocate_ui_with_layout(vec2(ui_kit::FORM_LABEL_W, h), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(ui_kit::FORM_LABEL_W);
+                    ui.label(RichText::new(label).color(T.dim)).id
+                })
+                .inner;
+            let g = ui.horizontal(|ui| ui.label_inputs_by(id, add));
+            (g.inner, g.response.rect.width())
+        })
+        .inner
+    } else {
+        let id = ui.add(egui::Label::new(RichText::new(label).color(T.dim)).wrap()).id;
+        if group_w > ui.available_width() {
+            // Wrapped, the group is as wide as the row: its own width stays
+            // the one measured on one line.
+            return ui.horizontal_wrapped(|ui| ui.label_inputs_by(id, add)).inner;
+        }
+        let g = ui.horizontal(|ui| ui.label_inputs_by(id, add));
+        (g.inner, g.response.rect.width())
+    };
+    if (drawn_w - group_w).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(key, drawn_w));
+        ui.ctx().request_discard("a choice group changed width");
+    }
+    r
+}
+
+/// Each choice row of one card (`choice_row`), by its label: whether its
+/// group fits beside the label, and the pass it was drawn in.
+#[derive(Clone, Default)]
+struct CardRows(std::collections::HashMap<String, (bool, u64)>);
+
+/// Notes whether the choice row `label` of this card `fits` beside its
+/// label, and says whether another row of the card, drawn this pass or the
+/// last, does not: then every group of the card goes under its label. A row
+/// left out of the last pass (a settings search hides it) does not count.
+fn other_row_under(ui: &egui::Ui, label: &str, fits: bool) -> bool {
+    let card = ui.unique_id().with("prefs::choice_rows");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (changed, under) = ui.ctx().data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<CardRows>(card);
+        let changed = rows.0.insert(label.to_owned(), (fits, pass)).map(|(f, _)| f) != Some(fits);
+        let under = rows.0.iter().any(|(l, (f, drawn))| l != label && !f && drawn + 1 >= pass);
+        (changed, under)
+    });
+    if changed {
+        // The rows drawn before this one in the card took the old answer.
+        ui.ctx().request_discard("a choice row changed its alignment");
+    }
+    under
 }
 
 impl App {
@@ -96,16 +179,7 @@ impl App {
                 me.cfg_set(json!({ "trace_log": trace }));
             }
         });
-        self.settings_group(ui, "Backups and preferences", |me, ui| {
-            if me.row_shown(ui, "Back up firmware settings") {
-                let opts = [("off", "Never"), ("every_connect", "Every connect"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly")];
-                if let Some(v) = choices(ui, "Back up firmware settings", &c["settings_backup"], &opts, "Copies go to ~/.xsender/backups when you connect") {
-                    me.cfg_set(json!({ "settings_backup": v }));
-                }
-                if !me.searching() {
-                    ui_kit::help(ui, "Copies go to ~/.xsender/backups when you connect.");
-                }
-            }
+        self.settings_group(ui, "Preferences", |me, ui| {
             if !me.row_shown(ui, "Export, import or reset preferences") {
                 return;
             }
@@ -123,29 +197,53 @@ impl App {
                         s.toast("Preferences loaded", false);
                     }));
                 }
-                if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() {
+                if ui_kit::btn_sm(ui, "Reset preferences…", true).clicked() && !me.confirm_prefs_reset {
                     me.confirm_prefs_reset = true;
+                    me.prefs_reset_reveal = true;
                 }
             });
             if me.confirm_prefs_reset {
-                ui_kit::inset(ui, Tone::Warn, |ui| {
-                    ui.label(RichText::new("Reset all xsender preferences? Machine safety rules stay.").color(T.text));
-                    ui.horizontal(|ui| {
-                        if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
-                            me.confirm_prefs_reset = false;
-                        }
-                        ui.add_space(space::M);
-                        if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Danger, true).clicked() {
-                            me.confirm_prefs_reset = false;
-                            me.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
-                                s.slots.remove("config");
-                                s.toast("Preferences reset", false);
-                            }));
-                        }
-                    });
-                });
+                me.prefs_reset_confirm(ui);
             }
         });
+    }
+
+    /// "Reset the window's look, notifications and keyboard?" with what goes
+    /// back to the defaults and what stays (the daemon's own lists), scrolled
+    /// into view when it opens.
+    fn prefs_reset_confirm(&mut self, ui: &mut egui::Ui) {
+        let r = ui_kit::inset(ui, Tone::Warn, |ui| {
+            ui.add(egui::Label::new(RichText::new("Reset the window's look, notifications and keyboard?").family(crate::theme::ty::semibold()).color(T.text)).wrap());
+            for (head, items) in [("Goes back to the defaults:", &xsender_core::config::PREFERENCES_RESET[..]), ("Stays as it is:", &xsender_core::config::PREFERENCES_KEPT[..])] {
+                ui.add_space(space::XS);
+                ui.label(RichText::new(head).small().color(T.dim));
+                for item in items {
+                    ui.add(egui::Label::new(RichText::new(format!("• {item}")).small().color(T.text)).wrap());
+                }
+            }
+            ui.add_space(space::XS);
+            // Review R3-m2: shortcuts may be off on purpose, so a machine
+            // is not moved by a stray key; the reset turns them all on.
+            ui.add(egui::Label::new(RichText::new(SHORTCUTS_BACK_ON).small().color(T.text)).wrap());
+            ui.add(egui::Label::new(RichText::new("A copy of the preferences is saved in the xsender folder first.").small().color(T.text)).wrap());
+            ui.horizontal(|ui| {
+                if ui_kit::tone_btn(ui, "Cancel", Tone::Neutral, true).clicked() {
+                    self.confirm_prefs_reset = false;
+                }
+                ui.add_space(space::M);
+                // Warn, not Danger: no machine setting changes, and a copy is kept.
+                if ui_kit::tone_btn(ui, "Yes, reset preferences", Tone::Warn, true).clicked() {
+                    self.confirm_prefs_reset = false;
+                    self.be.call_then("config_reset", json!({}), None, Some(|s: &mut crate::backend::Shared, _: &Value| {
+                        s.slots.remove("config");
+                        s.toast(RESET_DONE, false);
+                    }));
+                }
+            });
+        });
+        if std::mem::take(&mut self.prefs_reset_reveal) {
+            r.response.scroll_to_me(Some(Align::Max));
+        }
     }
 
     /// Settings › Jogging: hold delay and the three presets.
@@ -521,5 +619,33 @@ mod tests {
         let k = "xy";
         let v = serde_json::json!({ "jog": { p: { k: 25.0 } } });
         assert_eq!(v["jog"]["rapid"]["xy"], 25.0);
+    }
+
+    /// Review "Re-review code" m6: the group width was kept under the label
+    /// only, and "3D background" is drawn in Settings and in the view menu.
+    /// Two rows of one label in two places each keep their own width: a
+    /// narrow group stays beside its label, a wide one goes under its own.
+    #[test]
+    fn a_choice_row_keeps_its_width_per_place() {
+        use egui::{vec2, Rect};
+        use egui_kittest::kittest::Queryable;
+        const LABEL: &str = "Place";
+        const COLUMN_W: f32 = 400.0;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(2.0 * COLUMN_W + 40.0, 300.0)).build_ui(|ui| {
+            ui.horizontal_top(|ui| {
+                for (name, w) in [("narrow group", 60.0), ("wide group", 330.0)] {
+                    ui.allocate_ui(vec2(COLUMN_W, 300.0), |ui| {
+                        ui.set_width(COLUMN_W);
+                        ui.vertical(|ui| super::choice_row(ui, LABEL, |ui| ui.add_sized(vec2(w, 20.0), egui::Button::new(name))));
+                    });
+                }
+            });
+        });
+        h.run_steps(6);
+        let labels: Vec<Rect> = h.get_all_by_label(LABEL).map(|n| n.rect()).collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        let (narrow, wide) = (h.get_by_label("narrow group").rect(), h.get_by_label("wide group").rect());
+        assert!(narrow.min.x > labels[0].max.x && narrow.min.y < labels[0].max.y, "the narrow group {narrow:?} is not beside its label {:?}", labels[0]);
+        assert!(wide.min.y >= labels[1].max.y - 0.5, "the wide group {wide:?} is not under its label {:?}", labels[1]);
     }
 }

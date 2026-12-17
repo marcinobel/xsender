@@ -22,6 +22,15 @@ pub struct Toast {
     pub detail: Option<String>,
 }
 
+/// Slot with the last circuit test's answer (`probe_test`).
+pub const PROBE_TEST_SLOT: &str = "probe_test";
+/// Slot with the link's interruptions and report count at the last
+/// calibration helper jog's answer.
+pub const JOG_ANSWERED_AT_SLOT: &str = "calibrate_jog_answered_at";
+/// Slots whose answers hold only for one daemon link: forgotten when the
+/// daemon is lost.
+const LINK_SLOTS: [&str; 2] = [PROBE_TEST_SLOT, JOG_ANSWERED_AT_SLOT];
+
 #[derive(Default)]
 pub struct Shared {
     /// Offline mode (tests): calls are recorded here instead of sent.
@@ -150,6 +159,11 @@ impl Backend {
         *self.client.lock().unwrap() = None;
         let mut s = self.shared.lock().unwrap();
         s.status = None;
+        // Answers that hold only for this daemon's link (H75, H77) go now,
+        // not at the next drawn frame: a minimised window draws none.
+        for slot in LINK_SLOTS {
+            s.slots.remove(slot);
+        }
         s.daemon_error = Some(why);
         drop(s);
         self.ctx.request_repaint();
@@ -410,5 +424,30 @@ pub fn apply_event(s: &mut Shared, e: Event) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// H75: a passed circuit test, and the calibration jog mark, belong to
+    /// one daemon link. When the daemon is lost they are forgotten at once,
+    /// also while the window draws no frame (minimised), so a new daemon
+    /// never inherits them.
+    #[test]
+    fn a_lost_daemon_forgets_the_answers_of_its_link() {
+        let be = Backend::offline(egui::Context::default());
+        {
+            let mut s = be.shared.lock().unwrap();
+            s.slots.insert("probe_test".into(), json!({ "for": { "round": 1, "interruptions": 1 }, "answer": { "triggered": true } }));
+            s.slots.insert("calibrate_jog_answered_at".into(), json!([1, 500]));
+            s.slots.insert("recent_files".into(), json!(["a.nc"]));
+        }
+        be.lost("gone".into());
+        let s = be.shared.lock().unwrap();
+        assert_eq!(s.slots.get("probe_test"), None, "the circuit test of the lost daemon still counts");
+        assert_eq!(s.slots.get("calibrate_jog_answered_at"), None, "the jog mark of the lost daemon is kept");
+        assert_eq!(s.slots.get("recent_files"), Some(&json!(["a.nc"])), "a slot not tied to the link is kept");
     }
 }

@@ -51,6 +51,9 @@ pub struct Tokens {
     pub on_danger: Color32,
     /// X, Y, Z.
     pub axis: [Color32; 3],
+    /// A (rotary): violet, apart from X, Y, Z and the accent (UI plan E8b).
+    /// Read the four axis colours through `axis_color`.
+    pub axis_a: Color32,
     /// 3D view: lines still to cut.
     pub view_cut: Color32,
     /// 3D view: lines already cut (dim neutral).
@@ -95,6 +98,7 @@ pub const DARK: Tokens = Tokens {
     danger_fill: rgb(0xC4363A),
     on_danger: rgb(0xFFFFFF),
     axis: [rgb(0xF06A63), rgb(0x57C46B), rgb(0x6AA1F8)],
+    axis_a: rgb(0xC38BF0),
     view_cut: rgb(0x3FC1E0),
     view_done: rgb(0x7D8796),
     view_rapid: rgb(0xC9A24A),
@@ -135,6 +139,7 @@ pub const LIGHT: Tokens = Tokens {
     danger_fill: rgb(0xC62F2B),
     on_danger: rgb(0xFFFFFF),
     axis: [rgb(0xC62F2B), rgb(0x176F45), rgb(0x1F5FD0)],
+    axis_a: rgb(0x7B3FB8),
     view_cut: rgb(0x0B6A83),
     view_done: rgb(0x6E7682),
     view_rapid: rgb(0x8A6A1C),
@@ -143,14 +148,12 @@ pub const LIGHT: Tokens = Tokens {
     laser: rgb(0xD91E1E),
 };
 
-/// Shop floor (high visibility): control edges in the text colour. A token
-/// override, not a separate palette.
-const fn shop_floor(t: Tokens) -> Tokens {
-    Tokens { control_border: t.text, ..t }
-}
-
-pub const DARK_SHOP_FLOOR: Tokens = shop_floor(DARK);
-pub const LIGHT_SHOP_FLOOR: Tokens = shop_floor(LIGHT);
+/// Shop floor colours: the desk set. Its edges are thicker
+/// (`Metrics.control_stroke`), not louder: in the text colour they matched
+/// the Stop now outline, so Hold and Stop no longer led (UI plan E7). Kept as
+/// names so the active set is read per density in one place.
+pub const DARK_SHOP_FLOOR: Tokens = DARK;
+pub const LIGHT_SHOP_FLOOR: Tokens = LIGHT;
 
 /// How big and how loud the controls are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -391,6 +394,10 @@ pub mod ty {
     pub fn semibold() -> egui::FontFamily {
         egui::FontFamily::Name(super::SEMIBOLD.into())
     }
+    /// IBM Plex Mono SemiBold: the work position digits (plan E1c).
+    pub fn mono_semibold() -> egui::FontFamily {
+        egui::FontFamily::Name(super::MONO_SEMIBOLD.into())
+    }
 }
 
 /// Spacing on a 4 px grid.
@@ -472,21 +479,31 @@ pub mod layout {
     use super::{density, Density};
     use egui::Vec2;
 
+    /// Shop floor sizes are for gloved hands (UI plan 2026-12-16, E2, E2b):
+    /// the safety buttons are 160×72 pt, 19 mm high at 100 % UI size on a
+    /// 96 ppi screen, the jog keys 88×80, the motion buttons and Set 0 72
+    /// high, the override steps 72×56 (`tests/ui_visual.rs`). The jog steps
+    /// stay narrower than the plan's 72 (see `step_w`).
     pub struct Metrics {
-        /// Top bar height.
+        /// Top bar height; holds a `safety_btn` with `space::XS` above and
+        /// below.
         pub bar_h: f32,
         /// State rail under the top bar.
         pub rail_h: f32,
         pub status_h: f32,
         /// Gap between cards and the window edge.
         pub gutter: f32,
-        /// Program card width.
+        /// Program card width. At the desk it leaves the tool-change card
+        /// room between the cards in a 1000 px window, beside the wider
+        /// machine card.
         pub left_w: f32,
-        /// Machine card width.
+        /// Machine card width; fits the X/Y keys and the Z column of the
+        /// jog pad inside the card padding, and the tab row on one line
+        /// with "Machine" (plan D6b).
         pub right_w: f32,
         /// Collapsed machine panel rail.
         pub rail_w: f32,
-        /// Narrow layout: pinned bottom safety bar.
+        /// Narrow layout: pinned bottom safety bar; holds a `safety_btn`.
         pub action_bar_h: f32,
         /// Default control height.
         pub control_h: f32,
@@ -494,7 +511,9 @@ pub mod layout {
         /// Floor for any action that moves the machine or changes zero.
         pub motion_h: f32,
         pub jog_key: Vec2,
+        /// Hold, Stop job and Stop now.
         pub safety_btn: Vec2,
+        /// The feed and spindle override steps (−10, +10, 100 %).
         pub override_step: Vec2,
         /// Edge of inputs and buttons.
         pub control_stroke: f32,
@@ -504,7 +523,10 @@ pub mod layout {
         pub card_pad: i8,
         /// The DRO's Set 0 button (its height is the motion floor).
         pub set0: Vec2,
-        /// Narrowest jog step button (Shop floor: a gloved finger).
+        /// Narrowest jog step button (Shop floor: a gloved finger). Shop
+        /// floor's 48 is the widest that keeps each step ladder on one row
+        /// in the machine card; the plan's 72 would put the jog pad out of
+        /// view while a job runs, and waits for the owner.
         pub step_w: f32,
         /// Gap between jog steps: wide in Shop floor, so a gloved finger
         /// cannot pick 50 for 5; tight at the desk, so each ladder fits one
@@ -513,6 +535,11 @@ pub mod layout {
         /// Radius of the selected jog step's check badge: larger in Shop
         /// floor, where everything else grows too (VD N-L2).
         pub step_mark_r: f32,
+        /// Work position text size in points: `ty::DRO` at the desk,
+        /// double in Shop floor so it reads at 1–2 m (UI plan E1a). Draw it
+        /// with `FontId::new(m.dro, ty::mono_semibold())` (E1c). The
+        /// `ty::dro()` text style stays at `ty::DRO`, so a caller opts in.
+        pub dro: f32,
     }
 
     pub const COMFORTABLE: Metrics = Metrics {
@@ -520,8 +547,8 @@ pub mod layout {
         rail_h: 4.0,
         status_h: 28.0,
         gutter: 12.0,
-        left_w: 320.0,
-        right_w: 344.0,
+        left_w: 312.0,
+        right_w: 364.0,
         rail_w: 40.0,
         action_bar_h: 64.0,
         control_h: 28.0,
@@ -537,30 +564,32 @@ pub mod layout {
         step_w: 32.0,
         step_gap: super::space::XS,
         step_mark_r: 5.0,
+        dro: super::ty::DRO,
     };
 
     pub const SHOP_FLOOR: Metrics = Metrics {
-        bar_h: 64.0,
+        bar_h: 88.0,
         rail_h: 6.0,
         status_h: 32.0,
         gutter: 12.0,
         left_w: 340.0,
-        right_w: 372.0,
+        right_w: 416.0,
         rail_w: 48.0,
-        action_bar_h: 72.0,
+        action_bar_h: 88.0,
         control_h: 40.0,
         small_h: 32.0,
-        motion_h: 44.0,
-        jog_key: Vec2::new(64.0, 56.0),
-        safety_btn: Vec2::new(128.0, 52.0),
-        override_step: Vec2::new(48.0, 36.0),
+        motion_h: 72.0,
+        jog_key: Vec2::new(88.0, 80.0),
+        safety_btn: Vec2::new(160.0, 72.0),
+        override_step: Vec2::new(72.0, 56.0),
         control_stroke: 1.5,
         focus_stroke: 3.0,
         card_pad: 12,
-        set0: Vec2::new(72.0, 44.0),
-        step_w: 44.0,
-        step_gap: super::space::S,
+        set0: Vec2::new(72.0, 72.0),
+        step_w: 48.0,
+        step_gap: super::space::M,
         step_mark_r: 7.0,
+        dro: 2.0 * super::ty::DRO,
     };
 
     pub fn of(d: Density) -> &'static Metrics {
@@ -593,11 +622,14 @@ pub const MONO: &str = "plex-mono";
 /// How far egui fades a disabled plain widget.
 pub const DISABLED_ALPHA: f32 = 0.6;
 const SEMIBOLD: &str = "semibold";
+/// The work position face (`ty::mono_semibold`).
+const MONO_SEMIBOLD: &str = "plex-mono-semibold";
 
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let sans = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
     let mono = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+    let mono_semibold = include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf");
     let weight = |w: f32| {
         FontData::from_static(sans).tweak(egui::epaint::text::FontTweak {
             coords: egui::epaint::text::VariationCoords::new([(*b"wght", w)]),
@@ -607,11 +639,16 @@ pub fn apply(ctx: &egui::Context) {
     fonts.font_data.insert("plex".into(), Arc::new(weight(420.0)));
     fonts.font_data.insert("plex-semibold".into(), Arc::new(weight(600.0)));
     fonts.font_data.insert(MONO.into(), Arc::new(FontData::from_static(mono)));
+    fonts.font_data.insert(MONO_SEMIBOLD.into(), Arc::new(FontData::from_static(mono_semibold)));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "plex".into());
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, MONO.into());
     let mut semibold = vec!["plex-semibold".to_string()];
     semibold.extend(fonts.families[&FontFamily::Proportional].iter().skip(1).cloned());
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    // The regular mono and its fallbacks for any glyph SemiBold lacks.
+    let mut mono_family = vec![MONO_SEMIBOLD.to_string()];
+    mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
+    fonts.families.insert(FontFamily::Name(MONO_SEMIBOLD.into()), mono_family);
     ctx.set_fonts(fonts);
     style(ctx);
 }
@@ -713,12 +750,8 @@ pub fn section(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text.to_uppercase()).text_style(ty::caption()).color(color).extra_letter_spacing(0.6));
 }
 
-pub fn state_color(state: &str) -> Color32 {
-    match state {
-        "Idle" => T.ok,
-        "Run" | "Jog" | "Home" => T.accent,
-        "Hold" | "Door" | "Tool" | "Sleep" | "Check" => T.warn,
-        "Alarm" => T.err,
-        _ => T.dim,
-    }
+/// The colour of axis `i` in the active theme: 0 X, 1 Y, 2 Z, 3 A. An index
+/// past A has no axis colour and gets `dim`.
+pub fn axis_color(i: usize) -> Color32 {
+    T.axis.get(i).copied().unwrap_or(if i == 3 { T.axis_a } else { T.dim })
 }

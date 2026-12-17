@@ -74,9 +74,16 @@ fn tc(h: &mut Harness<'static, App>, steps: Value, done: Value) {
 #[test]
 fn a_running_job_disables_zero_motion_spindle_offsets_and_probe() {
     let mut h = loaded(Tab::Control, &running(), fits());
-    for b in ["Set 0 X", "Zero all", "Home", "Home X", "Go to X0", "Go to…", "CW", "Work offset"] {
+    for b in ["Set 0 X", "Zero all", "Home", "CW", "Work offset"] {
         assert!(disabled(&h, b), "{b} is disabled while a job runs");
     }
+    // Plan 2026-12-16, B1: "a group that is off folds to one line" – the
+    // Go to and Home groups are not offered while a job runs.
+    for b in ["Home X", "Go to X0", "Go to…"] {
+        assert!(h.query_by_label(b).is_none(), "{b} is folded away while a job runs");
+    }
+    // The one line they fold to says why.
+    h.get_by_label_contains("Go to, Park and Home are off: a job is running");
     // Stopping the spindle never waits.
     assert!(!disabled(&h, "Stop spindle"));
     // The zero key is refused too, and says why.
@@ -632,17 +639,16 @@ fn stop_job_and_stop_now_stay_clickable_with_every_dialog_open() {
     }
     // Run from line N (the "Start at line N?" question), and unsaved
     // firmware settings, at the wide size.
-    // The last job stopped at line 13: the card offers a restart at line 3.
+    // The last job stopped at line 13: the card offers a restart at line 3
+    // (UI plan C2: "After Stop job: 'Run from line N…' in the summary,
+    // reusing the confirm").
     let mut h = loaded(Tab::Control, &running(), fits());
     let mut stopped = running();
     stopped.job.state = JobState::Stopped;
     stopped.status.state = "Idle".into();
     stopped.job.current_line = 13;
     set_status(&mut h, with_file(&stopped));
-    reveal(&mut h, "Start 10 lines before the stop (line 3)");
-    h.get_by_label("Start 10 lines before the stop (line 3)").click();
-    h.run_steps(2);
-    h.get_by_label("Run from line 3").click();
+    h.get_by_label("Run from line 3…").click();
     h.run_steps(2);
     assert!(calls(&h, "job_run").is_empty());
     stops_work_over(&mut h, "Top bar", "Run from line 3?", false);
@@ -728,7 +734,8 @@ fn run_says_why_it_is_off_without_hover() {
     let h = loaded(Tab::Control, &machine("Idle"), dry);
     assert!(disabled(&h, "Run"));
     // Touch and gloves have no hover: the first reason is a visible line.
-    let line = h.get_by_label("Run is off: x goes 12 mm past the right end").rect();
+    // UI plan C3: the fit-check message is "shown once", in its own list.
+    let line = h.get_by_label("· X goes 12 mm past the right end").rect();
     assert!(rect_of(&h, "Program panel").contains_rect(line), "{line:?} in the program card");
 }
 

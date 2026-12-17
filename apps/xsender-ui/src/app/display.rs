@@ -124,6 +124,8 @@ const TIP_NOT_HOMED: &str = "The machine is not homed. Positions and limits are 
 const TIP_ALL_GOOD: &str = "All good. Shortcuts are listed in Settings → Keyboard.";
 /// Tips that another part of the window already covers.
 const COVERED_TIPS: [&str; 7] = [TIP_NOT_CONNECTED, TIP_HOME_FIRST, TIP_LIMIT, TIP_ALARM, TIP_DOOR, TIP_HOLD, TIP_ALL_GOOD];
+/// Tips the empty program card covers while it shows.
+const COVERED_BY_EMPTY_CARD_TIPS: [&str; 1] = [TIP_NO_PROGRAM];
 
 /// Plain help for an alarm, for the alert banner.
 pub fn alarm_help(code: u32) -> &'static str {
@@ -162,6 +164,12 @@ pub fn tips(m: &MachineState, status: &Option<Value>, light_level_off: bool) -> 
         t.push(TIP_ALL_GOOD);
     }
     t
+}
+
+/// Whether the empty program card, while it shows, already says `tip`, so
+/// the hint banner skips it (plan F3).
+pub fn covered_by_empty_program_card(tip: &str) -> bool {
+    COVERED_BY_EMPTY_CARD_TIPS.contains(&tip)
 }
 
 /// The first tip worth a dismissible hint banner, skipping tips another part
@@ -276,8 +284,7 @@ impl App {
     /// "3D background" choice; shared by the Display settings and the view
     /// options menu.
     pub(super) fn view_background_picker(&mut self, ui: &mut egui::Ui, c: &Value) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("3D background");
+        super::prefs::choice_row(ui, "3D background", |ui| {
             let bg = ViewBackground::from_cfg(c);
             for (v, t) in ViewBackground::ALL {
                 let r = ui_kit::choice(ui, bg == v, t);
@@ -295,8 +302,7 @@ impl App {
     pub(super) fn display_settings(&mut self, ui: &mut egui::Ui, c: &Value) {
         self.settings_group(ui, "Display", |me, ui| {
             if me.row_shown(ui, "Look") {
-                ui.horizontal(|ui| {
-                    ui.label("Look");
+                super::prefs::choice_row(ui, "Look", |ui| {
                     let light = c["ui_light"].as_bool().unwrap_or(false);
                     for (v, t) in [(false, "Dark"), (true, "Light")] {
                         if ui_kit::choice(ui, light == v, t).on_hover_text("Colours of the whole window. Default: Dark").clicked() {
@@ -306,21 +312,24 @@ impl App {
                 });
             }
             if me.row_shown(ui, "Size") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Size");
+                // A drop-down: seven sizes as chips do not fit one line of
+                // the side panel.
+                super::prefs::choice_row(ui, "Size", |ui| {
                     let scale = c["ui_scale"].as_f64().unwrap_or(1.0);
-                    for v in SCALES {
-                        let r = ui_kit::choice(ui, (scale - v).abs() < 0.01, &format!("{:.0}%", v * 100.0))
-                            .on_hover_text("Makes text and controls bigger or smaller. Cmd/Ctrl + and − also change it and are saved. Default: 100%");
-                        if r.clicked() {
-                            me.cfg_set(json!({ "ui_scale": v }));
+                    let shown = format!("{:.0}%", scale * 100.0);
+                    let r = egui::ComboBox::from_id_salt("ui_scale").selected_text(&shown).show_ui(ui, |ui| {
+                        for v in SCALES {
+                            if ui_kit::menu_option(ui, (scale - v).abs() < 0.01, format!("{:.0}%", v * 100.0)).clicked() {
+                                me.cfg_set(json!({ "ui_scale": v }));
+                            }
                         }
-                    }
+                    });
+                    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Size: {shown}")));
+                    r.response.on_hover_text("Makes text and controls bigger or smaller. Cmd/Ctrl + and − also change it and are saved. Default: 100%");
                 });
             }
             if me.row_shown(ui, "Density") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Density");
+                super::prefs::choice_row(ui, "Density", |ui| {
                     let forced = crate::theme::density_override();
                     let d = forced.unwrap_or_else(|| Density::from_key(c["ui_density"].as_str().unwrap_or("")));
                     for v in Density::ALL {
@@ -337,11 +346,16 @@ impl App {
                 me.view_background_picker(ui, c);
             }
             if me.row_shown(ui, "Layout") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Layout");
+                super::prefs::choice_row(ui, "Layout", |ui| {
                     let l = c["ui_layout"].as_str().unwrap_or("auto").to_string();
-                    for (v, t) in [("auto", "Auto"), ("wide", "Side by side"), ("narrow", "Stacked (tablet, portrait)")] {
-                        if ui_kit::choice(ui, l == v, t).on_hover_text("Auto stacks the panels when the window is narrow. Default: Auto").clicked() {
+                    // Short names, so the group fits the side panel; the hover
+                    // text says what each one is for.
+                    for (v, t, tip) in [
+                        ("auto", "Auto", "Stacks the panels when the window is narrow. Default: Auto"),
+                        ("wide", "Side by side", "The panels side by side, whatever the window width. Default: Auto"),
+                        ("narrow", "Stacked", "The panels one above the other, for a tablet or a portrait screen. Default: Auto"),
+                    ] {
+                        if ui_kit::choice(ui, l == v, t).on_hover_text(tip).clicked() {
                             me.cfg_set(json!({ "ui_layout": v }));
                         }
                     }
@@ -358,8 +372,7 @@ impl App {
                 }
             }
             if me.row_shown(ui, "Screen reader: announce progress every") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Screen reader: announce progress every");
+                super::prefs::choice_row(ui, "Screen reader: announce progress every", |ui| {
                     let step = c["announce_step"].as_u64().unwrap_or(10);
                     for (v, t) in [(0u64, "Off"), (5, "5%"), (10, "10%"), (25, "25%")] {
                         if ui_kit::choice(ui, step == v, t).on_hover_text("Default: 10%").clicked() {
@@ -390,4 +403,17 @@ fn keep_awake_process() -> Option<std::process::Child> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let c: std::io::Result<std::process::Child> = Err(std::io::Error::other("not supported"));
     c.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_no_program_tip_is_covered_by_the_empty_card() {
+        assert!(covered_by_empty_program_card(TIP_NO_PROGRAM), "the empty card says it");
+        for t in [TIP_NOT_CONNECTED, TIP_HOME_FIRST, TIP_LIMIT, TIP_ALARM, TIP_DOOR, TIP_HOLD, TIP_VIEW_OFF, TIP_NOT_HOMED, TIP_ALL_GOOD] {
+            assert!(!covered_by_empty_program_card(t), "the empty card does not say: {t}");
+        }
+    }
 }

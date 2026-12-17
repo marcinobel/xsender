@@ -22,7 +22,9 @@
 
 use super::control::HoldSource;
 use super::gate;
+use super::probe_start::ProbeAt;
 use super::toolchange::GoOn;
+use super::trust::{Axis, Move};
 use super::{App, Tab};
 use crate::keymap::{self, jog_dirs};
 use crate::viewport::View;
@@ -305,14 +307,12 @@ impl App {
         match action {
             "probe_start" => {
                 // Through `switch_tab` (unapplied firmware settings ask
-                // first) and with the panel shown (UX-L11); the confirm
-                // starts like the Probe… button's, with a fresh circuit test.
+                // first) and with the panel shown (UX-L11); the step opens
+                // as the Probe… button's does, with a fresh circuit test.
                 self.panel_hidden = false;
                 self.switch_tab(Tab::Probe);
                 if self.tab == Tab::Probe {
-                    self.probe_confirm = true;
-                    self.probe_untested_ask = false;
-                    self.be.shared.lock().unwrap().slots.remove("probe_test");
+                    self.open_probe_start(ProbeAt::Tab);
                 }
             }
             "probe_confirm" => {
@@ -322,8 +322,8 @@ impl App {
                     && self.gated(self.probe_gate(m))
                 {
                     if self.probe_circuit_ok() || self.probe_untested_ask {
-                        self.probe_confirm = false;
-                        self.probe_untested_ask = false;
+                        // Closes the step as its Start button does.
+                        self.close_probe_start();
                         self.start_probe(m);
                     } else {
                         self.refuse(super::probe::UNTESTED);
@@ -358,9 +358,15 @@ impl App {
                     None => self.refuse("Connect a machine first"),
                 }
             }
-            "goto_zero_x" | "goto_zero_y" | "goto_zero_z" | "goto_zero_xy" if self.gated(free()) => {
+            "goto_zero_x" | "goto_zero_y" | "goto_zero_z" | "goto_zero_xy" => {
                 let axes = action.trim_start_matches("goto_zero_").to_uppercase();
-                call(self, "goto_zero", json!({ "axes": axes }));
+                // The same gate as the Go to buttons: X and Y wait for a
+                // trusted position and a known safe height.
+                let mv = Axis::from_letter(&axes).map_or(Move::GotoXY, Move::GotoAxis);
+                let g = m.as_ref().map(|m| self.move_gate(m, mv)).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                if self.gated(g) {
+                    call(self, "goto_zero", json!({ "axes": axes }));
+                }
             }
             "goto_zero_a" if self.gated(free()) => call(self, "console_send", json!({ "line": "G90 G0 A0" })),
             "home" => {

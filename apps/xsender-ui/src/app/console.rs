@@ -14,8 +14,23 @@ const SEND_W: f32 = 64.0;
 const CARET: f32 = 14.0;
 /// Default size of the popped-out console window.
 const POPOUT_SIZE: [f32; 2] = [620.0, 360.0];
+/// A window shorter than this (points) starts with the console folded, so
+/// the view keeps its room (a 1366×768 laptop, plan B2).
+const SHORT_WINDOW_H: f32 = 900.0;
+/// Size of the icon before the job note.
+const NOTE_ICON: f32 = 12.0;
 use serde_json::{json, Value};
+use std::ops::Range;
 use xsender_core::state::{ConnState, MachineState};
+
+/// The log rows wholly inside the visible part `view_top..view_bottom` of
+/// a list of `total` rows, `pitch` apart. A row cut by the top edge is left
+/// out, so no half row shows under the lines above the log.
+fn whole_rows(view_top: f32, view_bottom: f32, pitch: f32, row_h: f32, total: usize) -> Range<usize> {
+    let first = ((view_top / pitch).ceil().max(0.0) as usize).min(total);
+    let fit = (((view_bottom - row_h) / pitch).floor() + 1.0).max(0.0) as usize;
+    first..fit.clamp(first, total)
+}
 
 /// What the console may send right now.
 pub(super) struct ConsoleGate {
@@ -51,13 +66,32 @@ fn changes_machine(line: &str) -> bool {
     !READ_ONLY.contains(&l.as_str())
 }
 
+/// A saved command that was just forgotten: Undo saves it again, name and
+/// command, until the toast expires or is closed.
+pub(super) struct ForgottenCommand {
+    toast: ui_kit::UndoToast,
+    name: String,
+    command: String,
+}
+
 impl App {
+    /// The console starts folded on a short window. Decided once, from the
+    /// first frame's size; after that only its caret folds it.
+    pub(super) fn fold_console_on_short_window(&mut self, full: Rect) {
+        if !self.console_fold_set {
+            self.console_fold_set = true;
+            if full.height() < SHORT_WINDOW_H {
+                self.console_open = false;
+            }
+        }
+    }
+
     pub(super) fn console_card(&mut self, ctx: &egui::Context, _full: Rect, m: &Option<MachineState>) {
         let idle = ConsoleGate::of(m.as_ref());
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         if self.console_popout {
             let mut open = true;
-            egui::Window::new("Console").open(&mut open).default_size(POPOUT_SIZE).resizable(true).show(ctx, |ui| {
+            ui_kit::dialog(ctx, "Console", &mut open, |w| w.default_size(POPOUT_SIZE).resizable(true), |ui| {
                 self.console_body(ui, 300.0, &idle, bar, true, false);
             });
             if !open {
@@ -100,7 +134,13 @@ impl App {
             return;
         }
         // The state as the pill says it: a paused job is not "running".
-        ui.label(RichText::new(format!("A job is active ({}): commands run between job lines.", g.job_state)).small().color(T.warn));
+        // Information, so dim with an icon: amber is kept for the question
+        // below, which needs an answer (plan E3b).
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(NOTE_ICON, NOTE_ICON), egui::Sense::hover());
+            icons::paint(ui.painter(), rect, Icon::Info, T.dim);
+            ui.label(RichText::new(format!("A job is active ({}): commands run between job lines.", g.job_state)).small().color(T.dim));
+        });
         let Some(line) = self.console_confirm.clone() else { return };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Send {line} now?")).small().color(T.warn));
@@ -166,6 +206,12 @@ impl App {
             self.be.fetch("mdi", "mdi_list", json!({}));
         }
         let saved = self.be.shared.lock().unwrap().slots.get("mdi").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        self.console_forgot = self.console_forgot.take().filter(|f| !f.toast.expired(std::time::Instant::now()));
+        // The docked card is too short (Shop floor) for the saved commands
+        // and the undo toast both: the toast takes the saved row while it
+        // shows. The pop-out and the tab have room for both.
+        let toast_row = self.console_forgot.is_some();
+        let saved_row = !saved.is_empty() && (popped || !toast_row);
         let lines: Vec<(String, String)> = self.be.shared.lock().unwrap().console.iter().cloned().collect();
         let list_h = if popped {
             (h - 74.0 - if bar { 30.0 } else { 0.0 }).max(60.0)
@@ -174,7 +220,9 @@ impl App {
             // input row and the saved commands leave.
             let m = crate::theme::layout::current();
             let gap = ui.spacing().item_spacing.y;
-            let below = m.control_h + gap + if saved.is_empty() { 0.0 } else { m.small_h + gap };
+            // The undo toast: one row of small buttons, its padding and edge.
+            let row = if toast_row { m.small_h.max(ui.spacing().interact_size.y) + 2.0 * (space::S + 1.0) } else if saved_row { m.small_h } else { 0.0 };
+            let below = m.control_h + gap + if row > 0.0 { row + gap } else { 0.0 };
             (ui.available_height() - below).max(ty::MONO_LINE)
         };
         // Whole rows only: the list sticks to the bottom, so a height that
@@ -183,18 +231,29 @@ impl App {
         let pitch = row_h + ui.spacing().item_spacing.y;
         let rows = ((list_h + ui.spacing().item_spacing.y) / pitch).floor().max(1.0);
         let list_h = rows * pitch - ui.spacing().item_spacing.y;
-        egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink([false, false]).max_height(list_h).show_rows(ui, row_h, lines.len(), |ui, range| {
-            for (dir, text) in &lines[range] {
+        let spacing = ui.spacing().item_spacing.y;
+        // Exactly `list_h`: egui's least height for a list that scrolls
+        // (64) would push the command line out of the docked card.
+        egui::ScrollArea::vertical()
+            .id_salt("console")
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .min_scrolled_height(list_h)
+            .show_viewport(ui, |ui, view| {
+            ui.set_height((pitch * lines.len() as f32 - spacing).max(0.0));
+            let top = ui.max_rect().top();
+            for i in whole_rows(view.min.y, view.max.y, pitch, row_h, lines.len()) {
+                let (dir, text) = &lines[i];
                 let (pre, c) = match dir.as_str() {
                     "out" => ("›", T.accent),
                     _ if text.starts_with("error") || text.starts_with("ALARM") => ("‹", T.err),
                     _ => ("‹", T.dim),
                 };
-                // Every row takes exactly `row_h`: `show_rows` places rows by
-                // that height, and a taller row (`ui.horizontal` is at least
-                // the control height) made the list jump every frame while it
-                // stuck to the bottom.
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::hover());
+                // Every row takes exactly `row_h` at its fixed place: a
+                // taller row (`ui.horizontal` is at least the control height)
+                // made the list jump every frame while it stuck to the bottom.
+                let rect = Rect::from_min_size(egui::pos2(ui.max_rect().left(), top + i as f32 * pitch), vec2(ui.max_rect().width(), row_h));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                     ui.label(RichText::new(pre).monospace().size(ty::MONO).color(c));
                     ui.add(egui::Label::new(RichText::new(text).monospace().size(ty::MONO).color(if dir == "out" { T.text } else { T.dim })).truncate());
@@ -264,7 +323,7 @@ impl App {
                 self.be.call_then("mdi_save", json!({ "name": line, "command": line }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
             }
         });
-        if !saved.is_empty() {
+        if saved_row {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Saved").small().color(T.dim));
                 for s in &saved {
@@ -278,9 +337,46 @@ impl App {
                     }
                     if ui_kit::icon_btn(ui, crate::ui_kit::icons::Icon::Close, &format!("Forget saved {name}"), true).clicked() {
                         self.be.call_then("mdi_delete", json!({ "name": name }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
+                        // A newer forget replaces the offer, as in the
+                        // maintenance list.
+                        self.console_forgot = Some(ForgottenCommand { toast: ui_kit::UndoToast::new(format!("Saved command forgotten: {name}")), name, command: cmd });
                     }
                 }
             });
+        }
+        self.forgotten_command_toast(ui);
+    }
+
+    /// A different command was saved under the forgotten one's name since
+    /// (review R4-m7): saving the old one again would write over it. The
+    /// forgotten command itself, still listed until the forget answers,
+    /// does not count.
+    fn saved_since(&self, f: &ForgottenCommand) -> bool {
+        let s = self.be.shared.lock().unwrap();
+        let saved = s.slots.get("mdi").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        saved.iter().any(|c| c["name"] == json!(f.name) && c["command"] != json!(f.command))
+    }
+
+    /// The undo toast of the last forgotten command, until it is used or
+    /// closed (`console_body` drops it once it expires). It stays when the
+    /// forgotten command was the last one.
+    fn forgotten_command_toast(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = &self.console_forgot else { return };
+        // The countdown bar moves.
+        ui.ctx().request_repaint();
+        // Saving a command needs the daemon only, not the machine.
+        match ui_kit::undo_toast(ui, &f.toast, ui.available_width() - 2.0 * space::M, &Gate::open()) {
+            ui_kit::UndoAction::Undo => {
+                if let Some(f) = self.console_forgot.take() {
+                    if self.saved_since(&f) {
+                        self.be.shared.lock().unwrap().toast(format!("Not undone: a command named {} was saved since.", f.name), false);
+                    } else {
+                        self.be.call_then("mdi_save", json!({ "name": f.name, "command": f.command }), Some("mdi".into()), None::<fn(&mut crate::backend::Shared, &Value)>);
+                    }
+                }
+            }
+            ui_kit::UndoAction::Dismiss => self.console_forgot = None,
+            ui_kit::UndoAction::None => {}
         }
     }
 }

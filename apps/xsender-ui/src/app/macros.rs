@@ -15,6 +15,11 @@ const RUN_W: f32 = 64.0;
 const MENU_W: f32 = 160.0;
 /// Rough width of one character in the shortcut chip, to keep room for it.
 const CHIP_CHAR_W: f32 = 7.0;
+/// The mark on the macro whose text is in the edit form below.
+const EDITING: &str = "Editing";
+/// Help under the G-code field: what `[ ]` and a `%` line do, in the
+/// person's words (UI plan F8).
+const PERCENT_HELP: &str = "Use [ ] for math, for example G0 X[xmax + 5]. A line that starts with % is run by xsender and never sent to the machine: %wait waits until the machine stops, %name = value saves a value.";
 use serde_json::{json, Value};
 use xsender_core::state::MachineState;
 
@@ -32,6 +37,12 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("Wait until the machine stops", "%wait"),
     ("Save a value", "%safe_z = 10"),
 ];
+
+/// Room a badge showing `text` takes in a macro row (a rough measure: the
+/// name is cut to fit before the badges are laid out).
+fn badge_room(text: &str) -> f32 {
+    text.chars().count() as f32 * CHIP_CHAR_W + space::L
+}
 
 fn refresh(s: &mut Shared, _: &Value) {
     s.slots.remove("macros");
@@ -103,7 +114,7 @@ impl App {
                 }
             });
         });
-        let l = ui.label(RichText::new("Use [ ] for math, for example G0 X[xmax + 5]. Lines starting with % are macro commands.").small().color(T.dim));
+        let l = ui.label(RichText::new(PERCENT_HELP).small().color(T.dim));
         ui.add(egui::TextEdit::multiline(&mut self.macro_code).code_editor().desired_width(ui.available_width()).desired_rows(6).hint_text("G0 Z10")).labelled_by(l.id);
         ui.horizontal(|ui| {
             if btn(ui, "Save macro", !self.macro_name.trim().is_empty() && !self.macro_code.trim().is_empty()) {
@@ -157,12 +168,17 @@ impl App {
                 ui.set_width(text_w);
                 ui.horizontal(|ui| {
                     let chip = if capturing { Some("Press a key…".to_string()) } else { (!key.is_empty()).then(|| key.clone()) };
-                    let chip_w = chip.as_ref().map(|c| c.len() as f32 * CHIP_CHAR_W + space::L).unwrap_or(0.0);
+                    // The row whose macro is in the edit form says so (F8).
+                    let editing = self.macro_old.as_deref() == Some(name.as_str());
+                    let marks_w = chip.as_deref().map(badge_room).unwrap_or(0.0) + if editing { badge_room(EDITING) } else { 0.0 };
                     ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - chip_w).max(40.0));
+                        ui.set_max_width((ui.available_width() - marks_w).max(40.0));
                         let r = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
                         let _ = r.on_hover_text(&name);
                     });
+                    if editing {
+                        ui_kit::badge(ui, EDITING, T.accent);
+                    }
                     if let Some(c) = chip {
                         let r = ui_kit::badge(ui, &c, if capturing { T.warn } else { T.dim });
                         let label = if capturing { format!("Shortcut for {name}: press a key") } else { format!("Shortcut for {name}: {key}") };
@@ -174,7 +190,8 @@ impl App {
                     let _ = r.on_hover_text(&desc);
                 }
             });
-            let r = ui_kit::tone_btn_sized(ui, "Run", Tone::Primary, free.allowed(), vec2(RUN_W, layout::current().control_h));
+            // The program Run's tone: Run starts the machine, wherever it is (E6).
+            let r = ui_kit::tone_btn_sized(ui, "Run", Tone::Ok, free.allowed(), vec2(RUN_W, layout::current().control_h));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free.allowed(), format!("Run {name}")));
             let r = if free.allowed() { ui_kit::tip(r, RichText::new(&gcode).monospace()) } else { free.explain(r) };
             if r.clicked() {

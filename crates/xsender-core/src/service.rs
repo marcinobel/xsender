@@ -570,7 +570,7 @@ pub fn catalog() -> Vec<OpSpec> {
         op!("backups_list", NoArgs, Safe, true, "Saved copies of firmware settings (made by the backup schedule)."),
         op!("config_export", PathArgs, Safe, false, "Save xsender's own preferences to a file."),
         op!("config_import", PathArgs, Settings, false, "Load xsender's preferences from a file (machine safety rules are kept)."),
-        op!("config_reset", NoArgs, Settings, false, "Reset xsender's preferences to defaults (machine safety rules are kept)."),
+        op!("config_reset", NoArgs, Settings, false, "Reset the window's look, notifications and keyboard shortcuts to defaults; the machine setup and safety rules are kept: probe plate, tool change, rotary, machine profile, park, safe height, spindle and laser ranges, saved commands, jogging and job settings. The old preferences are saved first to config-before-reset-<UTC date and time>.toml in the xsender folder."),
         op!("config_get", NoArgs, Safe, true, "xsender settings (jog presets, probe plate, tool change, shortcuts...)."),
         op!("shortcuts_export", ExportArgs, Safe, true, "Save keyboard shortcuts to a file (json to re-import, html to print)."),
         op!("shortcuts_import", PathArgs, Safe, false, "Load keyboard shortcuts from a json file."),
@@ -1441,11 +1441,7 @@ impl Service {
     }
 
     fn limits(&self, st: &MachineState) -> Option<xsender_gcode::Bounds> {
-        let homing = st.setting_f64(22).map(|v| v != 0.0).unwrap_or(false);
-        if homing && !st.status.homed {
-            return None;
-        }
-        safety::machine_limits(st)
+        safety::jog_limits(st)
     }
 
     /// Machine Z for "safe height", if travel is known.
@@ -2496,10 +2492,13 @@ impl Service {
             }
             "config_reset" => {
                 let mut c = self.inner.cfg.lock().unwrap();
-                let keep = (c.machines.clone(), c.last_target.clone());
-                *c = Config::default();
-                (c.machines, c.last_target) = keep;
-                c.save()?;
+                // The old preferences are saved first: no copy, no reset.
+                c.save_reset_export(&config::home_dir(), now_ms())?;
+                // Saved before it is kept: a settings file that cannot be
+                // written leaves the daemon's preferences as they were.
+                let reset = c.with_preferences_reset();
+                reset.save()?;
+                *c = reset;
                 Ok(json!(*c))
             }
             "settings_export" => {
@@ -2625,7 +2624,7 @@ impl Service {
                     self.send(&format!("${}={:.3}", 100 + axis, new)).await?;
                     let _ = self.send("$$").await;
                 }
-                Ok(json!({ "current": cur, "new": (new * 1000.0).round() / 1000.0, "applied": x.apply }))
+                Ok(steps_answer(axis, cur, new, x.apply))
             }
             "squaring_calc" => {
                 let x: SquaringArgs = args(a)?;
@@ -3345,9 +3344,27 @@ fn merge(a: &mut Value, b: &Value) {
     }
 }
 
+/// The answer of `calibrate_steps`: the steps per mm of `axis` (0, 1 or 2
+/// for X, Y or Z, as parsed in its arm) now and worked out, and whether it
+/// was written. The axis letter is in the answer so a caller that has moved
+/// on to another axis can tell the answer apart; older callers ignore it.
+fn steps_answer(axis: usize, current: f64, new: f64, applied: bool) -> Value {
+    let letter = ["X", "Y", "Z"][axis];
+    json!({ "axis": letter, "current": current, "new": (new * 1000.0).round() / 1000.0, "applied": applied })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answer names its axis, so a window that has moved on to another
+    /// axis can tell it apart (and Undo writes the right setting).
+    #[test]
+    fn steps_answer_names_its_axis() {
+        assert_eq!(steps_answer(1, 800.0, 808.123_4, true), json!({ "axis": "Y", "current": 800.0, "new": 808.123, "applied": true }));
+        assert_eq!(steps_answer(0, 250.0, 251.256, false)["axis"], json!("X"));
+        assert_eq!(steps_answer(2, 400.0, 400.0, false)["axis"], json!("Z"));
+    }
 
     #[test]
     fn a_job_is_lost_only_when_it_failed_with_the_link_gone() {

@@ -156,8 +156,11 @@ fn snapshot_reset_one_and_firmware_reset() {
     assert!(calls(&h, "settings_restore_defaults").is_empty());
     h.get_by_label("Restore firmware defaults…").click();
     h.run_steps(2);
+    // Plan D4: "automatic snapshot before restore or import".
+    h.state().be.shared.lock().unwrap().slots.insert("canned:settings_snapshot".into(), json!({ "saved": 12 }));
     h.get_by_label("Restore defaults").click();
-    h.run_steps(2);
+    h.run_steps(3);
+    assert_eq!(calls(&h, "settings_snapshot").len(), 2);
     assert_eq!(calls(&h, "settings_restore_defaults").len(), 1);
 }
 
@@ -208,19 +211,37 @@ fn coolant_section_tests_the_outputs() {
     assert_eq!(last(&h, "coolant"), json!({ "flood": false, "mist": false }));
 }
 
+/// A machine in the middle of its travel: the calibration moves check the
+/// room to the travel limit first ("room to the travel limit checked
+/// before the move", plan item D2), and at machine zero X+ has none.
+fn mid_travel() -> MachineState {
+    let mut m = machine("Idle");
+    m.status.mpos = [-150.0, -150.0, -50.0];
+    m
+}
+
 #[test]
 fn movement_tuning_helper() {
-    let mut h = page(&machine("Idle"));
+    // Plan item D2: "Calibration as in-panel numbered steps (no floating
+    // windows); each move one-shot with Redo; direction chosen" – the move
+    // reads "Move X+ 100 mm" and the field "Measured distance".
+    let mut h = page(&mid_travel());
     group(&mut h, "X-axis");
     h.get_by_label("Movement tuning…").click();
     h.run_steps(2);
     h.get_by_label("Helper jog X+").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 1.0 }));
-    h.get_by_label("2. Move X by 100 mm").click();
+    // A helper move counts once its jog answered, and waits for a status
+    // report newer than the last jog's answer (fix card F2).
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
+    let mut later = mid_travel();
+    later.status.seq = 1;
+    set_status(&mut h, status(&later));
+    h.get_by_label("Move X+ 100 mm").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "feed": 1000.0, "x": 100.0 }));
-    h.get_by_label("3. Measured distance").set_value_accesskit(99.5);
+    h.get_by_label("Measured distance").set_value_accesskit(99.5);
     h.run_steps(2);
     h.state().be.shared.lock().unwrap().slots.insert("canned:calibrate_steps".into(), json!({ "current": 250.0, "new": 251.256, "applied": false }));
     h.get_by_label("Work it out").click();
@@ -236,14 +257,22 @@ fn movement_tuning_helper() {
 
 #[test]
 fn xy_squaring_helper() {
-    let mut h = page(&machine("Idle"));
+    // Plan item D2: "room to the travel limit checked before the move" –
+    // the machine starts mid-travel, so the corners have room.
+    let mut h = page(&mid_travel());
     group(&mut h, "X-axis");
     h.get_by_label("XY squaring…").click();
     h.run_steps(2);
     h.get_by_label("Mark point 1 now.");
+    // A corner counts once its jog answered; the next waits for a newer
+    // status report (fix card F2).
+    h.state().be.shared.lock().unwrap().slots.insert("canned:jog".into(), json!({ "moved": true, "clamped_to_limits": false }));
     h.get_by_label("Move to point 2").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "x": 100.0, "y": 0.0, "feed": 1500.0 }));
+    let mut later = mid_travel();
+    later.status.seq = 1;
+    set_status(&mut h, status(&later));
     h.get_by_label("Move to point 3").click();
     h.run_steps(2);
     assert_eq!(last(&h, "jog"), json!({ "x": 0.0, "y": 100.0, "feed": 1500.0 }));
@@ -259,12 +288,14 @@ fn xy_squaring_helper() {
 #[test]
 fn backup_schedule_and_preference_reset() {
     let mut h = harness(Tab::Settings, status(&machine("Idle")));
-    settings_page(&mut h, "General");
+    // Plan D4: "\"Back up firmware settings\" moved here from General".
+    settings_page(&mut h, "Firmware");
     h.get_by_label("Weekly").scroll_to_me();
     h.run_steps(3);
     h.get_by_label("Weekly").click();
     h.run_steps(2);
     assert_eq!(last(&h, "config_set"), json!({ "patch": { "settings_backup": "weekly" } }));
+    settings_page(&mut h, "General");
     h.get_by_label("Export preferences…");
     h.get_by_label("Import preferences…");
     h.get_by_label("Reset preferences…").click_accesskit();
@@ -399,17 +430,21 @@ fn firmware_writes_and_section_tests_wait_for_a_quiet_machine() {
 
 #[test]
 fn helper_moves_wait_while_the_machine_is_busy() {
-    let mut h = page(&machine("Idle"));
+    // Plan item D2: the move reads "Move X+ 100 mm" ("direction chosen"),
+    // and it checks the room first, so the machine starts mid-travel.
+    let mut h = page(&mid_travel());
     group(&mut h, "X-axis");
     h.get_by_label("Movement tuning…").click();
     h.run_steps(2);
     // An agent homes the machine while the helper is open: its moves wait.
-    set_status(&mut h, status(&machine("Home")));
-    for b in ["Helper jog X+", "2. Move X by 100 mm"] {
+    let mut homing = mid_travel();
+    homing.status.state = "Home".into();
+    set_status(&mut h, status(&homing));
+    for b in ["Helper jog X+", "Move X+ 100 mm"] {
         assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b} waits while the machine moves");
     }
     clear(&h);
-    h.get_by_label("2. Move X by 100 mm").click();
+    h.get_by_label("Move X+ 100 mm").click();
     h.run_steps(2);
     assert!(calls(&h, "jog").is_empty());
 }

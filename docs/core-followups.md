@@ -84,7 +84,76 @@ Found by reading the code. No test shows them yet.
 | Positions without a known `$13` | When the board did not tell its settings (a link during a hold), its positions count as mm. "Use current position" also works without a link and saves the last known place | Need a link and a known `$13` before a position is saved |
 | Undo offer after a typed position or a zero | The window offers Undo at once, also when the daemon then refuses the change | Offer it after the answer of the daemon |
 
+## From the review swarm of the UI plan (2026-12-16)
+
+Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
+(the fix round handled the serious findings).
+
+- **The daemon takes no snapshot before a bulk firmware write.** The window
+  saves one before Restore defaults and Import (H80), but
+  `settings_restore_defaults` and `settings_import` from the CLI, MCP or an
+  approved agent do not. Moving the snapshot into the core ops would cover
+  every front end and remove the window's two-call dance. Owner call: it
+  changes daemon behaviour.
+- **A tool sensor on the grblHAL tool-setter input (pin T).** The circuit
+  test and xsender's probe moves watch the probe input (P). A sensor wired to
+  T reads "open" in the test, and a probe move would not stop on it. The
+  sensor wording should say so when the board reports T but not P.
+- **Window state kept in loose fields and strings** (architecture review):
+  page names are `&'static str` matched in several places, and some page
+  changes skip the Firmware "unsaved changes" ask (`job.rs` Safety link,
+  `shell.rs` Safety chip); one-shot scroll flags and eight confirmation
+  flags should each be one enum; three copies of the undo offer (zero,
+  maintenance, console) should be one `UndoOffer<T>`; the alarm-code classes
+  and the `$22` homing rule live in several places and disagree on an
+  unknown `$22`.
+- **Narrow layout gaps.** At 800×900 a rejected-line pause cuts the program
+  card's progress row at the card edge; in shop floor at 800×1000 with a
+  banner the tool-change card can have no room (checked: no panic, but the
+  card's buttons are not proven reachable).
+- **Sideways moves the position mark does not hold** (H70, H81): console
+  lines, macros, XY probing and rotary find-center, for the window and for
+  agents; and the window's own tool-change helper steps and
+  `toolchange_continue` (reachable with the mark on only when the job was
+  started outside the window). Owner call: hold them too, or keep the list.
+- **The position mark is worked out from count rises between drawn
+  frames** (review of fix round 2). Missed when the window does not watch:
+  an alarm the board unlocks by itself (TTC450 alarm 8) before the window's
+  first frame on a link, or an alarm and a homing both while the window is
+  minimised (mark stays on: safe side). Fix: the core keeps the order
+  (`PositionAlarms.homings_at`) and the window decides from the state, not
+  the rises.
+- **The agent `toolchange_step` gate reads the window's copy of the
+  settings**, fetched once. A strategy changed outside the window (CLI
+  `config_set`) is not seen until the window starts again. Fix: treat the
+  three measuring steps as machine positions whatever the strategy, or fetch
+  the settings when such an approval appears.
+- **Two alarm lists in the core:** `controller.rs` clears `homed` after
+  alarms 1, 3, 6–10; `codes::loses_position` (the window's mark) uses 1, 2,
+  3, 6–11. Kept apart on purpose for now (the homed flag means "homing was
+  lost"); one list would refuse Park and the corners after alarm 2 or 11.
+- **Audit items no plan card took up:** mode chips to the right of the state
+  pill; overrides folded to one line at 100 %; the work offset (G54) always
+  visible; the status bar's "Controller Idle" next to a more precise pill;
+  notification rows that tell their kind by colour only; history rows with
+  no action and the raw machine string; the firmware backup schedule that
+  defaults to Never; the accent fill equal to the Running colour (E6); a
+  probe failure banner with a generic next step.
+
 ## Weak spots in tests and tooling
+
+- **`sim_controller` under a full run (2026-12-16, UI plan wave 5).** Two
+  full runs at b57e48f each failed in this file only, with different tests:
+  `probe_reports_touch` and `tool_change_pauses_then_resumes` ("machine must
+  be Idle to start a job (now Home)") in the first, the known
+  `connect_reads_firmware_and_settings` in the second. The file passed 3 of
+  3 runs alone. Not proven to be load only; count failures over many runs
+  before and after the next change to `controller.rs`.
+
+- **A copied tree that shares the target folder.** Checking a test against
+  an older commit in a copy (`git archive`, README) with the same
+  `CARGO_TARGET_DIR` makes cargo trust stale builds in both. Give the copy
+  its own `CARGO_TARGET_DIR`.
 
 Known, not planned yet. Ask the owner before you change the time limit of a test.
 

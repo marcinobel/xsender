@@ -1,9 +1,10 @@
 //! Probe tab: probe type, routine, a plate-corner diagram, bit, settings, a
-//! preview of the moves, a continuity check, a confirm step before any motion
-//! and a result card with Undo.
+//! preview of the moves, the probe-start step before any motion (with its
+//! continuity check, `probe_start.rs`) and a result card with Undo.
 
 use super::control::outline_btn;
-use super::{btn, gate, App};
+use super::probe_start::{ProbeAt, BIT_ABOVE, CLIP_ON};
+use super::{gate, App};
 use crate::backend::Shared;
 use crate::theme::{radius, section, space, ty, Tone, T};
 use crate::ui_kit::{self, tone_btn};
@@ -156,11 +157,6 @@ impl App {
         self.tc_plate_gate(m)
     }
 
-    /// The last circuit test (since the confirm step opened) touched.
-    pub(super) fn probe_circuit_ok(&self) -> bool {
-        self.be.shared.lock().unwrap().slots.get("probe_test").is_some_and(|t| t["triggered"].as_bool().unwrap_or(false))
-    }
-
     /// Arguments for `probe` / `probe_plan` from the tab's choices.
     fn probe_args(&self) -> Value {
         let mut a = json!({ "kind": self.probe_kind });
@@ -248,22 +244,30 @@ impl App {
                 "z_only" => num(ui, "Puck height", "z_thickness", 0.0..=PLATE_MAX),
                 _ => {
                     num(ui, "Z thickness", "z_thickness", 0.0..=PLATE_MAX);
-                    num(ui, "XY wall", "xy_thickness", 0.0..=PLATE_MAX);
+                    // Only the routines that touch a side use the wall.
+                    if self.probe_kind != "z" {
+                        num(ui, "XY wall", "xy_thickness", 0.0..=PLATE_MAX);
+                    }
                 }
             }
         });
+        // The Z routine never goes beside the plate: its side values hide.
+        let sides = self.probe_kind != "z";
         egui::CollapsingHeader::new("Probe settings").id_salt("probe_settings").show(ui, |ui| {
             egui::Grid::new("probe_settings_grid").num_columns(2).spacing(vec2(space::S, space::XXS)).show(ui, |ui| {
-                for (label, key, sfx, max) in [
-                    ("Fast find feed", "fast_feed", " mm/min", 2000.0),
-                    ("Slow find feed", "slow_feed", " mm/min", 1000.0),
-                    ("Search distance", "distance", " mm", 200.0),
-                    ("Back-off between touches", "retract", " mm", 20.0),
-                    ("Move speed (0 = rapid)", "travel_feed", " mm/min", 10000.0),
-                    ("Final Z lift", "final_retract", " mm", 100.0),
-                    ("Side clearance", "xy_clearance", " mm", 100.0),
-                    ("Drop beside plate", "xy_depth", " mm", 50.0),
+                for (label, key, sfx, max, side) in [
+                    ("Fast find feed", "fast_feed", " mm/min", 2000.0, false),
+                    ("Slow find feed", "slow_feed", " mm/min", 1000.0, false),
+                    ("Search distance", "distance", " mm", 200.0, false),
+                    ("Back-off between touches", "retract", " mm", 20.0, false),
+                    ("Move speed (0 = rapid)", "travel_feed", " mm/min", 10000.0, false),
+                    ("Final Z lift", "final_retract", " mm", 100.0, false),
+                    ("Side clearance", "xy_clearance", " mm", 100.0, true),
+                    ("Drop beside plate", "xy_depth", " mm", 50.0, true),
                 ] {
+                    if side && !sides {
+                        continue;
+                    }
                     let l = ui.label(RichText::new(label).text_style(egui::TextStyle::Small));
                     let mut v = pc[key].as_f64().unwrap_or(0.0);
                     let r = ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.0).max_decimals(3).suffix(sfx)).labelled_by(l.id);
@@ -285,32 +289,17 @@ impl App {
         let plan = self.be.shared.lock().unwrap().slots.get("probe_plan").cloned().unwrap_or(Value::Null);
         self.probe_preview(ui, &plan);
 
-        // Run: always through a confirm step.
+        // Run: always through the probe-start step, which holds the circuit
+        // test (plan D3: a test made before it would be thrown away).
         let pin_on = m.status.pins.contains('P');
-        let tested = self.be.shared.lock().unwrap().slots.get("probe_test").cloned().filter(|t| t.is_object());
-        let passed = tested.as_ref().is_some_and(|t| t["triggered"].as_bool().unwrap_or(false));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Probe input: {}", if pin_on { "on" } else { "off" })).text_style(egui::TextStyle::Small).color(if pin_on { T.warn } else { T.dim }));
-            if btn(ui, "Test circuit", connected) {
-                self.be.fetch("probe_test", "probe_test", json!({}));
-            }
-            if let Some(t) = &tested {
-                if t["triggered"].as_bool().unwrap_or(false) {
-                    ui_kit::done_line(ui, "Circuit closed – the plate works", egui::TextStyle::Small);
-                } else if let Some(note) = t["note"].as_str().filter(|_| t["board_reports_probe"] == json!(false)) {
-                    ui.label(RichText::new(note).text_style(egui::TextStyle::Small).color(T.warn));
-                } else {
-                    ui.label(RichText::new("Circuit open – touch the plate to the bit to test").text_style(egui::TextStyle::Small).color(T.warn));
-                }
-            }
-        });
+        ui.label(RichText::new(format!("Probe input: {}", if pin_on { "on" } else { "off" })).text_style(egui::TextStyle::Small).color(if pin_on { T.warn } else { T.dim }));
+        let checklist = self.tab_checklist();
+        let lines: Vec<&str> = checklist.iter().map(String::as_str).collect();
+        let start = self.probe_button(ui, m, ProbeAt::Tab, &free, &lines, |ui| free.explain(tone_btn(ui, "Probe…", Tone::Primary, free.allowed())));
+        if start {
+            self.start_probe(m);
+        }
         if !self.probe_confirm {
-            if free.explain(tone_btn(ui, "Probe…", Tone::Primary, free.allowed())).clicked() {
-                self.probe_confirm = true;
-                self.probe_untested_ask = false;
-                // Each confirm starts with a fresh circuit test.
-                self.be.shared.lock().unwrap().slots.remove("probe_test");
-            }
             if !free.allowed() && connected {
                 ui_kit::off_line(ui, "Probing is off", free.reason());
             }
@@ -318,8 +307,6 @@ impl App {
             if gate::tool_change_pause(m) {
                 ui_kit::help(ui, TC_PROBE_HINT);
             }
-        } else {
-            self.probe_confirm_panel(ui, m, &free, passed);
         }
         self.probe_result_card(ui, m);
         if let Some(p) = &m.probe {
@@ -356,50 +343,12 @@ impl App {
         });
     }
 
-    /// The checklist before probing, the circuit test state and Start.
-    fn probe_confirm_panel(&mut self, ui: &mut egui::Ui, m: &MachineState, free: &gate::Gate, passed: bool) {
-        ui_kit::inset(ui, Tone::Primary, |ui| {
-            ui.label(RichText::new("Before probing").strong());
-            let corner = self.probe_corner.replace('_', " ");
-            let place = if self.probe_kind == "z" { "under the bit".to_string() } else { format!("on the {corner} corner of the stock") };
-            for line in [format!("Place the plate {place}."), "Attach the clip to the bit.".into(), "Jog the bit a few mm above the plate.".into()] {
-                ui.label(RichText::new(format!("• {line}")).text_style(egui::TextStyle::Small));
-            }
-            if passed {
-                ui_kit::done_line(ui, "Circuit tested", egui::TextStyle::Small);
-            } else {
-                ui.label(RichText::new("! Circuit not tested yet – press Test circuit and touch the plate to the bit first.").text_style(egui::TextStyle::Small).color(T.warn));
-            }
-            // Without a passed circuit test a missed touch drives the bit
-            // into the plate for the whole search distance: starting then
-            // takes a second, deliberate step.
-            let start = |me: &mut App| {
-                me.probe_confirm = false;
-                me.probe_untested_ask = false;
-                me.start_probe(m);
-            };
-            ui.horizontal_wrapped(|ui| {
-                if passed {
-                    if free.explain(tone_btn(ui, "Start probing", Tone::Primary, free.allowed())).clicked() {
-                        start(self);
-                    }
-                } else if !self.probe_untested_ask {
-                    let r = ui_kit::tip(ui_kit::btn_sm(ui, "Start without testing…", free.allowed()), "The circuit is not tested: asks once more before probing");
-                    if free.explain(r).clicked() {
-                        self.probe_untested_ask = true;
-                    }
-                } else {
-                    ui.label(RichText::new("Start without a tested circuit? If the clip is off, the bit drives into the plate.").text_style(egui::TextStyle::Small).color(T.err));
-                    if free.explain(tone_btn(ui, "Yes, start probing", Tone::Warn, free.allowed())).clicked() {
-                        start(self);
-                    }
-                }
-                if btn(ui, "Cancel", true) {
-                    self.probe_confirm = false;
-                    self.probe_untested_ask = false;
-                }
-            });
-        });
+    /// The tab's "Before probing" lines: where the plate goes for the
+    /// chosen routine and corner.
+    fn tab_checklist(&self) -> [String; 3] {
+        let corner = self.probe_corner.replace('_', " ");
+        let place = if self.probe_kind == "z" { "under the bit".to_string() } else { format!("on the {corner} corner of the stock") };
+        [format!("Place the plate {place}."), CLIP_ON.into(), BIT_ABOVE.into()]
     }
 
     /// Runs the probe and keeps the work position from before it, so the

@@ -5,7 +5,7 @@
 use super::{display, gate, shell, App, Tab};
 use crate::backend::Toast;
 use crate::theme::{self, elevation, layout as metrics, motion, radius, space, ty, Tone, T};
-use crate::ui_kit::{self, icons::Icon, tone_btn, tone_btn_sized, UndoAction};
+use crate::ui_kit::{self, icons::Icon, tone_btn, tone_btn_sized, Choice, Confirm, UndoAction};
 use crate::viewport::Preview;
 use egui::accesskit::Role;
 use egui::{vec2, Align, Align2, Id, Key, Layout, Modifiers, Order, Rect, RichText, Stroke};
@@ -38,8 +38,16 @@ enum Banner {
     Alarm { code: u32, title: String, help: String },
     /// The connection dropped while a job was being sent.
     Lost { args: Value },
-    /// A limit alarm, a reset in motion or a failed homing was unlocked;
-    /// the machine still has to home before the next run.
+    /// The safety door: open, or closed and ready to resume (`Door:0`).
+    Door { closed: bool },
+    /// The board reports in inches (`$13=1`): nothing moves until `$13=0`.
+    Inches,
+    /// Check mode (`$C`): lines are read, nothing moves (C6).
+    Check,
+    /// The controller sleeps (`$SLP`): a reset wakes it (C6).
+    Sleep,
+    /// An alarm that may lose position (`loses_position`) was unlocked and
+    /// the machine has not homed since: the position is not trusted.
     LimitFollowUp { code: u32 },
     /// An error while pop-ups are off (it would be lost otherwise).
     Error { id: u64, text: String },
@@ -121,11 +129,15 @@ pub(super) fn approval_path(a: &Value) -> Option<&'static str> {
     xy.then_some("Lifts to the safe height, then moves in X and Y, then Z")
 }
 
-/// Alarms after which the position is not to be trusted until the machine
-/// homes: the limits (1, 2), a reset in motion (3) and failed homing (6–10).
-fn needs_home_after(code: u32) -> bool {
-    matches!(code, 1..=3 | 6..=10)
-}
+/// The lost-link banner's warning, in semibold: the board goes on with what it
+/// has (hazard H4).
+const STILL_MOVING: &str = "The machine may still be moving through the lines it already has. Use its emergency stop if it is unsafe.";
+/// The door banner while the door is open (C1).
+const DOOR_OPEN: &str = "Door open – motion and spindle stopped. Close the door, then Resume.";
+const DOOR_CLOSED: &str = "The door is closed. Resume goes on where the machine stopped.";
+const CHECK: &str = "The controller reads each line without moving or switching anything on.";
+const SLEEP: &str = "Motors and spindle are off. Reset wakes the controller; then home it (or unlock it, on a machine without homing) before you move it.";
+const INCHES: &str = "The board reports in inches ($13=1), so its positions read wrong and xsender will not move it. Switch it to millimetres to go on.";
 
 /// What to do after one of those alarms is unlocked instead of homed. After
 /// a hard limit or a reset in motion the position is probably lost, so
@@ -135,29 +147,12 @@ pub(super) fn limit_follow_text(code: u32) -> &'static str {
         1 => "Jog off the switch, then home again before running: the position may be lost.",
         3 => "The reset stopped a move, so the position may be lost. Home before running.",
         6..=10 => "Homing did not finish. Fix the cause, then home again before running.",
+        11 => "The machine was unlocked without homing, so its position is not known. Home before running.",
         _ => "Jog away from the limit, then Home before running.",
     }
 }
 
 impl App {
-    /// Keeps the follow-up banner from an alarm that leaves the position
-    /// untrusted (`needs_home_after`) until the machine homes, the link
-    /// drops, or it is dismissed. A new alarm
-    /// replaces it (the alarm banner shows first).
-    pub(super) fn track_limit(&mut self, m: &Option<MachineState>) {
-        let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) else {
-            self.limit_follow = None;
-            return;
-        };
-        match m.status.state.as_str() {
-            "Alarm" => {
-                self.limit_follow = m.alarm.as_ref().map(|a| a.code).filter(|c| needs_home_after(*c));
-            }
-            "Home" => self.limit_follow = None,
-            _ => {}
-        }
-    }
-
     /// The free view column between the cards (x range).
     pub(super) fn view_column(&self) -> (f32, f32) {
         let r = &self.rects;
@@ -171,8 +166,9 @@ impl App {
     pub(super) fn track_link(&mut self, m: &Option<MachineState>) {
         let Some(m) = m.as_ref() else { return };
         let connected = m.connection.state == ConnState::Connected;
+        // The lost-job warning stays until "I understand", also after a
+        // new link: the lines that ran blind are still worth checking (A5).
         if connected {
-            self.lost_job = None;
             self.link = Some((gate::job_active(m), m.connection.target.as_ref().map(shell::connect_args)));
         } else if let Some((true, args)) = self.link.take() {
             self.lost_job = Some(args.unwrap_or(Value::Null));
@@ -187,7 +183,20 @@ impl App {
         if let Some(args) = &self.lost_job {
             return Some(Banner::Lost { args: args.clone() });
         }
-        if let Some(code) = self.limit_follow {
+        if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) {
+            if m.status.state.starts_with("Door") {
+                return Some(Banner::Door { closed: gate::door_closed(m) });
+            }
+            if xsender_core::safety::reports_inches(m) {
+                return Some(Banner::Inches);
+            }
+            match m.status.state.as_str() {
+                "Check" => return Some(Banner::Check),
+                "Sleep" => return Some(Banner::Sleep),
+                _ => {}
+            }
+        }
+        if let Some(code) = self.trust.alarm() {
             return Some(Banner::LimitFollowUp { code });
         }
         if mode == "off" {
@@ -198,13 +207,25 @@ impl App {
         }
         let m = m.as_ref()?;
         let off = self.view.mode() == crate::viewport::VisMode::Off;
-        display::banner_tip(m, status, off, &self.tips_dismissed).map(Banner::Tip)
+        let mut skip = self.tips_dismissed.clone();
+        loop {
+            let tip = display::banner_tip(m, status, off, &skip)?;
+            // The empty program card says this already, bigger (F3).
+            // `display` says which tips the empty card covers; `ui_states`
+            // pins this.
+            let empty_card = status.as_ref().is_none_or(|s| s["file"].is_null()) && self.rects.program.is_positive();
+            if !(empty_card && display::covered_by_empty_program_card(tip)) {
+                return Some(Banner::Tip(tip));
+            }
+            skip.push(tip);
+        }
     }
 
     /// The persistent alert banner, centre-top of the view under the toolbar.
     /// It stays until the cause is gone or it is dismissed.
     pub(super) fn alert_banner(&mut self, ctx: &egui::Context, m: &Option<MachineState>, status: &Option<Value>) {
         self.banner_rect = Rect::NOTHING;
+        self.inch_modal(ctx);
         let mode = self.cfg()["toast_mode"].as_str().unwrap_or("timed").to_string();
         let Some(b) = self.banner(m, status, &mode) else { return };
         let (left, right) = self.view_column();
@@ -215,20 +236,27 @@ impl App {
         let g = metrics::current().gutter;
         let top = self.rects.banner_anchor.y.max(self.toolbar_rect.max.y + g);
         let at = egui::pos2((left + right) / 2.0, top);
-        let (title, text, tone, icon) = match &b {
+        // `strong`: a second line in semibold – what it means and what to do.
+        let (title, text, strong, tone, icon) = match &b {
             Banner::Alarm { code, title, help } => {
                 let text = if help.trim().is_empty() { display::alarm_help(*code).to_string() } else { help.clone() };
-                (format!("Alarm {code} – {title}"), text, Tone::Danger, Icon::Warning)
+                (format!("Alarm {code} – {title}"), text, None, Tone::Danger, Icon::Warning)
             }
             Banner::Lost { .. } => (
                 "Connection lost during a job".to_string(),
                 "Sending stopped when the connection dropped. Check the cable or network, then reconnect. Check the work before you run again.".to_string(),
+                Some(STILL_MOVING),
                 Tone::Danger,
                 Icon::Plug,
             ),
-            Banner::Error { text, .. } => ("Error".to_string(), text.clone(), Tone::Danger, Icon::Warning),
-            Banner::LimitFollowUp { code } => (format!("After alarm {code}"), limit_follow_text(*code).to_string(), Tone::Warn, Icon::Warning),
-            Banner::Tip(t) => ("Tip".to_string(), t.to_string(), Tone::Primary, Icon::Info),
+            Banner::Door { closed: false } => ("Safety door open".to_string(), DOOR_OPEN.to_string(), None, Tone::Warn, Icon::Warning),
+            Banner::Door { closed: true } => ("Safety door closed".to_string(), DOOR_CLOSED.to_string(), None, Tone::Warn, Icon::Info),
+            Banner::Inches => ("Machine reports in inches".to_string(), INCHES.to_string(), None, Tone::Warn, Icon::Warning),
+            Banner::Check => ("Check mode".to_string(), CHECK.to_string(), None, Tone::Warn, Icon::Info),
+            Banner::Sleep => ("Controller asleep".to_string(), SLEEP.to_string(), None, Tone::Warn, Icon::Info),
+            Banner::Error { text, .. } => ("Error".to_string(), text.clone(), Some(super::notices::ERROR_NEXT), Tone::Danger, Icon::Warning),
+            Banner::LimitFollowUp { code } => (format!("After alarm {code}"), limit_follow_text(*code).to_string(), None, Tone::Warn, Icon::Warning),
+            Banner::Tip(t) => ("Tip".to_string(), t.to_string(), None, Tone::Primary, Icon::Info),
         };
         let edge = ui_kit::tone_color(tone);
         let urgent = tone == Tone::Danger;
@@ -247,8 +275,11 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&title).text_style(ty::title()).color(if urgent { T.err } else { T.text }));
                         ui.label(RichText::new(&text).color(T.text));
+                        if let Some(s) = strong {
+                            ui.label(RichText::new(s).family(ty::semibold()).color(T.text));
+                        }
                         ui.add_space(space::XS);
-                        ui.horizontal_wrapped(|ui| self.banner_actions(ui, &b));
+                        ui.horizontal_wrapped(|ui| self.banner_actions(ui, &b, m.as_ref()));
                     });
                 });
             })
@@ -257,10 +288,15 @@ impl App {
         let resp = r.inner;
         ui_kit::a11y::name(&resp, Role::Alert, &title);
         ui_kit::a11y::live(&resp, urgent);
+        // Its bounds, so assistive tools (and tests) find what is inside it.
+        let b = resp.rect;
+        ctx.accesskit_node_builder(resp.id, |n| {
+            n.set_bounds(egui::accesskit::Rect { x0: b.min.x.into(), y0: b.min.y.into(), x1: b.max.x.into(), y1: b.max.y.into() });
+        });
         self.banner_rect = resp.rect;
     }
 
-    fn banner_actions(&mut self, ui: &mut egui::Ui, b: &Banner) {
+    fn banner_actions(&mut self, ui: &mut egui::Ui, b: &Banner, m: Option<&MachineState>) {
         match b {
             Banner::Alarm { code, .. } => {
                 // One correct next step per alarm. Homing for the alarms it
@@ -285,6 +321,7 @@ impl App {
                             self.select_preset("precise");
                             self.panel_hidden = false;
                             self.switch_tab(Tab::Control);
+                            self.reveal_jog_pad = true;
                         }
                     }
                     _ => {
@@ -296,26 +333,62 @@ impl App {
                 if ui_kit::btn_sm(ui, "Details", true).on_hover_text("Open the alarm text in Info").clicked() {
                     self.panel_hidden = false;
                     self.switch_tab(Tab::Info);
-                    self.info_page = "Machine";
+                    self.info_page = "Overview";
                 }
             }
             Banner::LimitFollowUp { .. } => {
+                // The mark waits for the homing itself (`track_limit`), not
+                // for this click: the homing can still fail.
                 let g = self.frame_machine.as_ref().map(gate::machine_free).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
                 let r = g.explain(tone_btn(ui, "Home now", Tone::Primary, g.allowed()));
                 if r.clicked() {
                     self.be.call("home", json!({}));
-                    self.limit_follow = None;
                 }
-                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
-                    self.limit_follow = None;
+                // No plain Dismiss: clearing the mark is a decision, and it
+                // says so. It runs nothing by itself.
+                let r = ui_kit::btn_sm(ui, "I checked – run anyway", true).on_hover_text("The position is right: allow Run and Go to without homing");
+                if r.clicked() {
+                    self.trust.checked();
                 }
             }
             Banner::Lost { args } => {
-                if !args.is_null() && tone_btn(ui, "Reconnect", Tone::Primary, !self.be.busy("connect")).clicked() {
+                let linked = m.is_some_and(|m| m.connection.state == ConnState::Connected);
+                if !args.is_null() && !linked && tone_btn(ui, "Reconnect", Tone::Primary, !self.be.busy("connect")).clicked() {
                     self.connect(args.clone());
                 }
-                if ui_kit::btn_sm(ui, "Dismiss", true).clicked() {
+                if ui_kit::btn_sm(ui, "I understand", true).clicked() {
                     self.lost_job = None;
+                }
+            }
+            Banner::Door { .. } => {
+                // The same go-on as the top bar: cycle start, or the job's
+                // resume; open only at `Door:0` (`gate::can_resume`).
+                if let Some(m) = m {
+                    let g = self.go_on(m).gate().cloned().unwrap_or_else(gate::Gate::open);
+                    if g.explain(tone_btn(ui, "Resume", Tone::Ok, g.allowed())).clicked() {
+                        self.resume(m);
+                    }
+                }
+            }
+            Banner::Check => {
+                // Leaving check mode resets the board: not in the middle of a checked job.
+                let busy = m.is_some_and(gate::job_active);
+                let g = if busy { gate::Gate::closed("Wait for the check to finish, or stop it") } else { gate::Gate::open() };
+                let r = g.explain(tone_btn(ui, "Leave check mode", Tone::Primary, g.allowed()));
+                if r.on_hover_text("Send $C: the controller leaves check mode and resets").clicked() {
+                    self.be.call("console_send", json!({ "line": "$C" }));
+                }
+            }
+            Banner::Sleep => {
+                let r = tone_btn(ui, "Reset", Tone::Primary, true).on_hover_text("Soft reset wakes the controller; then home it (or unlock it) before you move it");
+                if r.clicked() {
+                    self.be.call("soft_reset", json!({}));
+                }
+            }
+            Banner::Inches => {
+                let g = m.map(gate::machine_quiet).unwrap_or_else(|| gate::Gate::closed("Connect a machine first"));
+                if g.explain(tone_btn(ui, "Send $13=0", Tone::Primary, g.allowed())).clicked() {
+                    self.inch_ask = true;
                 }
             }
             Banner::Error { id, .. } => {
@@ -330,6 +403,33 @@ impl App {
             Banner::Tip(t) => {
                 if ui_kit::btn_sm(ui, "Got it", true).clicked() {
                     self.tips_dismissed.push(t);
+                }
+            }
+        }
+    }
+
+    /// "Switch the machine to millimetres?" before `$13=0` goes out; the
+    /// safe answer has the focus.
+    fn inch_modal(&mut self, ctx: &egui::Context) {
+        if !self.inch_ask {
+            return;
+        }
+        let c = Confirm {
+            id: "inch_switch",
+            title: "Switch the machine to millimetres?",
+            body: "Sends $13=0: the board reports in millimetres from now on. xsender reads the work offsets again before anything moves; check your work zero after.",
+            safe: "Keep inches",
+            risky: "Switch to mm",
+            risky_tone: Tone::Primary,
+        };
+        match ui_kit::confirm_modal(ctx, &c) {
+            Choice::Open => {}
+            Choice::Safe => self.inch_ask = false,
+            Choice::Risky => {
+                self.inch_ask = false;
+                // The state may have changed while the question was open.
+                if self.frame_machine.as_ref().is_some_and(|m| gate::machine_quiet(m).allowed()) {
+                    self.be.call("settings_set", json!({ "key": 13, "value": "0" }));
                 }
             }
         }
@@ -440,7 +540,7 @@ impl App {
                             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                                 ui.set_max_width(text_w);
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(prefix).strong().color(c));
+                                    ui.label(RichText::new(prefix).family(ty::semibold()).color(c));
                                     ui.label(RichText::new(&t.text).color(T.text));
                                 });
                             });
@@ -517,7 +617,7 @@ impl App {
             ctx.request_repaint_after(APPROVAL_ARM - since);
         }
         let op = a["op"].as_str().unwrap_or("");
-        let free = m.as_ref().map(|m| self.approval_gate(op, m)).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
+        let free = m.as_ref().map(|m| self.approval_gate(op, &a["args"], m)).unwrap_or_else(|| gate::Gate::closed("The machine state is not known yet"));
         let can_allow = armed && free.allowed();
         let title = if MOVE_OPS.contains(&op) { "Agent wants to move the machine".to_string() } else { format!("Agent wants to: {}", crate::backend::op_label(op)) };
 
@@ -555,20 +655,20 @@ impl App {
                 if deny.clicked() {
                     self.be.call("deny", json!({ "id": id }));
                 }
-                ui.add_space(space::L);
-                let allow = tone_btn_sized(ui, "Allow", Tone::Ok, can_allow, size);
-                let allow = if !armed { ui_kit::tip(allow, "Allow unlocks in a moment") } else { free.explain(allow) };
-                if allow.clicked() && can_allow {
-                    self.be.call("approve", json!({ "id": id }));
-                }
+                // The two denies together, Allow last and apart (F1).
                 if pending.len() > 1 {
-                    ui.add_space(space::L);
                     // Denying is the safe choice: neutral, not red.
                     if tone_btn(ui, "Deny all", Tone::Neutral, true).clicked() {
                         for d in &ids {
                             self.be.call("deny", json!({ "id": d }));
                         }
                     }
+                }
+                ui.add_space(space::L);
+                let allow = tone_btn_sized(ui, "Allow", Tone::Ok, can_allow, size);
+                let allow = if !armed { ui_kit::tip(allow, "Allow unlocks in a moment") } else { free.explain(allow) };
+                if allow.clicked() && can_allow {
+                    self.be.call("approve", json!({ "id": id }));
                 }
             });
             ui.label(RichText::new("Enter denies · Allow needs a click").small().color(T.dim));
@@ -589,7 +689,7 @@ impl App {
                     ui.horizontal(|ui| {
                         for (i, ax) in ["X", "Y", "Z"].iter().enumerate() {
                             let c = if coloured { T.axis[i] } else { T.dim };
-                            ui.label(RichText::new(*ax).strong().color(c));
+                            ui.label(RichText::new(*ax).family(ty::semibold()).color(c));
                             ui.label(RichText::new(format!("{:.3}", v[i])).monospace().color(T.text));
                         }
                     });

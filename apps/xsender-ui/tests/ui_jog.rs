@@ -319,6 +319,12 @@ fn every_motion_key_and_button_works_on_a_free_machine() {
         chord(&mut h, mods, key);
         assert_eq!(calls(&h, op).len(), 1, "{mods:?}+{key:?} makes one {op} call: {:?}", recorded(&h));
     }
+    // Plan 2026-12-16, B2: "Park and the four corners move into the
+    // 'Go to…' pop-over" – open it, so they are on screen. B1 puts it
+    // below the fold: scroll to it first.
+    reveal(&mut h, "Go to…");
+    h.get_by_label("Go to…").click();
+    h.run_steps(2);
     for b in MOTION_BUTTONS {
         assert!(!h.get_by_label(b).accesskit_node().is_disabled(), "{b} is on when the machine is free");
     }
@@ -356,6 +362,10 @@ fn home_all_is_the_way_out_of_an_alarm_homing_clears() {
     // The reason line names only what is off.
     h.get_by_label_contains("Home X, Y, Z are off");
     assert!(h.query_by_label_contains("Home, jogging").is_none(), "the line does not say Home all is off");
+    // Plan 2026-12-16, B1: "One section order in every state" puts Go to
+    // and Home under the jog pad and the overrides, below the fold here:
+    // scroll to each control before the click, as a person would.
+    reveal(&mut h, "Home all");
     h.get_by_label("Home all").click();
     h.run_steps(2);
     assert_eq!(calls(&h, "home"), vec![json!({})], "Home all homes every axis");

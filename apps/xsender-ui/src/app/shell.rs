@@ -19,7 +19,8 @@ const COMPACT_BAR_W: f32 = 1300.0;
 const PILL_TEXT_W: f32 = 240.0;
 /// The connection pill shrinks to this before the chips fold into one.
 const PILL_MIN_W: f32 = 120.0;
-/// Narrowest the connection pill gets (only "…"; the tooltip has it all).
+/// Narrowest the connection pill gets (only its menu caret; the tooltip
+/// has it all).
 const PILL_FLOOR_W: f32 = 32.0;
 /// Room kept for the state pill before its width is measured.
 const STATE_PILL_MIN_W: f32 = 120.0;
@@ -29,8 +30,11 @@ const ACTION_BTN_H: f32 = 56.0;
 const DISTANCE_BTN_H: f32 = 56.0;
 /// Status bar: widest the modal-state text gets.
 const MODAL_TEXT_W: f32 = 360.0;
-/// Status bar: room kept for the right-hand group.
-const STATUS_RIGHT_W: f32 = 420.0;
+/// Status bar: below this room the modal-state text is left out.
+const MODAL_MIN_W: f32 = 60.0;
+/// Status bar: width a separator takes (egui's default, made explicit so
+/// the measure in `status_left` and the drawing agree).
+const STATUS_SEPARATOR: f32 = 6.0;
 /// Width of the connect card's Connect button row and form fields.
 const DAEMON_CARD_W: f32 = 440.0;
 /// How many earlier targets the connect card offers.
@@ -45,6 +49,10 @@ const BRAND_INSET: f32 = 4.0;
 /// The connection pill's status dot: its slot and radius.
 const LINK_DOT: f32 = 10.0;
 const LINK_DOT_R: f32 = 4.5;
+/// Line width of the link ring while no machine is connected.
+const LINK_RING_W: f32 = 1.5;
+/// The connection pill's menu caret.
+const CARET: f32 = 12.0;
 /// The status bar's state dot and its icons.
 const STATUS_DOT: f32 = 8.0;
 const STATUS_ICON: f32 = 14.0;
@@ -62,6 +70,14 @@ fn fold_text(n: usize) -> String {
 fn spindle_badge_text(m: &MachineState) -> String {
     let laser = m.settings.get(&32).is_some_and(|v| v.trim() == "1");
     format!("{} {:.0}", if laser { "Laser" } else { "Spindle" }, m.status.spindle_rpm)
+}
+
+/// The spindle or laser badge, while it turns.
+fn spindle_badge(ui: &mut egui::Ui, m: &MachineState) {
+    let a = &m.status.accessories;
+    if a.spindle_cw || a.spindle_ccw {
+        ui_kit::badge(ui, &spindle_badge_text(m), T.warn);
+    }
 }
 
 /// Connect arguments for a target, as `connect` takes them.
@@ -156,13 +172,19 @@ fn right_group(ui: &mut egui::Ui, last_w: &mut f32, add: impl FnOnce(&mut egui::
 }
 
 impl App {
-    /// The derived state shown in the pill, the rail and the title.
+    /// The derived state shown in the pill, the rail and the title, with
+    /// the window's "position not trusted" mark.
     pub(super) fn shown_state(&self, m: &Option<MachineState>) -> (String, Tone) {
         match m {
-            Some(m) => gate::display_state(m),
+            Some(m) => self.shown_of(m),
             None if self.daemon_ended() => ("Not connected".into(), Tone::Neutral),
             None => ("Starting".into(), Tone::Neutral),
         }
+    }
+
+    /// `shown_state` of a known machine.
+    fn shown_of(&self, m: &MachineState) -> (String, Tone) {
+        self.with_trust(gate::display_state(m))
     }
 
     /// The daemon was there and has ended: only Retry starts it again.
@@ -196,10 +218,16 @@ impl App {
                         ui.add_space(space::S);
                         let chips = self.chip_list(m, status);
                         let fit = self.fit_left(ui, m, &chips);
+                        let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
+                        // Home first, so chips and the pill's width never
+                        // move it (B3a).
+                        if let Some(m) = connected {
+                            self.home_button(ui, m);
+                        }
                         self.connection_pill(ui, m, fit.pill_w);
                         self.chips(ui, chips, fit.fold_chips);
-                        if let Some(m) = m.as_ref().filter(|m| m.connection.state == ConnState::Connected) {
-                            self.home_and_spindle(ui, m, fit.spindle_badge);
+                        if let Some(m) = connected.filter(|_| fit.spindle_badge) {
+                            spindle_badge(ui, m);
                         }
                     });
                     let mut w = self.bar_right_w;
@@ -207,7 +235,7 @@ impl App {
                     let cluster_right = row.right() - bell - space::S - gap;
                     right_group(ui, &mut w, |ui| {
                         let (label, tone) = self.shown_state(m);
-                        let word = m.as_ref().map(|m| gate::state_word(m).0).unwrap_or_else(|| label.clone());
+                        let word = m.as_ref().map(|m| self.with_trust(gate::state_word(m)).0).unwrap_or_else(|| label.clone());
                         // The percent shows once: in the progress chip, or
                         // in the narrow action bar; the pill keeps it only
                         // when neither shows (VD-17, UX-L4).
@@ -219,6 +247,9 @@ impl App {
                             Some(j) => (j.clone(), j),
                             None => (shown, word),
                         };
+                        // The compact bar keeps the state's first words; the
+                        // name and the alert banner have the rest.
+                        let shown = if compact { compact_word(&shown).to_string() } else { shown };
                         ui_kit::state_pill_named(ui, &shown, &word, tone);
                         if let Some(m) = m.as_ref().filter(|_| chip) {
                             ui_kit::badge(ui, &progress_text(m), T.text);
@@ -266,7 +297,7 @@ impl App {
             0.0
         };
         let badge = connected.filter(|m| m.status.accessories.spindle_cw || m.status.accessories.spindle_ccw).map_or(0.0, |m| {
-            text_w(ui, RichText::new(spindle_badge_text(m)).small().strong(), egui::TextStyle::Small) + 2.0 * space::S + gap
+            ui_kit::badge_width(ui, &spindle_badge_text(m)) + gap
         });
         let full: f32 = chips.iter().map(|c| chip_w(ui, &c.text) + gap).sum();
         let folded = if chips.len() > 1 { chip_w(ui, &fold_text(chips.len())) + gap } else { full };
@@ -283,8 +314,15 @@ impl App {
     /// `width` is the pill's width (see `fit_left`).
     fn connection_pill(&mut self, ui: &mut egui::Ui, m: &Option<MachineState>, width: f32) {
         let connected = m.as_ref().filter(|m| m.connection.state == ConnState::Connected);
+        // Neutral at rest: a healthy link is the normal case, not news
+        // (green is kept for states that ask for a look). No link: an empty
+        // ring, so the two differ by shape, not only by the words.
         let (r, _) = ui.allocate_exact_size(vec2(LINK_DOT, LINK_DOT), egui::Sense::hover());
-        ui.painter().circle_filled(r.center(), LINK_DOT_R, if connected.is_some() { T.ok } else { T.dim });
+        if connected.is_some() {
+            ui.painter().circle_filled(r.center(), LINK_DOT_R, ui_kit::tone_color(Tone::Neutral));
+        } else {
+            ui.painter().circle_stroke(r.center(), LINK_DOT_R, Stroke::new(LINK_RING_W, T.dim));
+        }
         let Some(m) = connected else {
             let r = ui.add(egui::Button::new(RichText::new("No machine").color(T.dim)).frame(false));
             if ui_kit::tip(r, "Open the connect card in the machine panel").clicked() {
@@ -301,8 +339,26 @@ impl App {
             // Always this wide, so the bar never shifts when the text
             // changes; a long target or firmware string ends in "…" and the
             // tooltip has it all.
-            let b = egui::Button::new(RichText::new(&text).color(T.text)).truncate().min_size(vec2(width, 0.0));
-            let r = ui_kit::tip(ui.add(b), format!("{text}\nOpen for Disconnect"));
+            // A caret says it opens a menu (F2). At its narrowest the pill
+            // is the caret alone: "…" says no more, and the name has it all.
+            let caret = egui::IdSalt::new("connection_caret");
+            let mark = egui::Atom::custom(caret, vec2(CARET, CARET));
+            let caret_only = width < PILL_FLOOR_W + CARET + ui.spacing().item_spacing.x;
+            let b = if caret_only {
+                egui::Button::new(mark)
+            } else {
+                egui::Button::new(RichText::new(&text).color(T.text)).truncate().right_text(mark)
+            };
+            let a = b.min_size(vec2(width, 0.0)).atom_ui(ui);
+            if let Some(cr) = a.rect(caret) {
+                crate::ui_kit::icons::paint(ui.painter(), cr, Icon::CaretDown, T.dim);
+            }
+            let r = a.response;
+            if caret_only {
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+            }
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_has_popup(egui::accesskit::HasPopup::Menu));
+            let r = ui_kit::tip(r, format!("{text}\nOpen for Disconnect"));
             egui::Popup::menu(&r).show(|ui| {
                 ui.label(RichText::new(format!("Connected to {target}")).small().color(T.dim));
                 if ui_kit::btn_sm(ui, "Disconnect", true).clicked() {
@@ -404,9 +460,7 @@ impl App {
         }
     }
 
-    fn home_and_spindle(&mut self, ui: &mut egui::Ui, m: &MachineState, spindle_badge: bool) {
-        // Kept apart from the often-clicked connection pill: one click homes.
-        ui.add_space(space::L);
+    fn home_button(&mut self, ui: &mut egui::Ui, m: &MachineState) {
         // Homing clears the alarms it can clear (`gate::can_home`), so it
         // stays allowed in those (L-8).
         let g = gate::can_home(m);
@@ -415,11 +469,10 @@ impl App {
         if g.explain(r).clicked() {
             self.be.call("home", json!({}));
         }
-        let a = &m.status.accessories;
-        if spindle_badge && (a.spindle_cw || a.spindle_ccw) {
-            ui_kit::badge(ui, &spindle_badge_text(m), T.warn);
-        }
+        // Kept apart from the often-clicked connection pill: one click homes.
+        ui.add_space(space::L);
     }
+
 
     /// The one Hold behind every Hold button and the hold half of the hold
     /// toggle: a feed hold, which stops at once and is always safe to send.
@@ -480,7 +533,7 @@ impl App {
                 };
                 let k = if matches!(go, GoOn::Cycle(_)) { k_cycle } else { k_toggle };
                 let g = go.gate().cloned().unwrap_or_else(gate::Gate::open);
-                let r = tone_btn_hint(ui, "Resume", k.as_deref(), Tone::Ok, g.allowed(), size);
+                let r = tone_btn_hint(ui, go_on_label(&go), k.as_deref(), Tone::Ok, g.allowed(), size);
                 let r = if g.allowed() { r.on_hover_text(hint) } else { g.explain(r) };
                 if r.clicked() {
                     self.resume(m);
@@ -538,6 +591,11 @@ impl App {
         painter.rect_filled(self.rects.rail, 0.0, c);
     }
 
+    /// The status bar. The right-hand group (agents mode, the rules that
+    /// are off, the planner) is drawn first and keeps all the room it
+    /// needs: it is safety information and is never covered. The readings
+    /// on the left get the rest and give way in a set order
+    /// (`readings_fit`).
     pub(super) fn status_bar(&mut self, ctx: &egui::Context, status: &Option<Value>, m: &Option<MachineState>) {
         let bar = self.rects.status_bar;
         egui::Area::new(Id::unique("status_bar")).fixed_pos(bar.min).order(Order::Middle).show(ctx, |ui| {
@@ -549,90 +607,119 @@ impl App {
                         ui.label(RichText::new(if self.daemon_ended() { "Not connected" } else { "Starting…" }).small().color(T.dim));
                         return;
                     };
-                    let caption = |ui: &mut egui::Ui, t: &str| {
-                        ui.label(RichText::new(t).small().color(T.dim));
-                    };
-                    // Disconnected, every reading is the last report: dim,
-                    // and named so for screen readers (UX-L10).
-                    let stale = m.connection.state != ConnState::Connected;
-                    let value = |ui: &mut egui::Ui, what: &str, t: String| {
-                        let r = ui.label(RichText::new(&t).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text }));
-                        if stale {
-                            let name = format!("Last known {what} {t}");
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
-                        }
-                    };
-                    let st = if m.connection.state == ConnState::Connected { m.status.state.as_str() } else { "Disconnected" };
-                    // The dot takes the derived state's colour (the same as
-                    // the pill and the rail), so a paused job never shows a
-                    // green dot next to an amber pill.
-                    let (_, tone) = gate::display_state(m);
-                    let (r, _) = ui.allocate_exact_size(vec2(STATUS_DOT, STATUS_DOT), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), STATUS_DOT / 2.0, ui_kit::tone_color(tone));
-                    caption(ui, "Controller");
-                    ui.label(RichText::new(st).small().color(T.text));
-                    ui.separator();
-                    let p = m.status.mpos;
-                    let pos = format!("{:.3} {:.3} {:.3}", p[0], p[1], p[2]);
-                    if stale {
-                        // The last report before the link dropped: dimmed and said so.
-                        caption(ui, &format!("MPos ({})", super::control::LAST_KNOWN.to_lowercase()));
-                    } else {
-                        caption(ui, "MPos");
-                    }
-                    value(ui, "machine position", pos);
-                    ui.separator();
-                    caption(ui, "F");
-                    value(ui, "feed", format!("{:.0}", m.status.feed));
-                    caption(ui, "S");
-                    value(ui, "spindle speed", format!("{:.0}", m.status.spindle_rpm));
-                    if let Some(modal) = m.modal.as_ref() {
-                        let room = (ui.available_width() - STATUS_RIGHT_W).min(MODAL_TEXT_W);
-                        if room > 60.0 {
-                            ui.separator();
-                            ui.scope(|ui| {
-                                ui.set_max_width(room);
-                                let r = ui.add(egui::Label::new(RichText::new(modal).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text })).truncate());
-                                if stale {
-                                    let name = format!("Last known modal state {modal}");
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
-                                }
-                            });
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ask = status.as_ref().map(|s| s["policy"]["agent_confirm_motion"].as_bool().unwrap_or(true)).unwrap_or(true);
-                        let (txt, c) = if ask { ("Agents ask before moving", T.text) } else { ("Agents move without asking", T.warn) };
-                        ui.label(RichText::new(txt).small().color(c));
-                        let (r, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
-                        crate::ui_kit::icons::paint(ui.painter(), r, Icon::Shield, c);
-                        // Protective rules that are off, in warn; a click opens Settings › Safety.
-                        let off = super::rules_off(status.as_ref().map(|s| &s["policy"]).filter(|_| m.connection.state == ConnState::Connected), &self.cfg());
-                        if !off.is_empty() {
-                            ui.separator();
-                            let text = format!("Off: {}", off.join(", "));
-                            let r = ui.add(egui::Label::new(RichText::new(&text).small().color(T.warn)).sense(egui::Sense::click()));
-                            let name = format!("Safety rules off: {}. Open Safety settings", off.join(", "));
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                            let (ir, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
-                            crate::ui_kit::icons::paint(ui.painter(), ir, Icon::Warning, T.warn);
-                            if crate::ui_kit::tip(r, "Safety rules that are turned off. Click to open Settings › Safety").clicked() {
-                                self.switch_tab(Tab::Settings);
-                                if self.tab == Tab::Settings {
-                                    self.settings_search.clear();
-                                    self.go_settings_page("Safety");
-                                }
-                            }
-                        }
-                        if let Some((free, size)) = m.status.buffer {
-                            ui.separator();
-                            value(ui, "planner", format!("{free} free · RX {size}"));
-                            caption(ui, "Planner");
-                        }
-                    });
+                    let row = ui.max_rect();
+                    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
+                    self.status_right(&mut right, status, m);
+                    let left_end = (right.min_rect().left() - space::M).max(row.left());
+                    let left_rect = Rect::from_min_max(row.min, egui::pos2(left_end, row.max.y));
+                    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::left_to_right(Align::Center)));
+                    // Belt and braces: whatever the measure says, nothing on
+                    // the left paints over the right group.
+                    left.shrink_clip_rect(left_rect);
+                    self.status_left(&mut left, m);
                 });
             });
         });
+    }
+
+    /// The status bar's left side: the state, then the readings that fit.
+    fn status_left(&self, ui: &mut egui::Ui, m: &MachineState) {
+        // Disconnected, every reading is the last report: dim, and named so
+        // for screen readers (UX-L10).
+        let stale = m.connection.state != ConnState::Connected;
+        let st = if stale { "Disconnected" } else { m.status.state.as_str() };
+        // The dot takes the derived state's colour (the same as the pill
+        // and the rail), so a paused job never shows a green dot next to an
+        // amber pill.
+        let (_, tone) = self.shown_of(m);
+        let (r, _) = ui.allocate_exact_size(vec2(STATUS_DOT, STATUS_DOT), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), STATUS_DOT / 2.0, ui_kit::tone_color(tone));
+        status_caption(ui, "Controller");
+        ui.label(RichText::new(st).small().color(T.text));
+        let xyz = |p: [f64; 3]| format!("{:.3} {:.3} {:.3}", p[0], p[1], p[2]);
+        // The last report before the link dropped is named so.
+        let pos_caption = |name: &str| if stale { format!("{name} ({})", super::control::LAST_KNOWN.to_lowercase()) } else { name.to_string() };
+        let work = (pos_caption("WPos"), xyz(m.status.wpos));
+        let machine = (pos_caption("MPos"), xyz(m.status.mpos));
+        let (feed, speed) = (format!("{:.0}", m.status.feed), format!("{:.0}", m.status.spindle_rpm));
+        let gap = ui.spacing().item_spacing.x;
+        let caption_w = |t: &str| text_w(ui, RichText::new(t).small(), egui::TextStyle::Small) + gap;
+        let value_w = |t: &str| text_w(ui, RichText::new(t).text_style(ty::mono_small()), ty::mono_small()) + gap;
+        let sep_w = STATUS_SEPARATOR + gap;
+        let widths = ReadingWidths {
+            work: sep_w + caption_w(&work.0) + value_w(&work.1),
+            machine: sep_w + caption_w(&machine.0) + value_w(&machine.1),
+            feed: sep_w + caption_w("F") + value_w(&feed) + caption_w("S") + value_w(&speed),
+        };
+        let shown = readings_fit(ui.available_width(), widths);
+        let position = |ui: &mut egui::Ui, (caption, value): &(String, String), what: &str| {
+            status_separator(ui);
+            status_caption(ui, caption);
+            status_reading(ui, stale, what, value);
+        };
+        // Work position first: it is what a person checks, and it stays when
+        // the panel is hidden (B4) and when the bar is narrow.
+        if shown >= Readings::Work {
+            position(ui, &work, "work position");
+        }
+        if shown == Readings::All {
+            position(ui, &machine, "machine position");
+        }
+        if shown >= Readings::WorkFeed {
+            status_separator(ui);
+            status_caption(ui, "F");
+            status_reading(ui, stale, "feed", &feed);
+            status_caption(ui, "S");
+            status_reading(ui, stale, "spindle speed", &speed);
+        }
+        if let Some(modal) = m.modal.as_ref().filter(|_| shown == Readings::All) {
+            let room = (ui.available_width() - STATUS_SEPARATOR - gap).min(MODAL_TEXT_W);
+            if room > MODAL_MIN_W {
+                status_separator(ui);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    let r = ui.add(egui::Label::new(RichText::new(modal).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text })).truncate());
+                    if stale {
+                        let name = format!("Last known modal state {modal}");
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                    }
+                });
+            }
+        }
+    }
+
+    /// The status bar's right-hand group, laid out right to left in `ui`:
+    /// the agents mode, the protective rules that are off (a click opens
+    /// Settings › Safety), the planner.
+    fn status_right(&mut self, ui: &mut egui::Ui, status: &Option<Value>, m: &MachineState) {
+        let stale = m.connection.state != ConnState::Connected;
+        let ask = status.as_ref().map(|s| s["policy"]["agent_confirm_motion"].as_bool().unwrap_or(true)).unwrap_or(true);
+        let (txt, c) = if ask { ("Agents ask before moving", T.text) } else { ("Agents move without asking", T.warn) };
+        ui.label(RichText::new(txt).small().color(c));
+        let (r, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
+        crate::ui_kit::icons::paint(ui.painter(), r, Icon::Shield, c);
+        let off = super::rules_off(status.as_ref().map(|s| &s["policy"]).filter(|_| !stale), &self.cfg());
+        if !off.is_empty() {
+            status_separator(ui);
+            let text = format!("Off: {}", off.join(", "));
+            let r = ui.add(egui::Label::new(RichText::new(&text).small().color(T.warn)).sense(egui::Sense::click()));
+            let name = format!("Safety rules off: {}. Open Safety settings", off.join(", "));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            let (ir, _) = ui.allocate_exact_size(vec2(STATUS_ICON, STATUS_ICON), egui::Sense::hover());
+            crate::ui_kit::icons::paint(ui.painter(), ir, Icon::Warning, T.warn);
+            if crate::ui_kit::tip(r, "Safety rules that are turned off. Click to open Settings › Safety").clicked() {
+                self.switch_tab(Tab::Settings);
+                if self.tab == Tab::Settings {
+                    self.settings_search.clear();
+                    self.go_settings_page("Safety");
+                }
+            }
+        }
+        if let Some((free, size)) = m.status.buffer {
+            status_separator(ui);
+            status_reading(ui, stale, "planner", &format!("{free} free · RX {size}"));
+            status_caption(ui, "Planner");
+        }
     }
 
     /// Narrow layout: state pill on the left, the safety cluster at 56 px on
@@ -845,7 +932,7 @@ impl App {
                     let total = m.job.total_lines.max(1);
                     let f = m.job.current_line.min(total) as f32 / total as f32;
                     let rem = m.job.remaining_seconds.map(fmt_time).unwrap_or_else(|| "–".into());
-                    ui.label(RichText::new(format!("{:.0}%", f * 100.0)).text_style(ty::display()).strong().color(T.accent));
+                    ui.label(RichText::new(format!("{:.0}%", f * 100.0)).text_style(ty::display()).family(ty::mono_semibold()).color(T.accent));
                     ui.label(RichText::new(format!("{} left · {} run", rem, fmt_time(m.job.elapsed_seconds))).text_style(ty::title()));
                     ui.add_space(space::S);
                     ui.horizontal(|ui| {
@@ -913,6 +1000,77 @@ fn node_bounds(ui: &egui::Ui, r: Rect) {
     });
 }
 
+/// Which readings the status bar's left side shows, in the order they give
+/// way: MPos goes first, then F and S; the work position goes last (B4).
+/// (The modal-state line shows only with `All`, in the room left over.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Readings {
+    /// Only the state.
+    StateOnly,
+    /// The state and the work position.
+    Work,
+    /// The state, the work position, feed and spindle speed.
+    WorkFeed,
+    /// Everything, the machine position too.
+    All,
+}
+
+/// Widths of the status bar's reading groups, each with its separator and
+/// gaps.
+#[derive(Clone, Copy, Debug)]
+struct ReadingWidths {
+    work: f32,
+    machine: f32,
+    feed: f32,
+}
+
+/// The most readings that fit in `room`, dropping them in `Readings` order.
+fn readings_fit(room: f32, w: ReadingWidths) -> Readings {
+    if w.work + w.machine + w.feed <= room {
+        Readings::All
+    } else if w.work + w.feed <= room {
+        Readings::WorkFeed
+    } else if w.work <= room {
+        Readings::Work
+    } else {
+        Readings::StateOnly
+    }
+}
+
+fn status_separator(ui: &mut egui::Ui) {
+    ui.add(egui::Separator::default().spacing(STATUS_SEPARATOR));
+}
+
+fn status_caption(ui: &mut egui::Ui, t: &str) {
+    ui.label(RichText::new(t).small().color(T.dim));
+}
+
+/// A live number in the status bar. `stale` (no link): dim, and named
+/// "Last known {what} {t}" for screen readers (UX-L10).
+fn status_reading(ui: &mut egui::Ui, stale: bool, what: &str, t: &str) {
+    let r = ui.label(RichText::new(t).text_style(ty::mono_small()).color(if stale { T.dim } else { T.text }));
+    if stale {
+        let name = format!("Last known {what} {t}");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+    }
+}
+
+/// A state's words before " – " ("Check mode – nothing moves" → "Check
+/// mode"), for the compact top bar.
+fn compact_word(word: &str) -> &str {
+    word.split(" – ").next().unwrap_or(word)
+}
+
+/// The go-on button's words: "Continue job" at a tool change, "Skip line…"
+/// after a rejected line (it asks first, C4), else "Resume".
+fn go_on_label(go: &GoOn) -> &'static str {
+    match go {
+        GoOn::ToolChange(_) => "Continue job",
+        GoOn::Skip { .. } => "Skip line…",
+        GoOn::Job(_) | GoOn::Cycle(_) | GoOn::Nothing => "Resume",
+    }
+}
+
 /// "62 % · 00:03:10 left" for the progress chip.
 fn progress_text(m: &MachineState) -> String {
     let total = m.job.total_lines.max(1);
@@ -920,5 +1078,24 @@ fn progress_text(m: &MachineState) -> String {
     match m.job.remaining_seconds {
         Some(s) => format!("{pct} % · {} left", fmt_time(s)),
         None => format!("{pct} %"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: ReadingWidths = ReadingWidths { work: 200.0, machine: 230.0, feed: 100.0 };
+
+    #[test]
+    fn readings_fit_drops_machine_then_feed_then_work() {
+        assert_eq!(readings_fit(530.0, W), Readings::All, "an exact fit keeps everything");
+        assert_eq!(readings_fit(529.9, W), Readings::WorkFeed, "MPos goes first");
+        assert_eq!(readings_fit(300.0, W), Readings::WorkFeed);
+        assert_eq!(readings_fit(299.9, W), Readings::Work, "then F and S");
+        assert_eq!(readings_fit(200.0, W), Readings::Work);
+        assert_eq!(readings_fit(199.9, W), Readings::StateOnly, "the work position goes last");
+        assert_eq!(readings_fit(0.0, W), Readings::StateOnly);
+        assert_eq!(readings_fit(-10.0, W), Readings::StateOnly, "no room at all");
     }
 }

@@ -34,8 +34,10 @@ mod spindle;
 mod keys;
 mod prefs;
 mod probe;
+mod probe_start;
 mod settings;
 mod shell;
+mod trust;
 pub use alerts::APPROVAL_ARM;
 pub use info::modal_groups;
 pub use settings::{rules_off, SETTINGS_PAGES};
@@ -75,17 +77,16 @@ impl Tab {
             Tab::Macros => "Macros",
             Tab::Tools => "Tools",
             Tab::Settings => "Settings",
-            Tab::Info => "Machine info",
+            Tab::Info => "Machine",
             Tab::Console => "Console",
         }
     }
 
-    /// The label on a tab row that has no room for the full one.
+    /// The label on a tab row that has no room for the full one. Every tab
+    /// is one short word today, so it is the label (plan D6b: one name,
+    /// "Machine", in both layouts).
     pub fn short_label(self) -> &'static str {
-        match self {
-            Tab::Info => "Info",
-            t => t.label(),
-        }
+        self.label()
     }
 
     /// Icon for the collapsed panel's rail.
@@ -107,11 +108,12 @@ const REPORTS_INCHES: &str = "The machine reports in inches. Type $13=0 in the c
 /// `$13` changed and the board has not told its position again (hazard H34).
 const UNITS_CHANGED: &str = "The positions are not known in mm yet, so the machine will not move. Type $# in the console when it rests.";
 
-/// Pages of the Tools tab.
-pub const TOOL_PAGES: [&str; 5] = ["Surfacing", "Outline", "Calibrate", "Tool change", "Rotary"];
+/// Pages of the Tools tab. Outline lives in the program card and the
+/// tool-change settings in Settings › Tool change, so neither has a page.
+pub const TOOL_PAGES: [&str; 3] = ["Surfacing", "Calibrate", "Rotary"];
 /// Short labels of the Tools pages in their segmented switch (same order),
 /// short enough that the switch never wraps.
-const TOOL_LABELS: [&str; 5] = ["Surface", "Outline", "Calibrate", "Tool", "Rotary"];
+const TOOL_LABELS: [&str; 3] = ["Surface", "Calibrate", "Rotary"];
 
 /// Docked console card heights: open, collapsed, and the extra macro bar.
 const CONSOLE_OPEN_H: f32 = 190.0;
@@ -195,6 +197,8 @@ pub struct App {
     notices_tab: &'static str,
     confirm_clear: Option<String>,
     maint_name: String,
+    /// Undo offer for the last maintenance Done or Delete.
+    maint_undo: Option<stats::MaintenanceUndo>,
     maint_hours: f64,
     key_capture: Option<String>,
     key_map_open: bool,
@@ -205,7 +209,13 @@ pub struct App {
     auto_edit: std::collections::HashMap<String, String>,
     typing: bool,
     confirm_fw_reset: bool,
+    /// Restore defaults or import, waiting for its snapshot.
+    fw_guarded: Option<firmware::GuardedWrite>,
+    /// Firmware settings whose explanation is unfolded.
+    fw_help_open: std::collections::BTreeSet<u32>,
     confirm_prefs_reset: bool,
+    /// The Reset preferences confirm just opened: scroll it into view once.
+    prefs_reset_reveal: bool,
     settings_changed_only: bool,
     settings_group: String,
     settings_pending: std::collections::BTreeMap<u32, String>,
@@ -257,6 +267,18 @@ pub struct App {
     /// (every motion group off for one reason, e.g. an alarm): the groups
     /// skip their own line for it (UX-L7).
     off_said: Option<String>,
+    /// Scroll the Control tab's jog pad into view on its next frame (the
+    /// alarm banner's "Unlock and jog away", plan B2).
+    reveal_jog_pad: bool,
+    /// Scroll the Control tab to its top, where Set 0 is, on its next frame
+    /// (the fit check's "Move work zero", plan C3b).
+    reveal_set_zero: bool,
+    /// The fit check's "Move work zero" was clicked: its hint shows while
+    /// the program still passes the travel.
+    move_zero_hint: bool,
+    /// The console's starting fold was set from the window height
+    /// (`console::fold_console_on_short_window`).
+    console_fold_set: bool,
     // Surfacing.
     surf: Value,
     /// The previewed surfacing program and its toolpath (the ghost layer).
@@ -300,9 +322,10 @@ pub struct App {
     link: Option<(bool, Option<Value>)>,
     /// The connection dropped during a job: connect arguments to reconnect.
     lost_job: Option<Value>,
-    /// A limit alarm (1 or 2) was cleared and the machine has not homed
-    /// since: the banner keeps the next steps up.
-    limit_follow: Option<u32>,
+    /// The "position not trusted" mark and how it clears (`trust`).
+    trust: trust::PositionTrust,
+    /// "Switch the machine to millimetres?" ($13=0) waits for its answer.
+    inch_ask: bool,
     /// Errors up to this id were dismissed from the banner.
     banner_error_seen: u64,
     /// Tips dismissed from the banner this session.
@@ -322,10 +345,16 @@ pub struct App {
     dro_flash: Option<(Vec<usize>, Instant)>,
     /// "Run from line N" waits for its confirm dialog.
     run_from_confirm: bool,
+    /// The start line before the job summary's "Run from line N…" chose
+    /// its own; Cancel puts it back.
+    start_line_before_restart: Option<usize>,
     /// The fit check lists every problem, not only the first few.
     dry_all: bool,
     /// A console line that waits for "Send anyway" while a job runs.
     console_confirm: Option<String>,
+    /// The saved console command forgotten last, while Undo can bring it
+    /// back (plan F8b).
+    console_forgot: Option<console::ForgottenCommand>,
     /// "Skip this line and continue" waits for its second click, for this
     /// rejected line.
     skip_ask: Option<usize>,
@@ -359,6 +388,12 @@ pub struct App {
     typed_told: Option<Instant>,
     /// "Start without testing…" was clicked in the probe confirm step.
     probe_untested_ask: bool,
+    /// A probe button outside the Probe tab whose start step is open (see
+    /// `probe_start.rs`).
+    probe_start: Option<probe_start::ProbeAt>,
+    /// Counts the openings and closings of a probe start step: a circuit
+    /// test counts only for the opening it was made in.
+    probe_round: u64,
     /// "Stop spindle" during a running job waits for its confirm.
     spindle_stop_ask: bool,
     /// The "Run from line N?" summary, made once when it opens: (line,
@@ -395,6 +430,7 @@ impl App {
         if !narrow && self.tab == Tab::Console {
             self.tab = Tab::Control;
         }
+        self.fold_console_on_short_window(full);
         let bar = self.cfg()["macro_bar"].as_bool().unwrap_or(false);
         let console_h = if narrow || self.console_popout {
             0.0
@@ -432,7 +468,7 @@ impl App {
             goto_relative: false,
             confirm_zero: None,
             settings_page: "Safety",
-            info_page: "Machine",
+            info_page: "Overview",
             tc_small: false,
             tc_foot_h: 0.0,
             display: Default::default(),
@@ -449,6 +485,7 @@ impl App {
             notices_tab: "All",
             confirm_clear: None,
             maint_name: String::new(),
+            maint_undo: None,
             maint_hours: 50.0,
             key_capture: None,
             key_map_open: false,
@@ -459,7 +496,10 @@ impl App {
             auto_edit: Default::default(),
             typing: false,
             confirm_fw_reset: false,
+            fw_guarded: None,
+            fw_help_open: Default::default(),
             confirm_prefs_reset: false,
+            prefs_reset_reveal: false,
             settings_changed_only: false,
             settings_group: "All".into(),
             settings_pending: Default::default(),
@@ -501,6 +541,10 @@ impl App {
             console_hist_pos: None,
             console_popout: false,
             off_said: None,
+            reveal_jog_pad: false,
+            reveal_set_zero: false,
+            move_zero_hint: false,
+            console_fold_set: false,
             surf: json!({ "width": 200.0, "length": 150.0, "depth": 1.0, "stepdown": 1.0, "bit_diameter": 25.4, "stepover": 0.4, "feed": 2000.0, "rpm": 18000.0, "pattern": "zigzag", "safe_z": 5.0, "start": "lower_left", "direction": "x", "flood": false, "mist": false, "spindle_dwell": 3.0, "from_current": false }),
             surf_ghost: None,
             settings_search: String::new(),
@@ -530,7 +574,8 @@ impl App {
             approval_key: None,
             link: None,
             lost_job: None,
-            limit_follow: None,
+            trust: Default::default(),
+            inch_ask: false,
             banner_error_seen: 0,
             tips_dismissed: vec![],
             recent_targets: vec![],
@@ -540,8 +585,10 @@ impl App {
             focus_last: false,
             dro_flash: None,
             run_from_confirm: false,
+            start_line_before_restart: None,
             dry_all: false,
             console_confirm: None,
+            console_forgot: None,
             skip_ask: None,
             recent_asked: false,
             probe_before: None,
@@ -556,6 +603,8 @@ impl App {
             typed_until: None,
             typed_told: None,
             probe_untested_ask: false,
+            probe_start: None,
+            probe_round: 0,
             spindle_stop_ask: false,
             run_from_text: None,
         }
@@ -685,7 +734,7 @@ impl App {
 const TC_STRATEGIES: [(&str, &str); 6] =
     [("ignore", "Ignore"), ("pause", "Pause"), ("standard", "Standard re-zero"), ("flexible", "Flexible re-zero"), ("fixed_sensor", "Fixed tool sensor"), ("code", "Run code")];
 
-/// Plain name of a tool-change strategy.
+/// The display name of a tool-change strategy (`TC_STRATEGIES`); an unknown one reads as the default, Pause.
 fn toolchange_name(strategy: &str) -> &'static str {
     TC_STRATEGIES.iter().find(|(v, _)| *v == strategy).map(|(_, n)| *n).unwrap_or("Pause")
 }
@@ -706,6 +755,7 @@ impl eframe::App for App {
         self.track_accessories(&machine);
         self.sync_toolchange(&ctx, &machine);
         self.track_undo(&machine);
+        self.guarded_write_tick(machine.as_ref());
         // Before the shortcuts: Enter answers a waiting approval.
         self.approval_keys(&ctx, &status);
         self.handle_keys(&ctx, &machine);
@@ -715,6 +765,7 @@ impl eframe::App for App {
         self.compute_layout(full);
         self.track_link(&machine);
         self.track_limit(&machine);
+        self.forget_unlinked(&machine);
 
         // ---- Viewport (background; named, but not a Tab stop) ----
         {
@@ -774,7 +825,6 @@ impl eframe::App for App {
         self.play_cues();
         self.notice_window(&ctx);
         self.daemon_card(&ctx);
-        self.calibration_windows(&ctx);
         self.leave_settings_guard(&ctx);
         self.window_title(&ctx, &status, &machine);
         self.screenshot(&ctx, &status);
@@ -886,6 +936,9 @@ impl App {
             }
             let disconnected = m.connection.state != ConnState::Connected;
             layout::card_body(ui, "machine_scroll", |ui| {
+                if self.tab == Tab::Control && std::mem::take(&mut self.reveal_set_zero) {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
                 if disconnected {
                     self.connect_card(ui);
                 }
@@ -918,81 +971,15 @@ impl App {
         if !pages.iter().any(|(p, _)| *p == self.tool_page) {
             self.tool_page = TOOL_PAGES[0];
         }
-        let mut page = self.tool_page;
-        if ui_kit::segmented_fill(ui, &mut page, &pages) {
+        if let Some(page) = ui_kit::subnav(ui, "Tools pages", &self.tool_page, &pages) {
             self.tool_page = page;
         }
         ui.add_space(space::XS);
         match self.tool_page {
-            "Outline" => self.tool_outline(ui, m),
-            "Calibrate" => self.tool_calibrate(ui, m),
+            "Calibrate" => self.calibrate_page(ui, m),
             "Rotary" => self.rotary_page(ui, m),
-            "Tool change" => self.tool_toolchange(ui, m),
             _ => self.surfacing_panel(ui, m),
         }
-    }
-
-    fn tool_outline(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        section(ui, "Outline");
-        let free = gate::machine_free(m);
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::help(ui, "Traces the program's outline at safe height so you can check it fits the stock.");
-            ui.horizontal(|ui| {
-                for (label, style) in [("Square", "square"), ("Detailed", "detailed")] {
-                    if control::gated_btn(ui, label, &free).clicked() {
-                        self.be.call("job_outline", json!({ "style": style }));
-                    }
-                }
-            });
-        });
-        ui_kit::about(ui, "the outline", "Square goes round the program's bounding box. Detailed follows the program's outer shape. The spindle stays off; with a laser, Settings › Spindle and coolant sets an optional low power so the path shows on the work.");
-    }
-
-    fn tool_calibrate(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let free = gate::machine_free(m);
-        section(ui, "Calibrate");
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::help(ui, "Check and fix how far each axis moves, and square the X and Y axes.");
-            ui.horizontal(|ui| {
-                if control::gated_btn(ui, "Movement tuning…", &free).clicked() {
-                    self.open_calibration(None);
-                }
-                if control::gated_btn(ui, "XY squaring…", &free).clicked() {
-                    self.open_squaring();
-                }
-            });
-        });
-        ui_kit::about(
-            ui,
-            "calibration",
-            "Movement tuning moves an axis by a set distance; you measure what it really moved and xsender works out new steps per mm. XY squaring marks three points; the two diagonals tell whether the gantry is square.",
-        );
-    }
-
-    /// Tools › Tool: what happens at M6 now, the length measure for a fixed
-    /// sensor, and a link to the settings (they live in Settings › Tool change).
-    fn tool_toolchange(&mut self, ui: &mut egui::Ui, m: &MachineState) {
-        let c = self.cfg();
-        let strategy = c["toolchange"]["strategy"].as_str().unwrap_or("pause").to_string();
-        section(ui, "Tool change");
-        ui_kit::inset(ui, theme::Tone::Neutral, |ui| {
-            ui_kit::form_row(ui, "When M6 comes", |ui| {
-                ui.label(RichText::new(toolchange_name(&strategy)).strong());
-            });
-            if strategy == "fixed_sensor" {
-                let free = gate::machine_free(m);
-                if control::gated_btn(ui, "Measure tool length now", &free).clicked() {
-                    self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
-                }
-            }
-            if btn(ui, "Tool-change settings…", true) {
-                self.switch_tab(Tab::Settings);
-                if self.tab == Tab::Settings {
-                    self.settings_search.clear();
-                    self.go_settings_page("Tool change");
-                }
-            }
-        });
     }
 
     /// The floating view toolbar: file name, preset views, zoom, fit, view

@@ -425,6 +425,9 @@ struct Actor {
     reader: Option<tokio::task::JoinHandle<()>>,
     /// An alarm came while a homing command waited for its reply.
     homing_alarm: bool,
+    /// A homing the board runs by itself (no `$H` of ours waits): whether
+    /// its homed flag was on in the report before the Home state began.
+    home_began_homed: Option<bool>,
     /// When a job was resumed with cycle start, until the controller reports
     /// a state other than Hold. A status report already on its way still says
     /// Hold; it must not count as an M0/M1 pause.
@@ -540,6 +543,7 @@ impl Actor {
             trace: None,
             reader: None,
             homing_alarm: false,
+            home_began_homed: None,
             resumed_at: None,
             units_due: UnitsDue::default(),
         }
@@ -805,8 +809,9 @@ impl Actor {
                     let _ = reply.send(Err(anyhow!("already connected; disconnect first")));
                     return;
                 }
-                self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, ..Default::default() };
+                self.st = MachineState { job: std::mem::take(&mut self.st.job), interruptions: self.st.interruptions + 1, full_homings: self.st.full_homings, position_alarms: self.st.position_alarms, ..Default::default() };
                 self.units_due = UnitsDue::default();
+                self.home_began_homed = None;
                 self.st.connection.state = ConnState::Connecting;
                 self.st.connection.target = Some(target.clone());
                 self.dirty = true;
@@ -1459,6 +1464,9 @@ impl Actor {
                 if matches!(code, 1 | 3 | 6 | 7 | 8 | 9 | 10) {
                     self.st.status.homed = false;
                 }
+                if codes::loses_position(code) {
+                    self.st.position_alarms = PositionAlarms { count: self.st.position_alarms.count + 1, last: Some(code) };
+                }
                 if self.sent.iter().any(|s| is_homing_line(&s.text)) {
                     self.homing_alarm = true;
                 }
@@ -1601,6 +1609,10 @@ impl Actor {
             // field in its status reports still has the last word.)
             if err.is_none() && !self.homing_alarm && s.text.trim().eq_ignore_ascii_case("$H") {
                 self.st.status.homed = true;
+                self.st.full_homings += 1;
+                // grblHAL often answers `ok` before the report that ends its
+                // Home state: that report must not count this homing again.
+                self.home_began_homed = None;
             }
             self.homing_alarm = false;
         }
@@ -1734,6 +1746,25 @@ impl Actor {
         self.dirty = true;
     }
 
+    /// Counts a full homing the board ran by itself: the Home state, then
+    /// Idle with the homed flag that was off when it began. A homing of
+    /// ours is counted at its `ok` (`on_ack`), and a single-axis one on a
+    /// board that was homed already proves nothing, so neither counts here.
+    fn count_board_homing(&mut self, was_state: &str, was_homed: bool) {
+        let now = self.st.status.state.as_str();
+        if now == "Home" {
+            if was_state != "Home" {
+                self.home_began_homed = Some(was_homed);
+            }
+            return;
+        }
+        let Some(began_homed) = self.home_began_homed.take() else { return };
+        let ours = self.sent.iter().any(|s| is_homing_line(&s.text));
+        if now == "Idle" && self.st.status.homed && !began_homed && !ours {
+            self.st.full_homings += 1;
+        }
+    }
+
     async fn on_status(&mut self, s: protocol::StatusReport) {
         self.last_status = Instant::now();
         self.last_report = self.last_status;
@@ -1753,6 +1784,7 @@ impl Actor {
             _ => None,
         };
         let st = &mut self.st.status;
+        let (was_state, was_homed) = (std::mem::take(&mut st.state), st.homed);
         st.seq += 1;
         st.state = s.state.clone();
         st.substate = s.substate;
@@ -1807,6 +1839,8 @@ impl Actor {
         if s.tool.is_some() {
             st.tool = s.tool;
         }
+        self.count_board_homing(&was_state, was_homed);
+        let st = &self.st.status;
         if st.state != "Alarm" {
             self.st.alarm = None;
         } else if self.st.alarm.is_none() {
@@ -1902,5 +1936,145 @@ mod tests {
         actor.request_stop().await;
         assert!(actor.writer.is_none(), "the write failed and closed the link");
         assert!(actor.stop.is_none(), "no stop waits without a link");
+    }
+
+    /// A linked actor with no writer: what it sends goes nowhere, what the
+    /// board says comes in through `on_line`.
+    fn linked() -> Actor {
+        let (state_tx, _state) = watch::channel(MachineState::default());
+        let (ev, _events) = broadcast::channel(64);
+        let mut actor = Actor::new(state_tx, ev, Default::default());
+        actor.st.connection.state = ConnState::Connected;
+        actor
+    }
+
+    /// `line` went out to the board and waits for its answer.
+    fn in_flight(actor: &mut Actor, line: &str) {
+        let polls = actor.polls.mark();
+        actor.sent.push_back(Sent { len: line.len() + 1, text: line.into(), kind: SentKind::User(None, Vec::new()), polls });
+    }
+
+    async fn board_says(actor: &mut Actor, lines: &[&str]) {
+        for l in lines {
+            actor.on_line((*l).to_string()).await;
+        }
+    }
+
+    /// Classic Grbl (the TTC450): silent while it homes, no `H:` field;
+    /// the `ok` to `$H` is the only proof.
+    #[tokio::test]
+    async fn a_full_homing_counts_when_its_ok_comes_on_a_silent_board() {
+        let mut a = linked();
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0>"]).await;
+        in_flight(&mut a, "$H");
+        assert_eq!(a.st.full_homings, 0, "not before the answer");
+        board_says(&mut a, &["ok", "<Idle|MPos:-1.000,-1.000,-1.000|FS:0,0>"]).await;
+        assert_eq!(a.st.full_homings, 1);
+        in_flight(&mut a, "$h");
+        board_says(&mut a, &["ok"]).await;
+        assert_eq!(a.st.full_homings, 2, "each homing counts");
+    }
+
+    #[tokio::test]
+    async fn a_single_axis_homing_does_not_count() {
+        let mut a = linked();
+        for line in ["$HX", "$HY", "$HZ"] {
+            in_flight(&mut a, line);
+            board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "ok"]).await;
+        }
+        assert_eq!(a.st.full_homings, 0);
+    }
+
+    #[tokio::test]
+    async fn a_homing_that_ends_in_an_alarm_does_not_count() {
+        let mut a = linked();
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["ALARM:9", "ok"]).await;
+        assert_eq!(a.st.full_homings, 0, "after an alarm");
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["error:5"]).await;
+        assert_eq!(a.st.full_homings, 0, "after an error");
+    }
+
+    /// grblHAL: a full `$H` shows the Home state and the homed flag; it
+    /// counts once, at its `ok`.
+    #[tokio::test]
+    async fn a_full_homing_on_grblhal_counts_once() {
+        let mut a = linked();
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>"]).await;
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>", "ok"]).await;
+        assert_eq!(a.st.full_homings, 1);
+    }
+
+    /// grblHAL in its usual order: the `ok` to `$H` comes before the report
+    /// that shows Idle with the homed flag. The one homing counts once.
+    #[tokio::test]
+    async fn a_full_homing_on_grblhal_counts_once_when_its_ok_comes_first() {
+        let mut a = linked();
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>"]).await;
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "ok", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
+        assert_eq!(a.st.full_homings, 1);
+    }
+
+    /// Every alarm that may lose the position counts, with its code, also
+    /// when the board unlocks itself right after: the TTC450 after a stop
+    /// during homing answers `ALARM:8` and reports Idle, never Alarm.
+    #[tokio::test]
+    async fn alarms_that_may_lose_the_position_are_counted() {
+        let mut a = linked();
+        board_says(&mut a, &["ALARM:8", "ok", "[MSG:'$H'|'$X' to unlock]", "[MSG:Caution: Unlocked]", "<Idle|MPos:2.993,2.992,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) });
+        board_says(&mut a, &["ALARM:5", "<Alarm|MPos:0.000,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) }, "a missed probe keeps the position");
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0>", "<Alarm|MPos:0.000,0.000,0.000|FS:0,0>"]).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(8) }, "the Alarm state without a line names no code");
+        for (n, code) in [1, 2, 3, 6, 7, 9, 10, 11].into_iter().enumerate() {
+            board_says(&mut a, &[&format!("ALARM:{code}")]).await;
+            assert_eq!(a.st.position_alarms, PositionAlarms { count: 2 + n as u64, last: Some(code) });
+        }
+    }
+
+    /// Like the count of full homings, the count of alarms survives a new link.
+    #[tokio::test]
+    async fn the_alarm_count_survives_a_new_link() {
+        let mut a = linked();
+        board_says(&mut a, &["ALARM:2"]).await;
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_cmd(Cmd::Connect(Target::Serial { port: "/nonexistent/xsender-test-port".into(), baud: 115200 }, reply)).await;
+        assert_eq!(a.st.position_alarms, PositionAlarms { count: 1, last: Some(2) });
+    }
+
+    /// A homing the board started itself (a button on the machine): the
+    /// Home state, then Idle with the homed flag that was off before.
+    #[tokio::test]
+    async fn a_homing_the_board_ran_by_itself_counts_when_its_flag_comes_on() {
+        let mut a = linked();
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>"]).await;
+        assert_eq!(a.st.full_homings, 0, "not while it homes");
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
+        assert_eq!(a.st.full_homings, 1);
+        // One axis again on a homed board: the flag drops and comes back,
+        // but it was on before the homing began.
+        board_says(&mut a, &["<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
+        assert_eq!(a.st.full_homings, 1, "a homing that began homed proves nothing");
+        // A homing that ends in an alarm.
+        board_says(&mut a, &["<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Home|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Alarm|MPos:0.000,0.000,0.000|FS:0,0|H:0>", "<Idle|MPos:0.000,0.000,0.000|FS:0,0|H:1>"]).await;
+        assert_eq!(a.st.full_homings, 1, "Home, then Alarm: no homing ended well");
+    }
+
+    /// The count only grows: a new link keeps it, so a front end never
+    /// reads a lower number as news.
+    #[tokio::test]
+    async fn the_count_survives_a_new_link() {
+        let mut a = linked();
+        in_flight(&mut a, "$H");
+        board_says(&mut a, &["ok"]).await;
+        // A port that is not there: the new link fails at once, after the
+        // state was set up for it.
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        a.on_cmd(Cmd::Connect(Target::Serial { port: "/nonexistent/xsender-test-port".into(), baud: 115200 }, reply)).await;
+        assert_eq!(a.st.full_homings, 1);
     }
 }

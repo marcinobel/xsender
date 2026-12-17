@@ -26,25 +26,32 @@ fn page(name: &str) -> egui_kittest::Harness<'static, xsender_ui::app::App> {
             { "task": { "name": "Check belts", "description": "", "interval_hours": 50.0, "hours_since_reset": 5.0 }, "due": false }
         ]));
     }
-    h.get_by_role_and_label(Role::Button, name).click();
+    // Plan E5b: "Tools, Info and Settings page switches use `ui_kit::subnav`".
+    h.get_by_role_and_label(Role::TabList, "Info pages").get_by_role_and_label(Role::Tab, name).click();
     h.run_steps(4);
     h
 }
 
+// Plan D6: "Info pages: Machine, Jobs (Statistics + History), Maintenance,
+// About; \"Machine setup\" block moves to Info › Machine". The page is
+// "Overview", not "Machine": the lead's commit 6de937f, "After the tab
+// rename (D6b) two tabs were named Machine (the main tab and the Info
+// page)". The owner did not name it; it waits for the owner.
 #[test]
 fn statistics_show_totals_split_per_machine_and_setup() {
-    let h = page("Statistics");
+    let h = page("Jobs");
     assert_eq!(h.get_all_by_label("2 h 05 min").count(), 2, "total and per machine");
     h.get_by_label("31 min 15 s");
     h.get_by_label("3 finished · 1 stopped or failed");
     h.get_by_label("tcp://router:23");
+    let h = page("Overview");
     h.get_by_label("300 × 300 × 80 mm");
     h.get_by_label("back right");
 }
 
 #[test]
 fn history_lists_jobs_and_alarms_and_clears_each_after_a_confirm() {
-    let mut h = page("History");
+    let mut h = page("Jobs");
     h.get_by_label("sign.nc");
     h.get_by_label("ALARM:2 Soft limit");
     h.get_by_label("Clear alarms and errors").click();

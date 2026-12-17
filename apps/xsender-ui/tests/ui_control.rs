@@ -25,10 +25,15 @@ fn zero_axis_buttons_send_zero() {
 fn set_zero_and_go_to_zero_are_separate_actions() {
     let mut h = harness(Tab::Control, status(&machine("Idle")));
     // Set 0 changes the coordinates; Go to X0 moves the machine.
+    // Plan 2026-12-16, B1: "One section order in every state" puts Go to
+    // and Home under the jog pad and the overrides, below the fold here:
+    // scroll to each control before the click, as a person would.
+    reveal(&mut h, "Go to X0");
     h.get_by_label("Go to X0").click();
     h.run_steps(2);
     assert_eq!(last(&h, "goto_zero"), json!({ "axes": "X" }));
     assert!(calls(&h, "zero").is_empty(), "going to zero does not set zero");
+    reveal(&mut h, "Set 0 Y");
     h.get_by_label("Set 0 Y").click();
     h.run_steps(2);
     assert_eq!(last(&h, "zero"), json!({ "axes": "Y" }));

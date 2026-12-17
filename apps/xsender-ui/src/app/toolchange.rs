@@ -2,6 +2,8 @@
 
 use super::control::right_aligned;
 use super::gate::{self, Gate};
+use super::probe_start::{ProbeAt, BIT_ABOVE, CLIP_ON, SENSOR_CHECKLIST};
+use super::trust::Move;
 use super::App;
 use crate::backend::Shared;
 use crate::theme::{card_frame, elevation, space, ty, Tone, T};
@@ -21,6 +23,11 @@ const TC_DOT: f32 = 12.0;
 /// Typical card height, for centring it in the view. A fixed guess, not the
 /// measured height, so the top edge stays put when a step adds a line.
 const TC_EST_H: f32 = 360.0;
+/// Least height of the tool-change card: its header, the pinned step and
+/// the foot. Under a banner the stacked Shop floor layout leaves less (or
+/// no) room; the card then grows up under the banner, so the one thing to
+/// do now stays on screen.
+const TC_LEAST_H: f32 = 240.0;
 
 /// Shortest time between two `toolchange_status` fetches while the helper's
 /// state does not match the pause yet (the daemon may take up to 30 s to
@@ -95,13 +102,38 @@ fn step_text(step: &str, tool: u32) -> (&'static str, String, &'static str) {
 fn tc_step_title(ui: &mut egui::Ui, s: &str, k: usize, n: usize, tool: u32, compact: bool) {
     let (title, _, _) = step_text(s, tool);
     let text = RichText::new(format!("Step {} of {n}: {title}", k + 1));
-    let h = ui.label(if compact { text.strong() } else { text.text_style(ty::title()) });
+    let h = ui.label(if compact { text.family(ty::semibold()) } else { text.text_style(ty::title()) });
     ui_kit::a11y::live(&h, false);
 }
 
 /// The helper operation for a step ("set_z" probes the plate).
 fn step_op(step: &str) -> &str {
     if step == "set_z" { "probe_plate" } else { step }
+}
+
+/// Helper steps that touch a plate or sensor: they start through the
+/// probe-start step, like every other probe button (plan A1).
+fn step_probes(step: &str) -> bool {
+    matches!(step, "probe_initial" | "probe_new" | "probe_length" | "set_z")
+}
+
+/// The "Before probing" lines for a helper step that probes on a plate.
+fn tc_plate_checklist(step: &str) -> &'static [&'static str] {
+    if step == "set_z" {
+        &["Place the plate on the work, under the bit.", CLIP_ON, BIT_ABOVE]
+    } else {
+        &["Put the touch plate in its place for measuring the tool.", CLIP_ON]
+    }
+}
+
+/// The start step of the card's own button for `step`.
+fn tc_probe_at(step: &str, redo: bool) -> ProbeAt {
+    ProbeAt::ToolChange { step: step.to_string(), redo }
+}
+
+/// A quiet text link for a deliberate way past a check.
+fn quiet_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.link(RichText::new(text).text_style(egui::TextStyle::Small))
 }
 
 /// The re-zero strategies: on Continue the daemon lifts, goes back to
@@ -193,6 +225,8 @@ impl App {
             self.tc_small = false;
             self.tc_force_ask = None;
             self.tc_z_ask = None;
+            // Nor with an earlier change's open probe-start step.
+            self.close_tool_change_probe_start();
             let mut s = self.be.shared.lock().unwrap();
             s.slots.remove("tc");
             s.slots.remove(TC_REFRESH);
@@ -324,6 +358,18 @@ impl App {
         Gate::open()
     }
 
+    /// Whether helper step `step` of the current tool change measures on
+    /// the fixed tool sensor: every measuring step of the Fixed sensor
+    /// strategy does (the daemon moves the tool over the sensor).
+    pub(super) fn tc_on_sensor(&self, m: &MachineState, step: &str) -> bool {
+        step_probes(step) && step != "set_z" && self.tc_status(m).is_some_and(|t| self.tc_strategy(&t) == "fixed_sensor")
+    }
+
+    /// The "Before probing" lines for helper step `step`.
+    fn tc_checklist(&self, m: &MachineState, step: &str) -> &'static [&'static str] {
+        if self.tc_on_sensor(m, step) { &SENSOR_CHECKLIST } else { tc_plate_checklist(step) }
+    }
+
     /// The strategy of the current tool change: the helper's own answer,
     /// else a measuring strategy when its steps measure, else the setting.
     pub(super) fn tc_strategy(&self, t: &Value) -> String {
@@ -384,15 +430,27 @@ impl App {
         }
     }
 
-    /// Whether a person may allow an agent's `op` now: the same gate as the
-    /// window's own button for it (`resume`). Going on from a pause uses
-    /// `go_on`, so a tool change goes on only through the helper, once its
-    /// steps are done, and a rejected line still takes the two-step skip
-    /// question; anything else needs a free machine.
-    pub(super) fn approval_gate(&self, op: &str, m: &MachineState) -> Gate {
+    /// Whether a person may allow an agent's `op` with `args` now: the
+    /// same gate as the window's own button for it (`resume`). Going on
+    /// from a pause uses `go_on`, so a tool change goes on only through the
+    /// helper, once its steps are done, and a rejected line still takes the
+    /// two-step skip question. A run or a move to a place (`agent_move`,
+    /// also the helper steps that go to a machine X/Y) takes the window's
+    /// one move gate, so it also waits while the window
+    /// does not trust the position (owner decision 2026-12-16, window only:
+    /// the daemon does not change). A setting moves nothing, so a board in
+    /// inches does not shut it (`$13=0` is the way out); anything else
+    /// needs a free machine.
+    pub(super) fn approval_gate(&self, op: &str, args: &Value, m: &MachineState) -> Gate {
         let goes_on = matches!(op, "job_resume" | "cycle_start" | "toolchange_continue");
+        if !goes_on {
+            return match self.agent_move(op, args) {
+                Some(mv) => self.move_gate(m, mv),
+                None if op == "settings_set" => gate::machine_free_any_units(m),
+                None => gate::machine_free(m),
+            };
+        }
         match self.go_on(m) {
-            _ if !goes_on => gate::machine_free(m),
             GoOn::ToolChange(g) if op == "toolchange_continue" => g,
             // A plain resume here would skip the helper, and with it the code after the change.
             GoOn::ToolChange(_) => Gate::closed(TC_AGENT_CONTINUE),
@@ -492,7 +550,7 @@ impl App {
         if self.tc_small {
             return;
         }
-        let region = self.tc_region();
+        let region = self.tc_region_under_banner();
         if !region.is_positive() {
             return;
         }
@@ -512,8 +570,11 @@ impl App {
             let pad = space::L;
             let frame = card_frame().shadow(elevation::e3()).stroke(egui::Stroke::new(1.5, T.warn)).inner_margin(egui::Margin::same(pad as i8));
             let r = frame.show(ui, |ui| {
-                ui.set_width(w - 2.0 * pad);
-                ui.set_max_height(max_h - 2.0 * pad);
+                // A region lower than the padding (the stacked Shop floor
+                // layout under a banner) leaves the steps no room, never a
+                // negative one: the pinned step and foot still show.
+                ui.set_width((w - 2.0 * pad).max(0.0));
+                ui.set_max_height((max_h - 2.0 * pad).max(0.0));
                 self.toolchange_body(ui, m, tool, line, short);
             });
             let rect = r.response.rect;
@@ -522,6 +583,20 @@ impl App {
                 n.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
             });
         });
+    }
+
+    /// `tc_region`, but when a banner leaves the card less than its least
+    /// height it may go up under the banner (never over the view toolbar),
+    /// so the pinned step and the foot stay on screen.
+    fn tc_region_under_banner(&self) -> egui::Rect {
+        let region = self.tc_region();
+        let least = TC_LEAST_H.max(self.tc_foot_h + 2.0 * space::L);
+        if region.height() >= least {
+            return region;
+        }
+        let above_banner = (self.rects.view.min.y + space::M).max(self.toolbar_rect.max.y + space::M);
+        let top = (region.max.y - least).max(above_banner).min(region.min.y);
+        egui::Rect::from_min_max(egui::pos2(region.min.x, top), region.max)
     }
 
     /// Where the tool-change card may go: the free view column, below the
@@ -581,9 +656,42 @@ impl App {
             // The foot's compact Set Z row: both buttons fit one row.
             self.tc_set_z_actions(ui, m, &step_gate, true);
         } else {
-            ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, &steps[k], tool, &step_gate, true));
+            self.tc_step_row(ui, m, &steps[k], tool, &step_gate, true);
         }
         true
+    }
+
+    /// The buttons of step `s` in a row – or, once its probe button was
+    /// clicked, the probe-start step in their place.
+    fn tc_step_row(&mut self, ui: &mut egui::Ui, m: &MachineState, s: &str, tool: u32, step_gate: &Gate, compact: bool) {
+        if step_probes(s) && self.probe_start_open(&tc_probe_at(s, false)) {
+            let g = self.tc_main_gate(m, s, step_gate);
+            if self.probe_start_step(ui, m, &g, self.tc_checklist(m, s)) {
+                self.tc_run_step(s);
+            }
+            return;
+        }
+        ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, s, tool, step_gate, compact));
+    }
+
+    /// Whether the main button of step `s` may act now: the step gate, the
+    /// spindle at the change step, the plate's own gate at Set Z.
+    fn tc_main_gate(&self, m: &MachineState, s: &str, step_gate: &Gate) -> Gate {
+        if !step_gate.allowed() {
+            step_gate.clone()
+        } else if s == "change" && self.spindle_on(m) {
+            Gate::closed(SPINDLE_ON)
+        } else if s == "set_z" {
+            self.tc_plate_gate(m)
+        } else {
+            Gate::open()
+        }
+    }
+
+    /// Sends helper step `s` (its operation, see `step_op`).
+    fn tc_run_step(&mut self, s: &str) {
+        self.offsets_changed_here();
+        self.be.call_then("toolchange_step", json!({ "step": step_op(s) }), None, Some(refresh));
     }
 
     /// The buttons of step `s`: its main action (or the first-tool choice),
@@ -605,11 +713,13 @@ impl App {
                 }
             }
         } else {
-            let main = if hands_in { Gate::closed(SPINDLE_ON) } else if s == "set_z" { self.tc_plate_gate(m) } else { Gate::open() };
-            let main = if can_step { main } else { step_gate.clone() };
+            let main = self.tc_main_gate(m, s, step_gate);
             if main.explain(main_btn(ui, button, main.allowed())).clicked() {
-                self.offsets_changed_here();
-                self.be.call_then("toolchange_step", json!({ "step": step_op(s) }), None, Some(refresh));
+                if step_probes(s) {
+                    self.open_probe_start(tc_probe_at(s, false));
+                } else {
+                    self.tc_run_step(s);
+                }
             }
             if hands_in {
                 self.tc_stop_spindle(ui, m, h);
@@ -629,7 +739,6 @@ impl App {
         // The steps move the machine (or set Z): only while it is idle and
         // no step is still running.
         let step_gate = if self.tc_step_busy() { Gate::closed(TC_STEP_BUSY) } else { gate::controller_idle(m) };
-        let can_step = step_gate.allowed();
         ui.horizontal(|ui| {
             let h = ui.label(RichText::new(format!("Tool change · T{tool} · line {line}")).text_style(ty::title()).color(T.warn));
             ui_kit::a11y::heading_named(&h, 2, &format!("Tool change · T{tool} · line {line}"));
@@ -662,7 +771,7 @@ impl App {
             }
             if !short {
                 ui.add_space(space::XS);
-                ui.horizontal_wrapped(|ui| self.tc_step_actions(ui, m, &s, tool, &step_gate, false));
+                self.tc_step_row(ui, m, &s, tool, &step_gate, false);
             }
         } else if !steps.is_empty() {
             ui.add_space(space::S);
@@ -680,12 +789,27 @@ impl App {
             None => steps.len().checked_sub(1),
         };
         if let Some(p) = prev.filter(|p| steps[*p] != "choose") {
-            let (title, _, _) = step_text(&steps[p], tool);
-            let r = ui_kit::btn_sm(ui, "Redo previous step", can_step);
-            let r = if can_step { ui_kit::tip(r, format!("Do \"{title}\" again")) } else { step_gate.explain(r) };
-            if r.clicked() {
-                self.offsets_changed_here();
-                self.be.call_then("toolchange_step", json!({ "step": step_op(&steps[p]) }), None, Some(refresh));
+            let step = steps[p].clone();
+            let redo = tc_probe_at(&step, true);
+            // The step's own gate: Set Z again probes the plate, which
+            // waits like the step's own button (`tc_plate_gate`).
+            let again = self.tc_main_gate(m, &step, &step_gate);
+            if step_probes(&step) && self.probe_start_open(&redo) {
+                // A measurement done again probes again: the same start step.
+                if self.probe_start_step(ui, m, &again, self.tc_checklist(m, &step)) {
+                    self.tc_run_step(&step);
+                }
+            } else {
+                let (title, _, _) = step_text(&step, tool);
+                let r = ui_kit::btn_sm(ui, "Redo previous step", again.allowed());
+                let r = if again.allowed() { ui_kit::tip(r, format!("Do \"{title}\" again")) } else { again.explain(r) };
+                if r.clicked() {
+                    if step_probes(&step) {
+                        self.open_probe_start(redo);
+                    } else {
+                        self.tc_run_step(&step);
+                    }
+                }
             }
         }
         self.tc_mini_jog(ui, m);
@@ -725,6 +849,13 @@ impl App {
     /// label size, so both fit one row of the narrowest card.
     fn tc_set_z_actions(&mut self, ui: &mut egui::Ui, m: &MachineState, step_gate: &Gate, compact: bool) {
         let plate = if step_gate.allowed() { self.tc_plate_gate(m) } else { step_gate.clone() };
+        let at = tc_probe_at("set_z", false);
+        if self.probe_start_open(&at) {
+            if self.probe_start_step(ui, m, &plate, self.tc_checklist(m, "set_z")) {
+                self.tc_probe_plate(false);
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             let probe = if compact {
                 ui_kit::tone_btn(ui, "Probe the work surface", Tone::Primary, plate.allowed())
@@ -732,7 +863,7 @@ impl App {
                 ui_kit::tone_btn_sized(ui, "Probe the work surface", Tone::Primary, plate.allowed(), vec2(0.0, TC_MAIN_H))
             };
             if plate.explain(probe).clicked() {
-                self.tc_probe_plate(false);
+                self.open_probe_start(at);
             }
             // Compact, the button shows "Zero Z here"; its name keeps the
             // method, and starts with the visible words (WCAG 2.5.3).
@@ -797,21 +928,23 @@ impl App {
             if !(pinned && steps_left) {
                 self.tc_continue_note(ui, known.as_ref(), steps_left, z_left);
             }
-            ui.horizontal_wrapped(|ui| {
+            // One row (not wrapped), so Stop job sits at its right end, well
+            // away from the quiet links (plan F4), without a row of their own:
+            // a short card has no height to spare.
+            ui.horizontal(|ui| {
                 let r = ui_kit::tone_btn(ui, "Continue job", Tone::Ok, go.allowed());
                 if go.explain(r).clicked() {
                     self.continue_job();
                 }
                 // The first of the two steps past the steps or past Set Z.
-                if steps_left && ui_kit::btn_sm(ui, "Skip the steps…", true).clicked() {
+                if steps_left && quiet_link(ui, "Skip the steps…").clicked() {
                     self.tc_force_ask = key;
                     self.tc_ask_focus = true;
                 }
-                if z_left && ui_kit::btn_sm(ui, "Z is unchanged…", true).clicked() {
+                if z_left && quiet_link(ui, "Z is unchanged…").clicked() {
                     self.tc_z_ask = key;
                     self.tc_ask_focus = true;
                 }
-                ui.add_space(space::M);
                 self.tc_stop_job(ui);
             });
         }
@@ -846,10 +979,14 @@ impl App {
         ui.label(RichText::new(next).text_style(egui::TextStyle::Small).color(T.dim));
     }
 
+    /// Stop job at the right end of the foot's row, in the same place with
+    /// and without a second-step question open.
     fn tc_stop_job(&mut self, ui: &mut egui::Ui) {
-        if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
-            self.be.call("job_stop", json!({}));
-        }
+        right_aligned(ui, "tc_stop_job", |ui| {
+            if ui_kit::tone_btn(ui, "Stop job", Tone::Danger, true).clicked() {
+                self.be.call("job_stop", json!({}));
+            }
+        });
     }
 
     /// The second step of a way on past the card's checks, in place of the
@@ -861,7 +998,7 @@ impl App {
         let r = ui.label(RichText::new(caution).text_style(egui::TextStyle::Small).color(T.err));
         ui_kit::a11y::live(&r, false);
         let mut yes = false;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let cancel = ui_kit::btn_sm(ui, "Cancel", true);
             if std::mem::take(&mut self.tc_ask_focus) {
                 cancel.request_focus();
@@ -871,7 +1008,6 @@ impl App {
                 self.tc_z_ask = None;
             }
             yes = g.explain(ui_kit::tone_btn(ui, confirm, Tone::Warn, g.allowed())).clicked();
-            ui.add_space(space::M);
             self.tc_stop_job(ui);
         });
         yes
@@ -913,6 +1049,22 @@ impl App {
             }
             ui.label(RichText::new(format!("{step} mm per click (the Z step on Control)")).text_style(egui::TextStyle::Small).color(T.dim));
         });
+    }
+
+    /// "Measure tool length now": it probes the fixed tool sensor, so it
+    /// opens the same "Before probing" step as every other probe button
+    /// (owner decision 2026-12-16), and measures from there.
+    fn measure_tool_length_now(&mut self, ui: &mut egui::Ui, m: Option<&MachineState>) {
+        const TEXT: &str = "Measure tool length now";
+        let Some(m) = m else {
+            super::control::gated_btn(ui, TEXT, &Gate::closed("Connect a machine first"));
+            return;
+        };
+        // The sensor is a machine position: homing and a trusted position.
+        let go = self.move_gate(m, Move::MachinePosition);
+        if self.probe_button(ui, m, ProbeAt::ToolLength, &go, &SENSOR_CHECKLIST, |ui| super::control::gated_btn(ui, TEXT, &go)) {
+            self.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
+        }
     }
 
     pub(super) fn toolchange_settings(&mut self, ui: &mut egui::Ui, c: &Value, m: Option<&MachineState>) {
@@ -959,15 +1111,19 @@ impl App {
                 return;
             }
             let p: [f64; 3] = serde_json::from_value(tc[key].clone()).unwrap_or([0.0; 3]);
+            // Wrapped: the button goes under the position when the row is
+            // short of room, never past the card's edge.
             super::prefs::field(ui, label, |ui| {
-                ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).text_style(crate::theme::ty::mono_small()));
-                let r = ui_kit::btn_sm(ui, "Use current position", here.is_some());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
-                if r.clicked()
-                    && let Some(h) = here
-                {
-                    set(me, json!({ key: h }));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("X{:.1} Y{:.1} Z{:.1}", p[0], p[1], p[2])).text_style(crate::theme::ty::mono_small()));
+                    let r = ui_kit::btn_sm(ui, "Use current position", here.is_some());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, here.is_some(), format!("Use current position for {label}")));
+                    if r.clicked()
+                        && let Some(h) = here
+                    {
+                        set(me, json!({ key: h }));
+                    }
+                });
             });
         };
         if strategy == "fixed_sensor" {
@@ -993,10 +1149,7 @@ impl App {
                     pos_row(me, ui, "manual_position", "Change spot (machine)");
                 }
                 if me.row_shown(ui, "Measure tool length now") {
-                    let free = m.map(gate::machine_free).unwrap_or_else(|| Gate::closed("Connect a machine first"));
-                    if super::control::gated_btn(ui, "Measure tool length now", &free).clicked() {
-                        me.be.call_toast("tool_length_probe", json!({}), "Tool length measured");
-                    }
+                    me.measure_tool_length_now(ui, m);
                 }
                 if in_inches {
                     ui_kit::off_line(ui, "\"Use current position\" is off", super::REPORTS_INCHES);

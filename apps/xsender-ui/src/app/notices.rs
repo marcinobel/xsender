@@ -2,9 +2,44 @@
 //! cues.
 
 use crate::ui_kit::{self, icons::Icon};
-use super::App;
+use super::{display, App};
+use crate::backend::Toast;
 use crate::theme::{space, T};
 use egui::{Align2, RichText};
+use xsender_core::state::{ConnState, MachineState};
+
+/// What an error means and what to do, under the error in the banner and in
+/// the list (C5).
+pub(super) const ERROR_NEXT: &str = "That action did not finish. Check the machine and the cause, then try again.";
+
+/// The alarm code of an alarm notice ("Alarm 1: Hard limit", the words
+/// `backend::apply_event` gives it).
+fn alarm_code(text: &str) -> Option<u32> {
+    text.strip_prefix("Alarm ")?.split_once(':')?.0.parse().ok()
+}
+
+/// The line under a notice: for an error what to do next; for an alarm
+/// what it did and what to do while it is on, or "cleared" once it is not.
+#[derive(Debug, PartialEq)]
+enum NextStep {
+    Do(String),
+    Cleared,
+}
+
+/// `alarm_on` is the code of the alarm the machine is in now; `newest_alarm`
+/// the id of the newest alarm notice: only that one can still be on.
+fn next_step(t: &Toast, alarm_on: Option<u32>, newest_alarm: Option<u64>) -> Option<NextStep> {
+    if let Some(code) = alarm_code(&t.text) {
+        let on = alarm_on == Some(code) && newest_alarm == Some(t.id);
+        return Some(if on { NextStep::Do(format!("Motion stopped. {}", display::alarm_help(code))) } else { NextStep::Cleared });
+    }
+    t.error.then(|| NextStep::Do(ERROR_NEXT.to_string()))
+}
+
+/// The alarm the machine is in now, if any.
+fn alarm_on(m: Option<&MachineState>) -> Option<u32> {
+    m.filter(|m| m.connection.state == ConnState::Connected && m.status.state == "Alarm").and_then(|m| m.alarm.as_ref()).map(|a| a.code)
+}
 
 /// Width of the Notifications window.
 const NOTICES_W: f32 = 420.0;
@@ -57,17 +92,11 @@ impl App {
         }
         self.mark_notices_seen();
         let mut open = true;
+        let alarm_on = alarm_on(self.frame_machine.as_ref());
         // Hangs under the bell and stays on screen.
         let bell = self.bell_rect;
         let at = if bell.is_positive() { bell.right_bottom() + egui::vec2(0.0, space::S) } else { ctx.content_rect().right_top() + egui::vec2(-space::M, NOTICES_TOP) };
-        egui::Window::new("Notifications")
-            .open(&mut open)
-            .default_width(NOTICES_W)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(at)
-            .constrain(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
+        ui_kit::dialog(ctx, "Notifications", &mut open, |w| w.default_width(NOTICES_W).pivot(Align2::RIGHT_TOP).fixed_pos(at).constrain(true), |ui| {
             ui.horizontal(|ui| {
                 for t in ["All", "Errors", "Info", "Success"] {
                     if ui_kit::choice(ui, self.notices_tab == t, t).clicked() {
@@ -89,18 +118,32 @@ impl App {
                 "Success" => Some("success"),
                 _ => None,
             };
-            let list: Vec<_> = self.be.shared.lock().unwrap().notices.iter().rev().filter(|t| want.is_none_or(|w| t.kind == w)).cloned().collect();
+            let (list, newest_alarm) = {
+                let s = self.be.shared.lock().unwrap();
+                let newest_alarm = s.notices.iter().rev().find(|t| alarm_code(&t.text).is_some()).map(|t| t.id);
+                (s.notices.iter().rev().filter(|t| want.is_none_or(|w| t.kind == w)).cloned().collect::<Vec<_>>(), newest_alarm)
+            };
+
             if list.is_empty() {
                 ui.label(RichText::new("Nothing here.").small().color(T.dim));
             }
             egui::ScrollArea::vertical().max_height(NOTICES_LIST_H).show(ui, |ui| {
                 for t in list {
                     let c = match t.kind { "error" => T.err, "success" => T.ok, _ => T.accent };
+                    let next = next_step(&t, alarm_on, newest_alarm);
                     ui.horizontal(|ui| {
                         let ago = t.at.elapsed().as_secs();
                         ui.label(RichText::new(if ago < 60 { format!("{ago} s ago") } else { format!("{} min ago", ago / 60) }).small().color(T.dim));
+                        // A cleared alarm is history: dim, and said so.
+                        let c = if next == Some(NextStep::Cleared) { T.dim } else { c };
                         ui.label(RichText::new(&t.text).small().color(c));
+                        if next == Some(NextStep::Cleared) {
+                            ui_kit::badge(ui, "cleared", T.dim);
+                        }
                     });
+                    if let Some(NextStep::Do(line)) = &next {
+                        ui.label(RichText::new(line).small().color(T.text));
+                    }
                     // The raw error stays available, out of the way.
                     if let Some(d) = &t.detail {
                         egui::CollapsingHeader::new(RichText::new("Details").small()).id_salt(("notice_detail", t.id)).show(ui, |ui| {
@@ -139,6 +182,35 @@ impl App {
             self.be.shared.lock().unwrap().played.push(cue);
         } else {
             crate::sound::play(cue);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn notice(id: u64, text: &str, error: bool) -> Toast {
+        Toast { id, text: text.into(), error, kind: if error { "error" } else { "info" }, at: Instant::now(), detail: None }
+    }
+
+    #[test]
+    fn only_the_newest_notice_of_the_alarm_that_is_on_is_live() {
+        let (old, new) = (notice(1, "Alarm 1: Hard limit", true), notice(5, "Alarm 1: Hard limit", true));
+        assert_eq!(next_step(&old, Some(1), Some(5)), Some(NextStep::Cleared), "an earlier alarm 1 is over");
+        assert!(matches!(next_step(&new, Some(1), Some(5)), Some(NextStep::Do(t)) if t.starts_with("Motion stopped. ")));
+        assert_eq!(next_step(&new, Some(2), Some(5)), Some(NextStep::Cleared), "another alarm is on");
+        assert_eq!(next_step(&new, None, Some(5)), Some(NextStep::Cleared));
+        assert_eq!(next_step(&notice(6, "Probe failed", true), None, Some(5)), Some(NextStep::Do(ERROR_NEXT.into())));
+        assert_eq!(next_step(&notice(7, "Program loaded", false), None, Some(5)), None);
+    }
+
+    #[test]
+    fn alarm_code_reads_only_alarm_notices() {
+        assert_eq!(alarm_code("Alarm 12: Fault"), Some(12));
+        for t in ["Alarm: no code", "Alarmed 1: x", "Error 20: Unsupported command", "Alarm 1 Hard limit"] {
+            assert_eq!(alarm_code(t), None, "{t}");
         }
     }
 }

@@ -1,108 +1,102 @@
-rail #17_70_4A_FF
-Button "tcp://127.0.0.1:23" [126 12 366 40]
-Button "Home" [390 10 462 42]
+rail #5B_65_73_FF
+Button "Home" [108 10 180 42]
+Button "tcp://127.0.0.1:23" [222 12 462 40]
 Button "Notifications, none unread" [1564 14 1588 38]
 Button "Hold" [1184 6 1296 46]
 Button "Stop now" [1436 6 1548 46]
-Button "Got it" [566 184 614 212]
-Button "Open…" [232 82 288 110]
-Button "More program actions" [296 84 320 108]
-Button "Open G-code file…" [100 206 244 238]
-Button "3D" [564 74 612 102] on
-Button "Top" [614 74 652 102] not on
-Button "Front" [654 74 700 102] not on
-Button "Left" [702 74 740 102] not on
-Button "Right" [742 74 790 102] not on
-Button "Zoom out" [814 76 838 100]
-Button "Zoom in" [846 76 870 100]
-Button "Fit" [878 74 910 102]
-Button "View options" [932 74 1016 102]
-Tab "Control" [1258 82 1304 110]
-Tab "Probe" [1308 82 1346 110]
-Tab "Macros" [1352 82 1398 110]
-Tab "Tools" [1402 82 1436 110]
-Tab "Settings" [1442 82 1492 110]
-Tab "Machine info" [1496 82 1526 110]
+Button "Open…" [222 82 280 110]
+Button "More program actions" [288 84 312 108]
+Button "Open G-code file…" [96 206 240 238]
+Button "3D" [550 74 598 102] on
+Button "Top" [600 74 638 102] not on
+Button "Front" [640 74 686 102] not on
+Button "Left" [688 74 726 102] not on
+Button "Right" [728 74 776 102] not on
+Button "Zoom out" [800 76 824 100]
+Button "Zoom in" [832 76 856 100]
+Button "Fit" [864 74 896 102]
+Button "View options" [918 74 1002 102]
+Tab "Control" [1238 82 1284 110]
+Tab "Probe" [1288 82 1326 110]
+Tab "Macros" [1330 82 1376 110]
+Tab "Tools" [1380 82 1414 110]
+Tab "Settings" [1418 82 1468 110]
+Tab "Machine" [1472 82 1524 110]
 Button "Hide panel" [1552 84 1576 108]
+ComboBox "Work offset" [1308 124 1386 152]
 Button "Big DRO" [1512 124 1576 152] not on
-ComboBox "Work offset" [1258 156 1336 184]
-Button "X work position 0.000 mm. Activate to type a new value" [1294 218 1422 250]
-Button "Set 0 X" [1504 218 1568 250]
-Button "Y work position 0.000 mm. Activate to type a new value" [1294 258 1422 290]
-Button "Set 0 Y" [1504 258 1568 290]
-Button "Z work position 0.000 mm. Activate to type a new value" [1294 298 1422 330]
-Button "Set 0 Z" [1504 298 1568 330]
-Button "Zero all" [1258 344 1354 376]
-Button "Go to X0" [1258 404 1306 436]
-Button "Go to Y0" [1314 404 1364 436]
-Button "Go to Z0" [1372 404 1422 436]
-Button "Go to XY0" [1430 404 1488 436]
-Button "Go to…" [1496 404 1552 436] not on
-Button "Park" [1258 440 1318 472]
-Button "Back left" [1334 460 1438 492]
-Button "Back right" [1446 460 1550 492]
-Button "Front left" [1334 496 1438 528]
-Button "Front right" [1446 496 1550 528]
-Button "Home X" [1258 554 1300 586]
-Button "Home Y" [1308 554 1348 586]
-Button "Home Z" [1356 554 1398 586]
-Button "Home all" [1406 554 1456 586]
-Button "Rapid" [1382 594 1432 622] not on
-Button "Normal" [1434 594 1510 622] on
-Button "Precise" [1512 594 1572 622] not on
-Button "XY step 0.01 mm" [1286 628 1326 656] not on
-Button "XY step 0.1 mm" [1330 628 1362 656] not on
-Button "XY step 0.5 mm" [1366 628 1398 656] not on
-Button "XY step 1 mm" [1402 628 1434 656] not on
-Button "XY step 5 mm" [1438 628 1470 656] on
-Button "XY step 10 mm" [1482 628 1514 656] not on
-Button "XY step 50 mm" [1518 628 1550 656] not on
-Button "Z step 0.01 mm" [1286 660 1326 688] not on
-Button "Z step 0.1 mm" [1330 660 1362 688] not on
-Button "Z step 0.5 mm" [1366 660 1398 688] not on
-Button "Z step 1 mm" [1402 660 1434 688] not on
-Button "Z step 5 mm" [1438 660 1470 688] not on
-Button "Z step 10 mm" [1482 660 1514 688] not on
-Button "Z step 50 mm" [1518 660 1550 688] not on
-Button "Jog X minus, Y plus" [1258 692 1310 736]
-Button "Jog Y plus" [1322 692 1374 736]
-Button "Jog X plus, Y plus" [1386 692 1438 736]
-Button "Jog X minus" [1258 748 1310 792]
-Button "Stop jog" [1322 748 1374 792] off
-Button "Jog X plus" [1386 748 1438 792]
-Button "Jog X minus, Y minus" [1258 804 1310 848]
-Button "Jog Y minus" [1322 804 1374 848]
-Button "Jog X plus, Y minus" [1386 804 1438 848]
-Button "Jog Z plus" [1454 692 1506 736]
-Button "Jog Z minus" [1454 740 1506 784]
-Slider "Custom XY step" [1318 852 1394 880] value=5
-Slider "Custom Z step" [1402 852 1478 880] value=2
-Slider "Jog feed" [1318 884 1418 912] value=3000
-Button "Fine" [1534 916 1576 944] not on
-Slider "Feed override" [1378 950 1568 978] value=100
-Button "Feed −10 %" [1318 984 1358 1012]
-Button "Feed back to 100 %" [1370 984 1426 1012]
-Button "Feed +10 %" [1438 984 1478 1012]
-Slider "Spindle override" [1378 1018 1568 1046] value=100
-Button "Spindle −10 %" [1318 1050 1358 1078]
-Button "Spindle back to 100 %" [1370 1050 1426 1078]
-Button "Spindle +10 %" [1438 1050 1478 1078]
-Button "25" [1380 1086 1412 1114] not on
-Button "50" [1414 1086 1446 1114] not on
-Button "100" [1448 1086 1502 1114] on
-Button "Spindle" [1332 1124 1410 1152] on
-Button "Laser" [1412 1124 1460 1152] not on
-SpinButton "Speed" [1300 1158 1382 1186] value=12000
-Button "CW" [1258 1190 1292 1218] not on
-Button "CCW" [1300 1190 1344 1218] not on
-Button "Stop spindle" [1356 1190 1468 1218]
-Button "Mist" [1258 1278 1298 1306] not on
-Button "Flood" [1306 1278 1354 1306] not on
-Button "Coolant off" [1362 1278 1442 1306]
-Button "Console" [358 780 422 808]
-Button "Pop out" [1050 780 1112 808]
-Button "Copy" [1120 780 1164 808]
-Button "Clear" [1172 780 1220 808]
-TextInput "Console command" [358 912 1116 940]
-Button "Send" [1124 912 1188 940]
-Button "Save command" [1196 914 1220 938] off
+Button "X work position 0.000 mm. Activate to type a new value" [1274 184 1422 216]
+Button "Set 0 X" [1504 184 1568 216]
+Button "Y work position 0.000 mm. Activate to type a new value" [1274 220 1422 252]
+Button "Set 0 Y" [1504 220 1568 252]
+Button "Z work position 0.000 mm. Activate to type a new value" [1274 256 1422 288]
+Button "Set 0 Z" [1504 256 1568 288]
+Button "Zero all" [1238 300 1334 332]
+Button "Rapid" [1382 340 1432 368] not on
+Button "Normal" [1434 340 1510 368] on
+Button "Precise" [1512 340 1572 368] not on
+Button "XY step 0.01 mm" [1266 374 1306 402] not on
+Button "XY step 0.1 mm" [1310 374 1342 402] not on
+Button "XY step 0.5 mm" [1346 374 1378 402] not on
+Button "XY step 1 mm" [1382 374 1414 402] not on
+Button "XY step 5 mm" [1418 374 1450 402] on
+Button "XY step 10 mm" [1462 374 1494 402] not on
+Button "XY step 50 mm" [1498 374 1530 402] not on
+Button "Z step 0.01 mm" [1266 406 1306 434] not on
+Button "Z step 0.1 mm" [1310 406 1342 434] not on
+Button "Z step 0.5 mm" [1346 406 1378 434] not on
+Button "Z step 1 mm" [1382 406 1414 434] not on
+Button "Z step 5 mm" [1418 406 1450 434] not on
+Button "Z step 10 mm" [1462 406 1494 434] not on
+Button "Z step 50 mm" [1498 406 1530 434] not on
+Button "Jog X minus, Y plus" [1238 438 1290 482]
+Button "Jog Y plus" [1302 438 1354 482]
+Button "Jog X plus, Y plus" [1366 438 1418 482]
+Button "Jog X minus" [1238 494 1290 538]
+Button "Stop jog" [1302 494 1354 538] off
+Button "Jog X plus" [1366 494 1418 538]
+Button "Jog X minus, Y minus" [1238 550 1290 594]
+Button "Jog Y minus" [1302 550 1354 594]
+Button "Jog X plus, Y minus" [1366 550 1418 594]
+Button "Jog Z plus" [1430 438 1482 482]
+Button "Jog Z minus" [1430 486 1482 530]
+Slider "Custom XY step" [1298 598 1374 626] value=5
+Slider "Custom Z step" [1382 598 1458 626] value=2
+Slider "Jog feed" [1298 630 1398 658] value=3000
+Button "Fine" [1534 662 1576 690] not on
+Slider "Feed override" [1358 696 1568 724] value=100
+Button "Feed −10 %" [1298 730 1338 758]
+Button "Feed back to 100 %" [1350 730 1406 758]
+Button "Feed +10 %" [1418 730 1458 758]
+Slider "Spindle override" [1358 764 1568 792] value=100
+Button "Spindle −10 %" [1298 796 1338 824]
+Button "Spindle back to 100 %" [1350 796 1406 824]
+Button "Spindle +10 %" [1418 796 1458 824]
+Button "25" [1360 832 1392 860] not on
+Button "50" [1394 832 1426 860] not on
+Button "100" [1428 832 1482 860] on
+Button "Go to X0" [1238 890 1286 922]
+Button "Go to Y0" [1294 890 1344 922]
+Button "Go to Z0" [1352 890 1402 922]
+Button "Go to XY0" [1410 890 1468 922]
+Button "Go to…" [1476 890 1532 922] not on
+Button "Home X" [1238 948 1280 980]
+Button "Home Y" [1288 948 1328 980]
+Button "Home Z" [1336 948 1378 980]
+Button "Home all" [1386 948 1436 980]
+Button "Spindle" [1312 988 1390 1016] on
+Button "Laser" [1392 988 1440 1016] not on
+SpinButton "Speed" [1280 1022 1362 1050] value=12000
+Button "CW" [1238 1054 1272 1082] not on
+Button "CCW" [1280 1054 1324 1082] not on
+Button "Stop spindle" [1336 1054 1448 1082]
+Button "Mist" [1238 1142 1278 1170] not on
+Button "Flood" [1286 1142 1334 1170] not on
+Button "Coolant off" [1342 1142 1422 1170]
+Button "Console" [350 780 414 808]
+Button "Pop out" [1030 780 1092 808]
+Button "Copy" [1100 780 1144 808]
+Button "Clear" [1152 780 1200 808]
+TextInput "Console command" [350 912 1096 940]
+Button "Send" [1104 912 1168 940]
+Button "Save command" [1176 914 1200 938] off

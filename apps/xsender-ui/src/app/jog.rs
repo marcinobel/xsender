@@ -12,7 +12,8 @@ use xsender_core::state::{ConnState, MachineState};
 
 /// Step ladder in mm.
 const STEPS_MM: [f64; 7] = [0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0];
-/// Steps this long (mm) or longer are painted in the warn colour.
+/// Steps this long (mm) or longer are long moves: set apart and in the
+/// semibold face.
 const BIG_STEP_MM: f64 = 10.0;
 /// Width of the label column in the jog and override rows.
 const ROW_LABEL_W: f32 = 52.0;
@@ -78,6 +79,24 @@ fn step_chip_w(ui: &Ui, v: f64) -> f32 {
     ui_kit::step_min_w(ui, &short(v), &egui::TextStyle::Button).max(metrics::current().step_w).ceil()
 }
 
+/// The short steps, then the long ones (`BIG_STEP_MM` and up).
+fn split_ladder(ladder: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    ladder.iter().partition(|v| **v < BIG_STEP_MM)
+}
+
+/// The width of one step ladder on one row: its label, the short steps,
+/// the wider gap and the long steps.
+fn ladder_w(ui: &Ui, ladder: &[f64]) -> f32 {
+    let gap = metrics::current().step_gap;
+    let (short_steps, long_steps) = split_ladder(ladder);
+    // `step_ladder` draws its steps with `space::XS` side padding: measure
+    // them so from any `ui`.
+    let extra_pad = 2.0 * (ui.spacing().button_padding.x - space::XS);
+    let chip = |v: f64| (ui_kit::step_min_w(ui, &short(v), &egui::TextStyle::Button) - extra_pad).max(metrics::current().step_w).ceil();
+    let chips = |steps: &[f64]| steps.iter().map(|v| chip(*v)).sum::<f32>() + steps.len().saturating_sub(1) as f32 * gap;
+    LADDER_LABEL_W + gap + chips(&short_steps) + space::M + chips(&long_steps)
+}
+
 /// A pad key for a rotary on the Y port: the Y part turns A instead (the
 /// daemon sends A as Y), with "A+"/"A−" on the straight keys.
 fn y_port_key(k: &Key) -> Key {
@@ -105,9 +124,10 @@ fn row_label_w(ui: &mut Ui, text: &str, h: f32, w: f32) {
     });
 }
 
-/// The colours of the 2 px bar under a key: one per axis it moves.
+/// The colours of the 2 px bar under a key: one per axis it moves, A in
+/// its own colour (plan E8c).
 fn bar_colors(dirs: [f64; 4]) -> Vec<Color32> {
-    (0..4).filter(|i| dirs[*i] != 0.0).map(|i| if i < 3 { T.axis[i] } else { T.accent }).collect()
+    (0..4).filter(|i| dirs[*i] != 0.0).map(theme::axis_color).collect()
 }
 
 impl App {
@@ -136,16 +156,29 @@ impl App {
         // Shop floor drops the finest step, so a ladder of glove-sized
         // steps stays on one row (VD-13); Custom still takes any value.
         let ladder = if theme::density() == Density::ShopFloor { &STEPS_MM[1..] } else { &STEPS_MM[..] };
-        for (label, is_z) in [("XY", false), ("Z", true)] {
-            self.step_ladder(ui, label, is_z, ladder);
+        // Where the row has room for both ladders (the stacked layout), Z
+        // sits beside XY, so the jog pad starts higher (plan B2b).
+        if 2.0 * ladder_w(ui, ladder) + space::L <= ui.available_width() {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| self.step_ladder(ui, "XY", false, ladder));
+                ui.add_space(space::L);
+                ui.vertical(|ui| self.step_ladder(ui, "Z", true, ladder));
+            });
+        } else {
+            for (label, is_z) in [("XY", false), ("Z", true)] {
+                self.step_ladder(ui, label, is_z, ladder);
+            }
         }
-        let jog = gate::can_jog(m);
-        if !jog.allowed() {
-            self.off_line_once(ui, "Jogging is off", jog.reason());
-        }
-        self.jog_pad(ui, m, jog.allowed(), has_a && !y_port, y_port);
-        // Any other value: typed, never dragged (a drag on a step is a
-        // surprise move later). Under the pad, so the pad stays high.
+        // Why jogging is off is said under the pad (`off_reasons`), so the
+        // pad does not move when a jog or a job starts (plan A4).
+        self.jog_pad(ui, m, gate::can_jog(m).allowed(), has_a && !y_port, y_port);
+    }
+
+    /// The custom steps and the jog feed. Any other value: typed, never
+    /// dragged (a drag on a step is a surprise move later). Under the pad,
+    /// so the pad stays high.
+    pub(super) fn jog_fields(&mut self, ui: &mut Ui, m: &MachineState) {
+        let has_a = Self::has_a(m) || super::rotary::y_port_active(&self.cfg(), m);
         ui.horizontal_wrapped(|ui| {
             row_label(ui, "Custom", ui.spacing().interact_size.y);
             for (name, is_z) in [("XY step", false), ("Z step", true)] {
@@ -176,7 +209,7 @@ impl App {
     }
 
     /// One step ladder: the short steps, then – after a wider gap – the long
-    /// ones in the warn colour. Each step has a fixed width (`step_chip_w`):
+    /// ones in the semibold face. Each step has a fixed width (`step_chip_w`):
     /// at least the density's step width (32 / 44) and room for its label
     /// with the check mark, so nothing moves when the selection changes, and
     /// the XY and Z ladders (the same values) line up by column. One width
@@ -188,13 +221,12 @@ impl App {
     fn step_ladder(&mut self, ui: &mut Ui, label: &str, is_z: bool, ladder: &[f64]) {
         let h = metrics::current().small_h;
         let gap = metrics::current().step_gap;
-        let (short_steps, long_steps): (Vec<f64>, Vec<f64>) = ladder.iter().partition(|v| **v < BIG_STEP_MM);
+        let (short_steps, long_steps) = split_ladder(ladder);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.spacing_mut().button_padding.x = space::XS;
-            let width = |ui: &Ui, steps: &[f64]| steps.iter().map(|v| step_chip_w(ui, *v)).sum::<f32>() + steps.len().saturating_sub(1) as f32 * gap;
             let indent = LADDER_LABEL_W + gap;
-            let one_row = indent + width(ui, &short_steps) + space::M + width(ui, &long_steps) <= ui.available_width();
+            let one_row = ladder_w(ui, ladder) <= ui.available_width();
             ui.horizontal(|ui| {
                 row_label_w(ui, label, h, LADDER_LABEL_W);
                 ui.horizontal_wrapped(|ui| {
@@ -214,15 +246,28 @@ impl App {
         });
     }
 
+    /// The step buttons, in the text colour: a step at rest is a choice,
+    /// not a disabled control (plan E4b). A long step is marked by weight,
+    /// not amber: amber is kept for what needs action (plan E3a).
     fn step_buttons(&mut self, ui: &mut Ui, label: &str, is_z: bool, steps: &[f64]) {
         let cur = if is_z { self.z_step } else { self.step };
         for &mm in steps {
             let on = (cur - mm).abs() < SAME * mm.max(1.0);
-            let color = if mm >= BIG_STEP_MM { T.warn } else { T.dim };
-            let r = ui_kit::step_choice(ui, on, &short(mm), color, vec2(step_chip_w(ui, mm), metrics::current().small_h));
+            let long = mm >= BIG_STEP_MM;
+            let size = vec2(step_chip_w(ui, mm), metrics::current().small_h);
+            let r = ui
+                .scope(|ui| {
+                    if long {
+                        // The button text's size, in the semibold face.
+                        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+                        ui.style_mut().override_font_id = Some(egui::FontId::new(size, ty::semibold()));
+                    }
+                    ui_kit::step_choice(ui, on, &short(mm), T.text, size)
+                })
+                .inner;
             let name = format!("{label} step {} mm", short(mm));
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
-            let tip = if mm >= BIG_STEP_MM { format!("{name} – a long move; check the path is clear") } else { name.clone() };
+            let tip = if long { format!("{name} – a long move; check the path is clear") } else { name.clone() };
             if ui_kit::tip(r, tip).clicked() {
                 if is_z { self.z_step = mm } else { self.step = mm }
             }
@@ -231,7 +276,8 @@ impl App {
 
     /// Nine keys for X and Y (Stop jog in the middle), then Z and A columns.
     /// With a Y-port rotary on, the pad's Y keys turn A and there is no
-    /// separate A column.
+    /// separate A column. Where the card has no room for an A column
+    /// (Shop floor's gloved keys), A+ and A− go under Z+ and Z− (plan B2c).
     fn jog_pad(&mut self, ui: &mut Ui, m: &MachineState, can_jog: bool, has_a: bool, y_port: bool) {
         let size = metrics::current().jog_key;
         // At least `space::M` around Stop jog (in the middle of the X/Y
@@ -239,9 +285,11 @@ impl App {
         // (UX-M8). The Z and A columns keep the tight gap.
         let pad_gap = space::M;
         let gap = space::XS;
+        // X/Y grid, `space::M`, Z, the item gap, A.
+        let a_column = has_a && 5.0 * size.x + 3.0 * pad_gap + ui.spacing().item_spacing.x <= ui.available_width();
         // Stop jog works while a jog runs, from here or from anywhere else.
         let jogging = m.connection.state == ConnState::Connected && (m.status.state == "Jog" || self.jog_hold.is_some());
-        ui.horizontal(|ui| {
+        let pad = ui.horizontal(|ui| {
             egui::Grid::new("jogpad").spacing(vec2(pad_gap, pad_gap)).show(ui, |ui| {
                 for row in &PAD {
                     for key in row {
@@ -254,14 +302,21 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.add_space(space::M - gap);
+            // `space::M` before the Z column, item spacing included.
+            ui.add_space(space::M - ui.spacing().item_spacing.x);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = gap;
                 for k in &Z_KEYS {
                     self.jog_key(ui, k, size, can_jog, "A");
                 }
+                if has_a && !a_column {
+                    ui.add_space(pad_gap - gap);
+                    for k in &A_KEYS {
+                        self.jog_key(ui, k, size, can_jog, "A");
+                    }
+                }
             });
-            if has_a {
+            if a_column {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = gap;
                     for k in &A_KEYS {
@@ -270,6 +325,11 @@ impl App {
                 });
             }
         });
+        // Asked for by the alarm banner's "Unlock and jog away" (plan B2):
+        // the next step is a jog, so the pad scrolls into view once.
+        if std::mem::take(&mut self.reveal_jog_pad) {
+            ui.scroll_to_rect(pad.response.rect, None);
+        }
     }
 
     /// One jog key: tap = step, press and hold = continuous while the pointer
