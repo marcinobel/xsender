@@ -150,10 +150,6 @@ Found by the reviewers of `docs/ui-plan-2026-12-16.md` and left for later
   3 runs alone. Not proven to be load only; count failures over many runs
   before and after the next change to `controller.rs`.
 
-- **A copied tree that shares the target folder.** Checking a test against
-  an older commit in a copy (`git archive`, README) with the same
-  `CARGO_TARGET_DIR` makes cargo trust stale builds in both. Give the copy
-  its own `CARGO_TARGET_DIR`.
 
 Known, not planned yet. Ask the owner before you change the time limit of a test.
 

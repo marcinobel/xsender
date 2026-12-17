@@ -61,15 +61,15 @@ CI=1 cargo test --workspace --no-fail-fast
   real TwoTrees TTC450 Ultra (silent while homing, no homed flag, machine name
   in `$I`) is tested against a fake board built from that machine's recorded
   traffic: `crates/xsender-core/tests/common/fake_ttc450.rs`, tests in
-  `parity_ttc450.rs`.
+  `parity_ttc450.rs` and `homing_count.rs`.
 - Timing faults, such as a status report older than the last command, are forced
   with a fake board that acts late:
   `crates/xsender-core/tests/common/fake_late_grbl.rs`, tests in
   `stop_late_reports.rs`.
-- Stops, holds, lost links, millimetres only and tool changes are tested on a fake classic Grbl 1.1 board, built
+- Stops, holds, lost links, millimetres only, tool changes and homing counts are tested on a fake classic Grbl 1.1 board, built
   from the rules in its source: `crates/xsender-core/tests/common/fake_grbl11.rs`,
   tests in `stop_ends_work.rs`, `lost_link.rs`, `metric_only.rs`,
-  `tool_change_modes.rs`, `daemon_end.rs` and `ui_daemon_link.rs`.
+  `tool_change_modes.rs`, `daemon_end.rs`, `homing_count.rs` and `apps/xsender-ui/tests/ui_daemon_link.rs`.
 - To check a test against code that is already committed, use a copy, so that your
   working tree stays as it is:
 
@@ -79,6 +79,14 @@ CI=1 cargo test --workspace --no-fail-fast
   ln -s "$PWD/.refs" <folder>/.refs       # the simulator
   # copy the test file and its tests/common/ into <folder>, then run cargo test there
   ```
+  Keep the copy's build apart: if `CARGO_TARGET_DIR` is set, set it to
+  `<folder>/target` for the copy. A target folder shared with the working tree
+  makes cargo trust stale builds in both.
+- Unit tests in the window crate run with `--lib`, and `--exact` needs the
+  module path from the crate root (most sit under `app::`, others under
+  `backend::`, `ui_kit::` and so on), for example
+  `cargo test -p xsender-ui --lib app::trust::tests::only_x_and_y_go_sideways -- --exact`.
+  List the names with `cargo test -p xsender-ui --lib -- --list`.
 - Tests in one test file share one temporary `XSENDER_HOME`, so they share the
   settings file. A test that depends on a setting must set it first (see
   `fresh_rotary` in `crates/xsender-core/tests/parity_rotary.rs`).
@@ -141,8 +149,8 @@ stopped until a person, or a new agent session, starts it. See
 | [`docs/core-followups.md`](docs/core-followups.md) | Core and window changes still waiting for the owner, and known weak spots in tests and tooling; read before changing stop, homing, probing, pause and resume, rotary, tool-change, zeroing or `set_position` code |
 | [`docs/ui-enhancement-plan.md`](docs/ui-enhancement-plan.md) | UI redesign plan (PR #1) and the status of every review finding |
 | [`docs/ui-audit-2026-12-16.md`](docs/ui-audit-2026-12-16.md) | Full UI audit from the `scripts/ui-tour.sh` shots, compared with other senders: ranked changes, information hierarchy, owner decisions (taken 2026-12-16), status of each change |
-| [`docs/ui-plan-2026-12-16.md`](docs/ui-plan-2026-12-16.md) | Plan to fix every audit finding with parallel worker agents (file-exclusive streams), then a fresh review swarm |
-| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` on the simulator. For every tab and page, and the dialogs, menus and machine states listed in `apps/xsender-ui/tests/ui_tour.rs` (about 170 shots, made-up data, no simulator, about 40 s), run `scripts/ui-tour.sh` (writes `target/ui-tour/`) |
+| [`docs/ui-plan-2026-12-16.md`](docs/ui-plan-2026-12-16.md) | Plan to fix every audit finding with parallel worker agents (file-exclusive streams), then a fresh review swarm – done 2026-12-17; open items in `docs/core-followups.md` |
+| [`docs/screenshots/`](docs/screenshots/) | Window screenshots, made with `scripts/ui-screenshots.sh` on the simulator. For every tab and page, and the dialogs, menus and machine states listed in `apps/xsender-ui/tests/ui_tour.rs` (about 180 shots, made-up data, no simulator, about 40 s), run `scripts/ui-tour.sh` (writes `target/ui-tour/`) |
 
 ## License
 
